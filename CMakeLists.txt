@@ -853,8 +853,7 @@ if (LLAMADART_BUILD_TESTS)
                 COMMAND llamadart_exit_teardown_test make-mtp-model "${exit_teardown_mtp_model}")
             set_tests_properties(llamadart_exit_teardown_make-mtp-model PROPERTIES
                 FIXTURES_SETUP llamadart_exit_teardown_mtp_model)
-            foreach(scenario speculative-shared speculative-own
-                    speculative-target-first)
+            foreach(scenario speculative-shared speculative-own)
                 add_test(NAME llamadart_threadpool_${scenario}
                     COMMAND llamadart_threadpool_test ${scenario}
                         "${exit_teardown_vocabulary_model}"

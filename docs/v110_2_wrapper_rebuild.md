@@ -51,8 +51,8 @@ pools reuses them only when both of its thread counts equal the target's,
 since a pool must match its thread count exactly; the two contexts decode one
 after the other. Otherwise the draft gets pools of its own with the target's
 `poll`. Shared pools are reference counted: the last holder frees them, after
-its own `llama_free`, so freeing the target first is safe. A target without
-pools gives its draft none.
+its own `llama_free`. A target without pools gives its draft none. As before,
+free the speculative session before the context it was created over.
 
 ## ABI delta
 

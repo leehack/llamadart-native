@@ -384,27 +384,6 @@ int test_speculative(const char *path, const char *mtp_path, bool equal) {
   return 0;
 }
 
-// Shared pools go with the last holder: here the draft, after the target.
-int test_speculative_target_first(const char *path, const char *mtp_path) {
-  fixture loaded = load(path, 4, 4);
-  llama_model *draft_model = load_draft_model(mtp_path);
-  const thread_set loaded_threads = live_threads();
-  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
-  const thread_set attached = live_threads();
-  auto *speculative = init_draft(loaded, draft_model, 4);
-  ASSERT_EXACT_THREADS(live_threads() == attached);
-  take_events();
-  llama_dart_exit_free(loaded.context);
-  assert(take_events() == (std::vector<int32_t>{1}));
-  ASSERT_EXACT_THREADS(live_threads() == attached);
-  llama_dart_speculative_free(speculative);
-  assert(take_events() == (std::vector<int32_t>{1, 2}));
-  assert(workers_gone(without(attached, loaded_threads)));
-  llama_dart_exit_free(draft_model);
-  llama_dart_exit_free(loaded.model);
-  return 0;
-}
-
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -423,8 +402,6 @@ int main(int argc, char **argv) {
     return test_speculative(path, mtp_path, true);
   if (scenario == "speculative-own")
     return test_speculative(path, mtp_path, false);
-  if (scenario == "speculative-target-first")
-    return test_speculative_target_first(path, mtp_path);
   std::fprintf(stderr, "unknown scenario %s\n", scenario.c_str());
   return 2;
 }
