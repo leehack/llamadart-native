@@ -88,6 +88,12 @@ class thread_sampler {
     if (worker_.joinable()) {
       stop_.store(true);
       worker_.join();
+      // The joined sampler stays listed for a moment, and would show up as a
+      // thread of the code under test in whatever is sampled next.
+      for (int i = 0; i < 500; ++i) {
+        if (without(self_, without(self_, live_threads())).empty()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
     }
     return without(seen_, self_);
   }
@@ -207,6 +213,32 @@ bool workers_gone(const thread_set &workers) {
   return false;
 }
 
+// Decodes the target and the draft context that follows it, so that a draft
+// context left without pools is seen too.
+thread_set decode_drafted(fixture &loaded, llama_dart_speculative *speculative,
+                          int32_t decodes) {
+  llama_context *draft = llama_dart_speculative_get_draft_context(speculative);
+  const int32_t count = static_cast<int32_t>(loaded.tokens.size());
+  thread_sampler sampler;
+  for (int32_t i = 0; i < decodes; ++i) {
+    assert(llama_dart_memory_clear(llama_get_memory(loaded.context), true));
+    assert(llama_dart_memory_clear(llama_get_memory(draft), true));
+    llama_batch batch = llama_batch_init(count, 0, 1);
+    batch.n_tokens = count;
+    for (int32_t j = 0; j < count; ++j) {
+      batch.token[j] = loaded.tokens[j];
+      batch.pos[j] = j;
+      batch.n_seq_id[j] = 1;
+      batch.seq_id[j][0] = 0;
+      batch.logits[j] = true;
+    }
+    assert(llama_dart_decode(loaded.context, batch) == 0);
+    assert(llama_dart_speculative_process_batch(speculative, batch));
+    llama_batch_free(batch);
+  }
+  return sampler.stop();
+}
+
 constexpr int32_t kDecodes = 60;
 
 // The threads of ctx are exactly the pool workers, they stay the same through
@@ -226,10 +258,10 @@ int test_attach(const char *path, int32_t n_threads, int32_t n_threads_batch,
 
   const thread_set seen = decode_sampled(loaded, kDecodes);
   ASSERT_EXACT_THREADS(without(seen, attached).empty());
-  ASSERT_EXACT_THREADS(live_threads() == attached);
+  ASSERT_EXACT_THREADS(settles_to(attached));
 
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
-  ASSERT_EXACT_THREADS(live_threads() == attached);
+  ASSERT_EXACT_THREADS(settles_to(attached));
 
   llama_dart_exit_free(loaded.context);
   assert(take_events() == (std::vector<int32_t>{1, 2}));
@@ -282,6 +314,56 @@ int test_contract(const char *path) {
   llama_dart_exit_free(loaded.context);
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == -1);
   assert(workers_gone(without(attached, before)));
+  llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+// A context that leaves the registry is freed by its caller: its pools are
+// freed and detached then, and a context created after it gets pools of its
+// own.
+int test_untrack(const char *path) {
+  fixture loaded = load(path, 4, 4);
+  void *owner = llama_dart_owner_create();
+  assert(owner != nullptr && llama_dart_owner_activate(owner));
+  const thread_set before = live_threads();
+
+  llama_model *owned_model =
+      llama_dart_owner_model_load_from_file(owner, path, cpu_model_params());
+  assert(owned_model != nullptr);
+
+  for (const bool owned : {false, true}) {
+    llama_model *model = owned ? owned_model : loaded.model;
+    llama_context *context =
+        owned ? llama_dart_owner_init_from_model(owner, model,
+                                                 context_params(4, 4))
+              : loaded.context;
+    assert(context != nullptr);
+    assert(llama_dart_context_attach_threadpool(context, 50) == 1);
+    const thread_set attached = live_threads();
+    ASSERT_EXACT_THREADS(attached.size() == before.size() + 3);
+
+    take_events();
+    assert(owned ? llama_dart_owner_untrack(owner, context)
+                 : llama_dart_exit_untrack(context));
+    assert(take_events() == (std::vector<int32_t>{2}));
+    assert(workers_gone(without(attached, before)));
+    assert(llama_dart_context_attach_threadpool(context, 50) == -1);
+
+    decode(loaded, context);
+    llama_free(context);
+
+    llama_context *next =
+        llama_dart_init_from_model(model, context_params(4, 4));
+    assert(next != nullptr);
+    assert(llama_dart_context_attach_threadpool(next, 50) == 1);
+    ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
+    take_events();
+    llama_dart_exit_free(next);
+    assert(take_events() == (std::vector<int32_t>{1, 2}));
+    assert(workers_gone(without(live_threads(), before)));
+  }
+
+  llama_dart_owner_release(owner);
   llama_dart_exit_free(loaded.model);
   return 0;
 }
@@ -363,12 +445,15 @@ int test_speculative(const char *path, const char *mtp_path, bool equal) {
   }
 
   ASSERT_EXACT_THREADS(without(decode_sampled(loaded, kDecodes), with_draft).empty());
-  ASSERT_EXACT_THREADS(live_threads() == with_draft);
+  ASSERT_EXACT_THREADS(
+      without(decode_drafted(loaded, speculative, kDecodes), with_draft)
+          .empty());
+  ASSERT_EXACT_THREADS(settles_to(with_draft));
 
   llama_dart_speculative_free(speculative);
   if (equal) {
     assert(take_events() == (std::vector<int32_t>{1}));
-    ASSERT_EXACT_THREADS(live_threads() == attached);
+    ASSERT_EXACT_THREADS(settles_to(attached));
   } else {
     assert(take_events() == (std::vector<int32_t>{1, 2}));
     assert(workers_gone(without(with_draft, attached)));
@@ -376,7 +461,7 @@ int test_speculative(const char *path, const char *mtp_path, bool equal) {
 
   // The target's own pools outlive the draft's.
   ASSERT_EXACT_THREADS(without(decode_sampled(loaded, 3), attached).empty());
-  ASSERT_EXACT_THREADS(live_threads() == attached);
+  ASSERT_EXACT_THREADS(settles_to(attached));
   llama_dart_exit_free(loaded.context);
   assert(workers_gone(without(attached, loaded_threads)));
   llama_dart_exit_free(draft_model);
@@ -397,6 +482,7 @@ int main(int argc, char **argv) {
   if (scenario == "contract") return test_contract(path);
   if (scenario == "owner") return test_owner(path);
   if (scenario == "teardown") return test_teardown(path);
+  if (scenario == "untrack") return test_untrack(path);
   assert(mtp_path != nullptr || scenario.rfind("speculative", 0) != 0);
   if (scenario == "speculative-shared")
     return test_speculative(path, mtp_path, true);

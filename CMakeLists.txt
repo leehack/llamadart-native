@@ -774,7 +774,7 @@ if (LLAMADART_BUILD_TESTS)
                 FIXTURES_SETUP llamadart_exit_teardown_model)
         endif()
         foreach(scenario attach-equal attach-unequal disposable contract owner
-                teardown)
+                teardown untrack)
             add_test(NAME llamadart_threadpool_${scenario}
                 COMMAND llamadart_threadpool_test ${scenario}
                     "${exit_teardown_model}")

@@ -1168,6 +1168,20 @@ static void llama_dart_exit_arm() {
 
 
 
+// Takes the pools of a context that leaves the registry; the caller frees
+// them after unlocking. An untracked context is freed by its owner, so it
+// stops using them first; a replaced entry's context is already gone.
+static std::shared_ptr<llama_dart_threadpool_set>
+llama_dart_take_threadpools(llama_dart_exit_registry &registry, void *object,
+                            bool detach) {
+  const auto found = registry.threadpools.find(object);
+  if (found == registry.threadpools.end()) return nullptr;
+  auto threadpools = std::move(found->second);
+  registry.threadpools.erase(found);
+  if (detach) llama_detach_threadpool(static_cast<llama_context *>(object));
+  return threadpools;
+}
+
 static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
                                    int32_t stage, void *uses_first = nullptr,
                                    void *uses_second = nullptr) {
@@ -1177,6 +1191,7 @@ static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
     return false;
   }
   auto &registry = llama_dart_exit_state();
+  std::shared_ptr<llama_dart_threadpool_set> stale;
   {
     std::unique_lock<std::mutex> lock(registry.mutex);
     if (!llama_dart_exit_admit(registry, lock)) {
@@ -1186,6 +1201,7 @@ static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
     if (existing != registry.objects.end() && existing->second.owner != 0) {
       return false;
     }
+    stale = llama_dart_take_threadpools(registry, object, false);
     registry.objects[object] = {
         free_fn, stage, registry.next_order++,
         llama_dart_creating_owner ? llama_dart_creating_owner->token : 0,
@@ -1702,11 +1718,13 @@ LLAMADART_API bool llama_dart_owner_untrack(void *token, void *object) {
   return llama_dart_barrier(false, [=] {
     llama_dart_exit_call call;
     auto &registry = llama_dart_exit_state();
+    std::shared_ptr<llama_dart_threadpool_set> threadpools;
     std::lock_guard<std::mutex> lock(registry.mutex);
     const auto found = registry.objects.find(object);
     if (registry.torn_down || found == registry.objects.end() ||
         found->second.owner != reinterpret_cast<uintptr_t>(token)) return false;
     registry.objects.erase(found);
+    threadpools = llama_dart_take_threadpools(registry, object, true);
     return true;
   });
 }
@@ -1776,6 +1794,7 @@ LLAMADART_API bool llama_dart_exit_track(void *object, void (*free_fn)(void *),
 
 LLAMADART_API bool llama_dart_exit_untrack(void *object) {
   auto &registry = llama_dart_exit_state();
+  std::shared_ptr<llama_dart_threadpool_set> threadpools;
   std::unique_lock<std::mutex> lock(registry.mutex);
   if (!llama_dart_exit_admit(registry, lock)) {
     return false;
@@ -1783,6 +1802,7 @@ LLAMADART_API bool llama_dart_exit_untrack(void *object) {
   const auto found = registry.objects.find(object);
   if (found == registry.objects.end() || found->second.owner != 0) return false;
   registry.objects.erase(found);
+  threadpools = llama_dart_take_threadpools(registry, object, true);
   return true;
 }
 
