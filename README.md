@@ -384,6 +384,16 @@ The last one exits with a model that is not tracked, and aborts on Metal.
 Guarded mixed-batch DECODE and caller-owned extended-batch construction are
 documented in [the mixed-batch native contract](docs/v070_native_contracts.md#guarded-mixed-batch-processing).
 
+## Persistent CPU Threadpool
+
+A context without a ggml threadpool makes ggml start and join a worker pool
+for every graph compute. `llama_dart_context_attach_threadpool` creates
+persistent pools for a tracked context and attaches them, and
+`llama_dart_exit_free`, owner release and exit teardown free them after
+`llama_free`. See [`docs/v110_2_wrapper_rebuild.md`](docs/v110_2_wrapper_rebuild.md)
+for the contract, the draft context rule and the Android device gate.
+`llamadart_threadpool_test` covers it.
+
 ## Exception Barrier
 
 llama.cpp reports some failures by throwing a C++ exception, for example

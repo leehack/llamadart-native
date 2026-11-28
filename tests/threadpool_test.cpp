@@ -1,0 +1,430 @@
+#ifdef NDEBUG
+#error "Wrapper contract tests require active assertions in every configuration"
+#endif
+
+#include "llama_dart_wrapper.h"
+#include "llama_dart_threadpool_test_hooks.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+
+namespace {
+
+// Other platforms start threads of their own for libraries now and then, so
+// only Linux can say that the thread list holds nothing but the pool workers.
+#if defined(__linux__)
+#define ASSERT_EXACT_THREADS(condition) assert(condition)
+#else
+#define ASSERT_EXACT_THREADS(condition) ((void)0)
+#endif
+
+using thread_set = std::set<uint64_t>;
+
+thread_set live_threads() {
+  thread_set threads;
+#if defined(__linux__)
+  DIR *directory = opendir("/proc/self/task");
+  assert(directory != nullptr);
+  while (const dirent *entry = readdir(directory)) {
+    if (entry->d_name[0] != '.') {
+      threads.insert(std::strtoull(entry->d_name, nullptr, 10));
+    }
+  }
+  closedir(directory);
+#elif defined(__APPLE__)
+  thread_act_array_t list = nullptr;
+  mach_msg_type_number_t count = 0;
+  assert(task_threads(mach_task_self(), &list, &count) == KERN_SUCCESS);
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    threads.insert(static_cast<uint64_t>(list[i]));
+    mach_port_deallocate(mach_task_self(), list[i]);
+  }
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(list),
+                count * sizeof(thread_t));
+#endif
+  return threads;
+}
+
+// A worker that has been joined may stay listed for a moment.
+bool settles_to(const thread_set &expected) {
+  for (int i = 0; i < 500; ++i) {
+    if (live_threads() == expected) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+// Every thread that exists while a decode runs, apart from the sampler itself.
+// A persistent pool adds none during a decode; a pool that ggml starts for
+// every graph compute adds its workers each time.
+class thread_sampler {
+ public:
+  thread_sampler() {
+    const thread_set known = live_threads();
+    worker_ = std::thread([this] { run(); });
+    while (!started_.load()) std::this_thread::yield();
+    self_ = without(live_threads(), known);
+  }
+  ~thread_sampler() { stop(); }
+
+  thread_set stop() {
+    if (worker_.joinable()) {
+      stop_.store(true);
+      worker_.join();
+    }
+    return without(seen_, self_);
+  }
+
+ private:
+  static thread_set without(thread_set set, const thread_set &other) {
+    for (uint64_t id : other) set.erase(id);
+    return set;
+  }
+
+  void run() {
+    started_.store(true);
+    while (!stop_.load()) {
+      for (uint64_t id : live_threads()) seen_.insert(id);
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+  }
+
+  std::atomic<bool> started_{false};
+  std::atomic<bool> stop_{false};
+  thread_set seen_;
+  thread_set self_;
+  std::thread worker_;
+};
+
+std::mutex g_events_mutex;
+std::vector<int32_t> g_events;
+
+void record_event(int32_t event) {
+  std::lock_guard<std::mutex> lock(g_events_mutex);
+  g_events.push_back(event);
+}
+
+std::vector<int32_t> take_events() {
+  std::lock_guard<std::mutex> lock(g_events_mutex);
+  std::vector<int32_t> events;
+  events.swap(g_events);
+  return events;
+}
+
+void init_backends() {
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+  assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+  llama_backend_init();
+  llama_dart_test_set_threadpool_observer(record_event);
+}
+
+llama_model_params cpu_model_params() {
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  llama_model_params params = llama_model_default_params();
+  params.n_gpu_layers = 0;
+  params.devices = no_devices;
+  params.load_mode = LLAMA_LOAD_MODE_MMAP;
+  return params;
+}
+
+llama_context_params context_params(int32_t n_threads,
+                                    int32_t n_threads_batch) {
+  llama_context_params params = llama_context_default_params();
+  params.n_ctx = 256;
+  params.n_threads = n_threads;
+  params.n_threads_batch = n_threads_batch;
+  return params;
+}
+
+struct fixture {
+  llama_model *model = nullptr;
+  llama_context *context = nullptr;
+  std::vector<llama_token> tokens;
+};
+
+fixture load(const char *path, int32_t n_threads, int32_t n_threads_batch) {
+  init_backends();
+  fixture loaded;
+  loaded.model = llama_dart_model_load_from_file(path, cpu_model_params());
+  assert(loaded.model != nullptr);
+  loaded.context = llama_dart_init_from_model(
+      loaded.model, context_params(n_threads, n_threads_batch));
+  assert(loaded.context != nullptr);
+  // Token ids that every vocabulary has, so no tokenizer is needed.
+  for (llama_token token = 1; token <= 32; ++token) {
+    loaded.tokens.push_back(token);
+  }
+  return loaded;
+}
+
+void decode(fixture &loaded, llama_context *context = nullptr) {
+  context = context != nullptr ? context : loaded.context;
+  assert(llama_dart_memory_clear(llama_get_memory(context), true));
+  assert(llama_dart_decode(
+             context, llama_batch_get_one(
+                          loaded.tokens.data(),
+                          static_cast<int32_t>(loaded.tokens.size()))) == 0);
+}
+
+// Decodes enough times that a pool started for each graph compute is seen.
+thread_set decode_sampled(fixture &loaded, int32_t decodes,
+                          llama_context *context = nullptr) {
+  thread_sampler sampler;
+  for (int32_t i = 0; i < decodes; ++i) decode(loaded, context);
+  return sampler.stop();
+}
+
+thread_set without(thread_set set, const thread_set &other) {
+  for (uint64_t id : other) set.erase(id);
+  return set;
+}
+
+// None of the pool workers is left. The model's own threads, such as the ones
+// the platform starts for its libraries, are not compared.
+bool workers_gone(const thread_set &workers) {
+  for (int i = 0; i < 500; ++i) {
+    if (without(workers, without(workers, live_threads())).empty()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+constexpr int32_t kDecodes = 60;
+
+// The threads of ctx are exactly the pool workers, they stay the same through
+// decodes, and llama_dart_exit_free removes them after the context.
+int test_attach(const char *path, int32_t n_threads, int32_t n_threads_batch,
+                size_t workers) {
+  fixture loaded = load(path, n_threads, n_threads_batch);
+  const thread_set loaded_threads = live_threads();
+  // The decode thread of ggml's Metal and BLAS paths is not a pool worker, so
+  // the baseline is taken once the model and context exist.
+  assert(llama_dart_threadpool_api_version() == 1);
+  take_events();
+
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+  const thread_set attached = live_threads();
+  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + workers);
+
+  const thread_set seen = decode_sampled(loaded, kDecodes);
+  ASSERT_EXACT_THREADS(without(seen, attached).empty());
+  ASSERT_EXACT_THREADS(live_threads() == attached);
+
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+  ASSERT_EXACT_THREADS(live_threads() == attached);
+
+  llama_dart_exit_free(loaded.context);
+  assert(take_events() == (std::vector<int32_t>{1, 2}));
+  assert(workers_gone(without(attached, loaded_threads)));
+  llama_dart_exit_free(loaded.model);
+  assert(llama_dart_exit_tracked_count() == 0);
+  return 0;
+}
+
+// A context without pools starts and joins one per graph compute: nothing
+// stays behind, and the decode runs the same.
+int test_baseline_disposable(const char *path) {
+  fixture loaded = load(path, 4, 4);
+  const thread_set before = live_threads();
+  const thread_set seen = decode_sampled(loaded, kDecodes);
+  assert(!without(seen, before).empty());
+  assert(workers_gone(without(seen, before)));
+  llama_dart_exit_free(loaded.context);
+  llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+int test_contract(const char *path) {
+  fixture loaded = load(path, 4, 4);
+  const thread_set before = live_threads();
+
+  llama_dart_clear_last_error();
+  assert(llama_dart_context_attach_threadpool(nullptr, 50) == -1);
+  assert(llama_dart_last_error() != nullptr);
+  assert(llama_dart_context_attach_threadpool(loaded.context, 101) == -1);
+  assert(llama_dart_last_error() != nullptr);
+  ASSERT_EXACT_THREADS(live_threads() == before);
+
+  llama_context *untracked =
+      llama_init_from_model(loaded.model, context_params(4, 4));
+  assert(untracked != nullptr);
+  const thread_set with_untracked = live_threads();
+  assert(llama_dart_context_attach_threadpool(untracked, 50) == -1);
+  assert(llama_dart_last_error() != nullptr);
+  ASSERT_EXACT_THREADS(live_threads() == with_untracked);
+  llama_free(untracked);
+
+  assert(llama_dart_context_attach_threadpool(loaded.context, 0) == 1);
+  ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
+  const thread_set attached = live_threads();
+  assert(llama_dart_context_attach_threadpool(loaded.context, 100) == 1);
+  assert(live_threads() == attached);
+
+  take_events();
+  llama_dart_exit_free(loaded.context);
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == -1);
+  assert(workers_gone(without(attached, before)));
+  llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+int test_owner(const char *path) {
+  init_backends();
+  void *owner = llama_dart_owner_create();
+  assert(owner != nullptr && llama_dart_owner_activate(owner));
+  llama_model *model =
+      llama_dart_owner_model_load_from_file(owner, path, cpu_model_params());
+  assert(model != nullptr);
+  llama_context *context =
+      llama_dart_init_from_model(model, context_params(3, 3));
+  assert(context != nullptr);
+  const thread_set loaded_threads = live_threads();
+  assert(llama_dart_context_attach_threadpool(context, 50) == 1);
+  const thread_set attached = live_threads();
+  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 2);
+  take_events();
+  llama_dart_owner_release(owner);
+  assert(take_events() == (std::vector<int32_t>{1, 2}));
+  assert(workers_gone(without(attached, loaded_threads)));
+  assert(llama_dart_exit_tracked_count() == 0);
+  return 0;
+}
+
+int test_teardown(const char *path) {
+  fixture loaded = load(path, 4, 2);
+  const thread_set loaded_threads = live_threads();
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+  const thread_set attached = live_threads();
+  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3 + 1);
+  take_events();
+  llama_dart_exit_teardown();
+  assert(take_events() == (std::vector<int32_t>{1, 2}));
+  assert(workers_gone(without(attached, loaded_threads)));
+  assert(llama_dart_exit_tracked_count() == 0);
+  return 0;
+}
+
+llama_model *load_draft_model(const char *mtp_path) {
+  auto params = cpu_model_params();
+  params.load_mtp = true;
+  llama_model *model = llama_dart_model_load_from_file(mtp_path, params);
+  assert(model != nullptr);
+  return model;
+}
+
+llama_dart_speculative *init_draft(fixture &loaded, llama_model *draft_model,
+                                   int32_t n_threads) {
+  llama_dart_speculative_params params{};
+  params.type_names = "draft-mtp";
+  params.draft_token_max = 4;
+  auto *speculative = llama_dart_speculative_init(
+      loaded.model, draft_model, loaded.context,
+      context_params(n_threads, n_threads), &params);
+  assert(speculative != nullptr);
+  assert(llama_dart_speculative_get_draft_context(speculative) != nullptr);
+  return speculative;
+}
+
+// A draft context shares the target's pools only when both of its thread
+// counts match; otherwise it gets its own, freed with it.
+int test_speculative(const char *path, const char *mtp_path, bool equal) {
+  fixture loaded = load(path, 4, 4);
+  llama_model *draft_model = load_draft_model(mtp_path);
+  const thread_set loaded_threads = live_threads();
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+  const thread_set attached = live_threads();
+  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3);
+
+  take_events();
+  auto *speculative = init_draft(loaded, draft_model, equal ? 4 : 2);
+  const thread_set with_draft = live_threads();
+  if (equal) {
+    ASSERT_EXACT_THREADS(with_draft == attached);
+  } else {
+    ASSERT_EXACT_THREADS(with_draft.size() == attached.size() + 1);
+  }
+
+  ASSERT_EXACT_THREADS(without(decode_sampled(loaded, kDecodes), with_draft).empty());
+  ASSERT_EXACT_THREADS(live_threads() == with_draft);
+
+  llama_dart_speculative_free(speculative);
+  if (equal) {
+    assert(take_events() == (std::vector<int32_t>{1}));
+    ASSERT_EXACT_THREADS(live_threads() == attached);
+  } else {
+    assert(take_events() == (std::vector<int32_t>{1, 2}));
+    assert(workers_gone(without(with_draft, attached)));
+  }
+
+  // The target's own pools outlive the draft's.
+  ASSERT_EXACT_THREADS(without(decode_sampled(loaded, 3), attached).empty());
+  ASSERT_EXACT_THREADS(live_threads() == attached);
+  llama_dart_exit_free(loaded.context);
+  assert(workers_gone(without(attached, loaded_threads)));
+  llama_dart_exit_free(draft_model);
+  llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+// Shared pools go with the last holder: here the draft, after the target.
+int test_speculative_target_first(const char *path, const char *mtp_path) {
+  fixture loaded = load(path, 4, 4);
+  llama_model *draft_model = load_draft_model(mtp_path);
+  const thread_set loaded_threads = live_threads();
+  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+  const thread_set attached = live_threads();
+  auto *speculative = init_draft(loaded, draft_model, 4);
+  ASSERT_EXACT_THREADS(live_threads() == attached);
+  take_events();
+  llama_dart_exit_free(loaded.context);
+  assert(take_events() == (std::vector<int32_t>{1}));
+  ASSERT_EXACT_THREADS(live_threads() == attached);
+  llama_dart_speculative_free(speculative);
+  assert(take_events() == (std::vector<int32_t>{1, 2}));
+  assert(workers_gone(without(attached, loaded_threads)));
+  llama_dart_exit_free(draft_model);
+  llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  assert(argc == 3 || argc == 4);
+  const std::string scenario = argv[1];
+  const char *path = argv[2];
+  const char *mtp_path = argc == 4 ? argv[3] : nullptr;
+  if (scenario == "attach-equal") return test_attach(path, 4, 4, 3);
+  if (scenario == "attach-unequal") return test_attach(path, 4, 2, 3 + 1);
+  if (scenario == "disposable") return test_baseline_disposable(path);
+  if (scenario == "contract") return test_contract(path);
+  if (scenario == "owner") return test_owner(path);
+  if (scenario == "teardown") return test_teardown(path);
+  assert(mtp_path != nullptr || scenario.rfind("speculative", 0) != 0);
+  if (scenario == "speculative-shared")
+    return test_speculative(path, mtp_path, true);
+  if (scenario == "speculative-own")
+    return test_speculative(path, mtp_path, false);
+  if (scenario == "speculative-target-first")
+    return test_speculative_target_first(path, mtp_path);
+  std::fprintf(stderr, "unknown scenario %s\n", scenario.c_str());
+  return 2;
+}
