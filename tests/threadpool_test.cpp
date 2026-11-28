@@ -308,7 +308,7 @@ int test_contract(const char *path) {
   ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
   const thread_set attached = live_threads();
   assert(llama_dart_context_attach_threadpool(loaded.context, 100) == 1);
-  assert(live_threads() == attached);
+  ASSERT_EXACT_THREADS(settles_to(attached));
 
   take_events();
   llama_dart_exit_free(loaded.context);
@@ -356,11 +356,12 @@ int test_untrack(const char *path) {
         llama_dart_init_from_model(model, context_params(4, 4));
     assert(next != nullptr);
     assert(llama_dart_context_attach_threadpool(next, 50) == 1);
-    ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
+    const thread_set next_attached = live_threads();
+    ASSERT_EXACT_THREADS(next_attached.size() == before.size() + 3);
     take_events();
     llama_dart_exit_free(next);
     assert(take_events() == (std::vector<int32_t>{1, 2}));
-    assert(workers_gone(without(live_threads(), before)));
+    assert(workers_gone(without(next_attached, before)));
   }
 
   llama_dart_owner_release(owner);
