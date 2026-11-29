@@ -2349,8 +2349,8 @@ LLAMADART_API void llama_dart_synchronize(struct llama_context *ctx) {
 // can still select one, and a grammar sampler that accepts an end-of-generation
 // token it has not finished with ends the process in GGML_ABORT, which no
 // exception barrier catches. Throws, so the barrier records the failure.
-static llama_token llama_dart_sample_checked(struct llama_sampler *smpl,
-                                             llama_token_data_array &array) {
+static llama_token llama_dart_sample_candidates_checked(
+    struct llama_sampler *smpl, llama_token_data_array &array) {
   llama_sampler_apply(smpl, &array);
 
   if (array.selected < 0 ||
@@ -2412,7 +2412,7 @@ static llama_token llama_dart_sample_checked(struct llama_sampler *smpl,
       /* .selected   = */ -1,
       /* .sorted     = */ false,
   };
-  return llama_dart_sample_checked(smpl, array);
+  return llama_dart_sample_candidates_checked(smpl, array);
 }
 
 #if defined(LLAMADART_TESTING)
@@ -2420,7 +2420,7 @@ extern "C" llama_token llama_dart_test_sample_candidates(
     struct llama_sampler *sampler, struct llama_token_data_array *candidates) {
   return llama_dart_barrier<llama_token>(LLAMA_TOKEN_NULL, [=] {
     llama_dart_exit_call call;
-    return llama_dart_sample_checked(sampler, *candidates);
+    return llama_dart_sample_candidates_checked(sampler, *candidates);
   });
 }
 #endif
