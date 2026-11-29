@@ -844,6 +844,16 @@ LLAMADART_API struct llama_sampler * llama_dart_sampler_init_grammar_lazy_patter
     const llama_token * trigger_tokens,
     size_t num_trigger_tokens);
 
+// Wraps a strict grammar that is immediately followed by ordinary top-k in
+// the CPU sampler chain. top_k must match the following sampler and be in
+// [1, 64]. On success the wrapper owns grammar and is freed with
+// llama_sampler_free. On failure returns NULL, sets llama_dart_last_error,
+// and leaves grammar owned by the caller. Keep the vocabulary alive until
+// the wrapper and all its clones are freed. Blocks after exit teardown.
+LLAMADART_API struct llama_sampler * llama_dart_sampler_init_grammar_top_k(
+    struct llama_sampler * grammar,
+    int32_t top_k);
+
 // The DRY sampler constructor, which detokenizes the whole vocabulary and
 // tokenizes every sequence breaker: it throws for a vocabulary that cannot
 // tokenize a breaker, and for an allocation failure. NULL after a caught

@@ -697,6 +697,22 @@ if (LLAMADART_BUILD_TESTS)
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_exit_teardown_make-vocabulary-model
         PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_vocabulary_model)
+
+    add_executable(llamadart_grammar_top_k_test tests/grammar_top_k_test.cpp)
+    target_compile_features(llamadart_grammar_top_k_test PRIVATE cxx_std_17)
+    target_compile_definitions(llamadart_grammar_top_k_test PRIVATE LLAMADART_TESTING=1)
+    target_include_directories(llamadart_grammar_top_k_test PRIVATE src)
+    target_link_libraries(llamadart_grammar_top_k_test PRIVATE llamadart_lib)
+    set(grammar_top_k_model "${CMAKE_CURRENT_BINARY_DIR}/grammar_top_k_model.gguf")
+    add_test(NAME llamadart_grammar_top_k_make-model
+        COMMAND llamadart_exit_teardown_test make-grammar-top-k-model "${grammar_top_k_model}")
+    set_tests_properties(llamadart_grammar_top_k_make-model
+        PROPERTIES FIXTURES_SETUP llamadart_grammar_top_k_model TIMEOUT 30)
+    add_test(NAME llamadart_grammar_top_k_test
+        COMMAND llamadart_grammar_top_k_test "${grammar_top_k_model}")
+    set_tests_properties(llamadart_grammar_top_k_test
+        PROPERTIES FIXTURES_REQUIRED llamadart_grammar_top_k_model TIMEOUT 30)
+
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME llamadart_owner_model_test
             COMMAND llamadart_owner_api_test "${exit_teardown_vocabulary_model}")
@@ -977,6 +993,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_build_identity_test llamadart_upstream_abi_test llamadart_cancel_flag_test
             llamadart_tts_eval_test llamadart_tts_seed_test llamadart_tts_batch_test llamadart_tts_sampler_test
             llamadart_exit_teardown_test llamadart_model_fd_test llamadart_threadpool_test
+            llamadart_grammar_top_k_test
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
             llamadart_fit_api_test llamadart_device_memory_test)

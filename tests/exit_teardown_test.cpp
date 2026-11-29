@@ -8,6 +8,7 @@
 #include "llama_dart_tts_test_hooks.h"
 #include "llama_dart_wrapper.h"
 
+#include "grammar_top_k_fixture.h"
 #include "ggml-backend-impl.h"
 #include "gguf.h"
 #include "mtmd.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -807,9 +809,10 @@ const llama_token kNewlineToken = 6;
 // load, offload and evaluate, and needs no download. It has no tokenizer
 // unless with_vocabulary asks for one, which a grammar sampler needs.
 // shared_mtp selects a Gemma4/assistant pair whose draft reads target KV.
-int make_model(const char *path, bool is_encoder,
-               bool with_vocabulary = false, bool mtp_head = false,
-               bool shared_mtp = false) {
+int make_model(
+    const char *path, bool is_encoder, bool with_vocabulary = false,
+    bool mtp_head = false, bool shared_mtp = false,
+    std::initializer_list<vocabulary_piece_override> extra_pieces = {}) {
   const uint32_t vocab_size = 256;
   const uint32_t context_length = 512;
   const uint32_t embedding_length = shared_mtp && mtp_head ? 64 : 128;
@@ -884,6 +887,10 @@ int make_model(const char *path, bool is_encoder,
     types[220] = types[221] = types[222] = LLAMA_TOKEN_TYPE_CONTROL;
     pieces[223] = "<0xE2>";
     types[223] = LLAMA_TOKEN_TYPE_BYTE;
+    for (const auto &extra : extra_pieces) {
+      pieces.at(extra.id) = extra.piece;
+      types.at(extra.id) = extra.type;
+    }
     std::vector<const char *> texts;
     for (const std::string &piece : pieces) {
       texts.push_back(piece.c_str());
@@ -4154,6 +4161,10 @@ int main(int argc, char **argv) {
     }
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
+    }
+    if (scenario == "make-grammar-top-k-model") {
+      return make_model(first, false, true, false, false,
+                        grammar_top_k_pieces);
     }
     if (scenario == "make-shared-mtp-target") {
       return make_model(first, false, true, false, true);

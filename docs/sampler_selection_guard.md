@@ -52,6 +52,27 @@ A binding that wants a typed error must treat a bare `LLAMA_TOKEN_NULL` from
 error is set in both cases. `llamadart` does that after it pins an artifact that
 contains this guard.
 
+## Strict grammar before top-k
+
+`llama_dart_sampler_init_grammar_top_k(grammar, top_k)` is an optional
+consumer ABI addition. Use it with a strict `llama_sampler_init_grammar`
+sampler in a CPU chain immediately before ordinary top-k with the same
+`top_k` in `[1, 64]`. Bias, penalties and suppression can run before the
+grammar. The wrapper owns the grammar after a successful call and forwards
+accept, reset, clone and free. A `NULL` result reports a constructor error
+through `llama_dart_last_error` and leaves ownership with the caller. The
+grammar's vocabulary must outlive the wrapper and its clones.
+
+The wrapper checks the leading candidates on scratch storage. When all
+survive and their order and cutoff are unambiguous, the chain's own top-k and
+selector run as usual. A rejection, tie, or unsuitable input takes the full
+grammar path with the original candidates. Selection, the finite-logit check
+and acceptance remain in the guarded sampling call.
+
+Bindings can check for the new export and keep the ordinary grammar path on
+older runtimes. No existing signatures, structs or API versions change. The
+native export gate requires 120 symbols including the new constructor.
+
 ## Validation
 
 `llamadart_exit_teardown_model-nonfinite-selection` covers both exports with an
@@ -59,3 +80,7 @@ all `-inf` chain under an unfinished grammar that selects the end of
 generation, NaN and `+inf` selections, a chain that selects nothing, a failure
 at the second step of a batch, and valid sampling afterwards. Without the check
 the first case ends the process with SIGABRT.
+
+`llamadart_grammar_top_k_test` compares ordered shortlists, accepted tokens
+and seeded samples with a separate grammar-first chain. A generated vocabulary
+variant covers JSON escapes, split UTF-8 and EOG through the real grammar.
