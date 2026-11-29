@@ -349,8 +349,11 @@ int test_untrack(const char *path) {
     assert(workers_gone(without(attached, before)));
     assert(llama_dart_context_attach_threadpool(context, 50) == -1);
 
+    // The decode without pools started workers of its own; a joined one may
+    // stay listed, and would count as a pool worker below.
     decode(loaded, context);
     llama_free(context);
+    ASSERT_EXACT_THREADS(settles_to(before));
 
     llama_context *next =
         llama_dart_init_from_model(model, context_params(4, 4));
