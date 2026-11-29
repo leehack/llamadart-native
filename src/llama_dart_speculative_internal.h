@@ -1,11 +1,13 @@
 #pragma once
 
 #include "llama_dart_session_lifetime_internal.h"
+#include "llama_dart_threadpool_internal.h"
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_wrapper.h"
 #include "speculative.h"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 struct llama_dart_speculative {
@@ -13,6 +15,7 @@ struct llama_dart_speculative {
       this, llama_dart_internal::session_kind::speculative};
   llama_context *ctx_tgt = nullptr;
   llama_context *ctx_dft = nullptr;
+  std::shared_ptr<llama_dart_threadpool_set> threadpools;
   common_speculative *spec = nullptr;
   std::vector<uint32_t> target_output_layer_ids;
   std::vector<llama_token> prompt;

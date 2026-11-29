@@ -65,6 +65,9 @@ carry decisions, ABI/audio adapters and pending original-trigger gates.
 See `docs/v110_qualification.md` for the v1.1.0 candidate, the 0001 retirement
 and its required S24 gate, wrapper adapters, ABI delta and remaining hardware
 gates, and `docs/v110_android_isa_qualification.md` for its source pair.
+See `docs/v110_2_wrapper_rebuild.md` for the persistent CPU threadpool export
+`llama_dart_context_attach_threadpool`, its lifetime rules and the Android
+device gate of the `v1.1.0-2` rebuild.
 See `docs/v090_qualification.md` for the v0.9.0 candidate and consumer ABI
 delta, and `docs/v090_android_isa_qualification.md` for its source pair and
 ggml SVE256 repack paths.

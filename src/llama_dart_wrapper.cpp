@@ -7,6 +7,7 @@
 #include "llama_dart_asr_test_hooks.h"
 #include "llama_dart_fit_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
+#include "llama_dart_threadpool_test_hooks.h"
 #include "llama_dart_tts_test_hooks.h"
 #endif
 #include "llama_dart_evaluate_internal.h"
@@ -14,6 +15,7 @@
 #include "llama_dart_mtmd_compat.h"
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_speculative_internal.h"
+#include "llama_dart_threadpool_internal.h"
 #include "llama_dart_tts_eval_internal.h"
 #include "llama_dart_tts_batch_internal.h"
 #include "llama_dart_tts_internal.h"
@@ -961,6 +963,8 @@ struct llama_dart_exit_registry {
   std::unordered_map<void *, llama_dart_exit_entry> objects;
   std::unordered_map<uintptr_t, std::shared_ptr<llama_dart_owner_state>> owners;
   std::unordered_map<void *, llama_dart_session_state> sessions;
+  std::unordered_map<void *, std::shared_ptr<llama_dart_threadpool_set>>
+      threadpools;
   uint64_t next_session = 1;
   uintptr_t next_owner = 1;
   std::chrono::steady_clock::time_point last_call_end{};
@@ -1164,6 +1168,20 @@ static void llama_dart_exit_arm() {
 
 
 
+// Takes the pools of a context that leaves the registry; the caller frees
+// them after unlocking. An untracked context is freed by its owner, so it
+// stops using them first; a replaced entry's context is already gone.
+static std::shared_ptr<llama_dart_threadpool_set>
+llama_dart_take_threadpools(llama_dart_exit_registry &registry, void *object,
+                            bool detach) {
+  const auto found = registry.threadpools.find(object);
+  if (found == registry.threadpools.end()) return nullptr;
+  auto threadpools = std::move(found->second);
+  registry.threadpools.erase(found);
+  if (detach) llama_detach_threadpool(static_cast<llama_context *>(object));
+  return threadpools;
+}
+
 static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
                                    int32_t stage, void *uses_first = nullptr,
                                    void *uses_second = nullptr) {
@@ -1173,6 +1191,7 @@ static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
     return false;
   }
   auto &registry = llama_dart_exit_state();
+  std::shared_ptr<llama_dart_threadpool_set> stale;
   {
     std::unique_lock<std::mutex> lock(registry.mutex);
     if (!llama_dart_exit_admit(registry, lock)) {
@@ -1182,6 +1201,7 @@ static bool llama_dart_exit_insert(void *object, void (*free_fn)(void *),
     if (existing != registry.objects.end() && existing->second.owner != 0) {
       return false;
     }
+    stale = llama_dart_take_threadpools(registry, object, false);
     registry.objects[object] = {
         free_fn, stage, registry.next_order++,
         llama_dart_creating_owner ? llama_dart_creating_owner->token : 0,
@@ -1438,12 +1458,110 @@ static void llama_dart_exit_free_model(void *object) {
   llama_model_free(static_cast<llama_model *>(object));
 }
 
+#if defined(LLAMADART_TESTING)
+static std::atomic<void (*)(int32_t)> g_test_threadpool_observer{nullptr};
+
+static void llama_dart_test_threadpool_event(int32_t event) {
+  if (auto *observer = g_test_threadpool_observer.load()) observer(event);
+}
+#else
+static void llama_dart_test_threadpool_event(int32_t) {}
+#endif
+
+llama_dart_threadpool_set::~llama_dart_threadpool_set() {
+  if (free_fn == nullptr) return;
+  llama_dart_test_threadpool_event(2);
+  free_fn(pool);
+  free_fn(pool_batch);
+}
+
+// The pools outlive llama_free: the context's graph computes use them until
+// it is gone.
 static void llama_dart_exit_free_context(void *object) {
+  std::shared_ptr<llama_dart_threadpool_set> threadpools;
+  {
+    auto &registry = llama_dart_exit_state();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto found = registry.threadpools.find(object);
+    if (found != registry.threadpools.end()) {
+      threadpools = std::move(found->second);
+      registry.threadpools.erase(found);
+    }
+  }
   llama_free(static_cast<llama_context *>(object));
+  llama_dart_test_threadpool_event(1);
 }
 
 static void llama_dart_exit_free_mtmd(void *object) {
   mtmd_free(static_cast<mtmd_context *>(object));
+}
+
+// The CPU backend exports the pool functions through its registration, as it
+// must with a dynamically loaded backend. Returns null when it has none;
+// throws when a pool cannot be created.
+static std::shared_ptr<llama_dart_threadpool_set>
+llama_dart_threadpool_create(llama_context *ctx, uint32_t poll) {
+  const auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  if (cpu == nullptr) return nullptr;
+  const auto reg = ggml_backend_dev_backend_reg(cpu);
+  const auto new_fn = reinterpret_cast<decltype(ggml_threadpool_new) *>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+  const auto free_fn = reinterpret_cast<decltype(ggml_threadpool_free) *>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+  if (new_fn == nullptr || free_fn == nullptr) return nullptr;
+
+  const int32_t n_threads = llama_n_threads(ctx);
+  const int32_t n_threads_batch = llama_n_threads_batch(ctx);
+  if (n_threads < 1 || n_threads_batch < 1)
+    throw std::invalid_argument("context thread counts must be positive");
+
+  auto threadpools = std::make_shared<llama_dart_threadpool_set>();
+  threadpools->n_threads = n_threads;
+  threadpools->n_threads_batch = n_threads_batch;
+  threadpools->poll = poll;
+  threadpools->free_fn = free_fn;
+
+  auto params = ggml_threadpool_params_default(n_threads);
+  auto params_batch = ggml_threadpool_params_default(n_threads_batch);
+  params.poll = params_batch.poll = poll;
+  // Each pool must match its thread count exactly, so a context that decodes
+  // with a different count in each phase needs two. The generation pool then
+  // starts paused, as upstream does.
+  if (!ggml_threadpool_params_match(&params, &params_batch)) {
+    threadpools->pool_batch = new_fn(&params_batch);
+    if (threadpools->pool_batch == nullptr)
+      throw std::runtime_error("ggml_threadpool_new failed for batch decoding");
+    params.paused = true;
+  }
+  threadpools->pool = new_fn(&params);
+  if (threadpools->pool == nullptr)
+    throw std::runtime_error("ggml_threadpool_new failed");
+  return threadpools;
+}
+
+// A draft context of a target with pools gets pools too, sharing the target's
+// only when both thread counts are the same: a pool must match its thread
+// count exactly. The two contexts decode one after the other.
+static void llama_dart_speculative_attach_draft_threadpool(
+    llama_dart_speculative *speculative, llama_context *target) {
+  std::shared_ptr<llama_dart_threadpool_set> shared;
+  {
+    auto &registry = llama_dart_exit_state();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto found = registry.threadpools.find(target);
+    if (found == registry.threadpools.end()) return;
+    shared = found->second;
+  }
+  llama_context *draft = speculative->ctx_dft;
+  if (llama_n_threads(draft) == shared->n_threads &&
+      llama_n_threads_batch(draft) == shared->n_threads_batch) {
+    speculative->threadpools = std::move(shared);
+  } else {
+    speculative->threadpools = llama_dart_threadpool_create(draft, shared->poll);
+    if (speculative->threadpools == nullptr) return;
+  }
+  llama_attach_threadpool(draft, speculative->threadpools->pool,
+                          speculative->threadpools->pool_batch);
 }
 
 static void llama_dart_owner_release_impl(void *token, bool pending_only) {
@@ -1600,11 +1718,13 @@ LLAMADART_API bool llama_dart_owner_untrack(void *token, void *object) {
   return llama_dart_barrier(false, [=] {
     llama_dart_exit_call call;
     auto &registry = llama_dart_exit_state();
+    std::shared_ptr<llama_dart_threadpool_set> threadpools;
     std::lock_guard<std::mutex> lock(registry.mutex);
     const auto found = registry.objects.find(object);
     if (registry.torn_down || found == registry.objects.end() ||
         found->second.owner != reinterpret_cast<uintptr_t>(token)) return false;
     registry.objects.erase(found);
+    threadpools = llama_dart_take_threadpools(registry, object, true);
     return true;
   });
 }
@@ -1674,6 +1794,7 @@ LLAMADART_API bool llama_dart_exit_track(void *object, void (*free_fn)(void *),
 
 LLAMADART_API bool llama_dart_exit_untrack(void *object) {
   auto &registry = llama_dart_exit_state();
+  std::shared_ptr<llama_dart_threadpool_set> threadpools;
   std::unique_lock<std::mutex> lock(registry.mutex);
   if (!llama_dart_exit_admit(registry, lock)) {
     return false;
@@ -1681,6 +1802,7 @@ LLAMADART_API bool llama_dart_exit_untrack(void *object) {
   const auto found = registry.objects.find(object);
   if (found == registry.objects.end() || found->second.owner != 0) return false;
   registry.objects.erase(found);
+  threadpools = llama_dart_take_threadpools(registry, object, true);
   return true;
 }
 
@@ -1947,6 +2069,63 @@ llama_dart_init_from_model(struct llama_model *model,
         LLAMA_DART_EXIT_STAGE_CONTEXT);
   });
 }
+
+LLAMADART_API uint32_t llama_dart_threadpool_api_version(void) { return 1; }
+
+LLAMADART_API int32_t llama_dart_context_attach_threadpool(
+    struct llama_context *ctx, uint32_t poll) {
+  return llama_dart_barrier<int32_t>(-1, [ctx, poll] {
+    llama_dart_exit_call call;
+    if (ctx == nullptr) {
+      throw std::invalid_argument("context is NULL");
+    }
+    if (poll > 100) {
+      throw std::invalid_argument("poll must be in [0, 100]");
+    }
+    auto &registry = llama_dart_exit_state();
+    // Declared before the lock so that a failure while registering frees the
+    // pools after the lock is released.
+    std::shared_ptr<llama_dart_threadpool_set> created;
+    const auto tracked = [&registry, ctx] {
+      const auto found = registry.objects.find(ctx);
+      return found != registry.objects.end() &&
+             found->second.free_fn == llama_dart_exit_free_context;
+    };
+    {
+      std::lock_guard<std::mutex> lock(registry.mutex);
+      if (registry.torn_down) {
+        throw std::logic_error("native teardown has started");
+      }
+      if (!tracked()) {
+        throw std::invalid_argument("context is not tracked");
+      }
+      if (registry.threadpools.count(ctx) != 0) {
+        return 1;
+      }
+    }
+    created = llama_dart_threadpool_create(ctx, poll);
+    if (created == nullptr) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (registry.torn_down || !tracked()) {
+      throw std::invalid_argument("context was freed during attach");
+    }
+    if (registry.threadpools.count(ctx) != 0) {
+      return 1;
+    }
+    registry.threadpools.emplace(ctx, created);
+    llama_attach_threadpool(ctx, created->pool, created->pool_batch);
+    return 1;
+  });
+}
+
+#if defined(LLAMADART_TESTING)
+LLAMADART_API void llama_dart_test_set_threadpool_observer(
+    void (*observer)(int32_t event)) {
+  g_test_threadpool_observer.store(observer);
+}
+#endif
 
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
     const char *mmproj_fname, int32_t max_tokens) {
@@ -3583,6 +3762,8 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
       LOG_WRN("%s: failed to create speculative draft context\n", __func__);
       return nullptr;
     }
+    llama_dart_speculative_attach_draft_threadpool(speculative.get(),
+                                                   target_context);
   }
 
   llama_context *ctx_dft = speculative->ctx_dft;
@@ -3662,6 +3843,7 @@ static void llama_dart_speculative_free_object(void *object) {
   }
   if (speculative->ctx_dft != nullptr) {
     llama_free(speculative->ctx_dft);
+    llama_dart_test_threadpool_event(1);
     speculative->ctx_dft = nullptr;
   }
   delete speculative;

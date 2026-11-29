@@ -41,6 +41,8 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_model_load_from_fd",
     "llama_dart_model_fd_api_version",
     "llama_dart_init_from_model",
+    "llama_dart_threadpool_api_version",
+    "llama_dart_context_attach_threadpool",
     "llama_dart_mtmd_init_from_file",
     "llama_dart_mtmd_supports_image_token_limit",
     "llama_dart_fit_api_version",

@@ -434,6 +434,7 @@ LLAMADART_API int32_t llama_dart_vulkan_get_device_info(
 //   llama_dart functions below that wrap an upstream function of the same
 //   name, llama_dart_mtmd_encode_chunk_cancellable, and the three
 //   llama_dart_mtmd_bitmap_init functions;
+// - llama_dart_context_attach_threadpool;
 // - the libllamadart functions that create, free, or run a task, draft or
 //   batch on, TTS, live ASR, speculative, MTP or n-gram state;
 // - llama_dart_sampler_sample_and_accept_n;
@@ -596,6 +597,39 @@ LLAMADART_API int32_t llama_dart_owner_model_load_from_fd(
 LLAMADART_API struct llama_context * llama_dart_init_from_model(
     struct llama_model * model,
     struct llama_context_params params);
+
+// Persistent CPU threadpool, API v1. Without one, ggml starts and joins a pool
+// of worker threads for every graph compute, and on some kernels the fresh
+// workers pile onto one core. Bindings must check
+// llama_dart_threadpool_api_version() before use.
+//
+// Returns 1.
+LLAMADART_API uint32_t llama_dart_threadpool_api_version(void);
+
+// Creates ggml CPU threadpools sized from llama_n_threads(ctx) and
+// llama_n_threads_batch(ctx), and attaches them to ctx: one pool when the two
+// counts are equal, otherwise one for each, the generation pool created
+// paused, as upstream's common_threadpools does. poll is ggml's polling level
+// in [0, 100]; the other pool parameters are ggml's defaults. Call it after
+// llama_dart_init_from_model and before the first decode, and after the last
+// change to the thread counts: a pool keeps the size it was created with.
+//
+// ctx must have been created by llama_dart_init_from_model or an owner
+// creator. The pools belong to ctx: llama_dart_exit_free, owner release and
+// exit teardown free them after llama_free(ctx), so nothing else frees them.
+// A draft context that llama_dart_speculative_init creates for a target with
+// pools shares them when its thread counts are the same and otherwise gets
+// pools of its own with the same poll, freed after the draft context.
+// A second call for the same context changes nothing and returns 1.
+//
+// A call in flight; blocks after teardown. Returns 1 when pools are attached,
+// 0 when the CPU backend exports no ggml_threadpool_new or ggml_threadpool_free
+// (ctx is unchanged), and -1 after a failure, which leaves ctx unchanged:
+// ctx is NULL or not tracked, poll is above 100, a pool cannot be created, or
+// teardown has started. llama_dart_last_error describes the failure.
+LLAMADART_API int32_t llama_dart_context_attach_threadpool(
+    struct llama_context * ctx,
+    uint32_t poll);
 
 // Capability probe for an explicit mtmd_context_params.image_max_tokens.
 // Reads projector metadata only; does not load weights or initialize a GPU.
