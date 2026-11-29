@@ -6,6 +6,7 @@
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
 #include "llama_dart_fit_test_hooks.h"
+#include "llama_dart_grammar_top_k_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_threadpool_test_hooks.h"
 #include "llama_dart_tts_test_hooks.h"
@@ -36,6 +37,7 @@
 #include "speculative.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -2347,6 +2349,23 @@ LLAMADART_API void llama_dart_synchronize(struct llama_context *ctx) {
 // can still select one, and a grammar sampler that accepts an end-of-generation
 // token it has not finished with ends the process in GGML_ABORT, which no
 // exception barrier catches. Throws, so the barrier records the failure.
+static llama_token llama_dart_sample_candidates_checked(
+    struct llama_sampler *smpl, llama_token_data_array &array) {
+  llama_sampler_apply(smpl, &array);
+
+  if (array.selected < 0 ||
+      array.selected >= static_cast<int64_t>(array.size)) {
+    throw std::runtime_error("The sampler selected no candidate");
+  }
+  const llama_token_data &selected = array.data[array.selected];
+  if (!std::isfinite(selected.logit)) {
+    throw std::runtime_error(
+        "The sampler selected a candidate with a non-finite logit");
+  }
+  llama_sampler_accept(smpl, selected.id);
+  return selected.id;
+}
+
 static llama_token llama_dart_sample_checked(struct llama_sampler *smpl,
                                              struct llama_context *ctx,
                                              int32_t idx) {
@@ -2393,20 +2412,18 @@ static llama_token llama_dart_sample_checked(struct llama_sampler *smpl,
       /* .selected   = */ -1,
       /* .sorted     = */ false,
   };
-  llama_sampler_apply(smpl, &array);
-
-  if (array.selected < 0 ||
-      array.selected >= static_cast<int64_t>(array.size)) {
-    throw std::runtime_error("The sampler selected no candidate");
-  }
-  const llama_token_data &selected = array.data[array.selected];
-  if (!std::isfinite(selected.logit)) {
-    throw std::runtime_error(
-        "The sampler selected a candidate with a non-finite logit");
-  }
-  llama_sampler_accept(smpl, selected.id);
-  return selected.id;
+  return llama_dart_sample_candidates_checked(smpl, array);
 }
+
+#if defined(LLAMADART_TESTING)
+extern "C" llama_token llama_dart_test_sample_candidates(
+    struct llama_sampler *sampler, struct llama_token_data_array *candidates) {
+  return llama_dart_barrier<llama_token>(LLAMA_TOKEN_NULL, [=] {
+    llama_dart_exit_call call;
+    return llama_dart_sample_candidates_checked(sampler, *candidates);
+  });
+}
+#endif
 
 LLAMADART_API llama_token llama_dart_sampler_sample(struct llama_sampler *smpl,
                                                     struct llama_context *ctx,
@@ -2437,6 +2454,148 @@ llama_dart_sampler_init_grammar_lazy_patterns(
     return llama_sampler_init_grammar_lazy_patterns(
         vocab, grammar_str, grammar_root, trigger_patterns,
         num_trigger_patterns, trigger_tokens, num_trigger_tokens);
+  });
+}
+
+static constexpr int32_t llama_dart_grammar_top_k_max = 64;
+
+struct llama_dart_grammar_top_k {
+  llama_sampler *grammar;
+  size_t k;
+};
+
+static bool llama_dart_grammar_top_k_survives(
+    const llama_dart_grammar_top_k &context,
+    const llama_token_data_array &candidates) {
+  const size_t k = context.k;
+  if (candidates.size <= k) {
+    return false;
+  }
+
+  // Keep one extra candidate to detect ties at the cutoff without touching
+  // the array the real top-k or the full grammar fallback will receive.
+  std::array<llama_token_data, llama_dart_grammar_top_k_max + 1> shortlist;
+  const auto higher_logit = [](const llama_token_data &a,
+                              const llama_token_data &b) {
+    return a.logit > b.logit;
+  };
+  const float infinity = std::numeric_limits<float>::infinity();
+  auto *const begin = shortlist.data();
+  auto *const end = begin + k + 1;
+  for (size_t i = 0; i <= k; ++i) {
+    if (!(candidates.data[i].logit < infinity)) {
+      return false;
+    }
+    shortlist[i] = candidates.data[i];
+  }
+  std::make_heap(begin, end, higher_logit);
+  for (size_t i = k + 1; i < candidates.size; ++i) {
+    const auto &candidate = candidates.data[i];
+    if (!(candidate.logit < infinity)) {
+      return false;
+    }
+    if (higher_logit(candidate, shortlist.front())) {
+      std::pop_heap(begin, end, higher_logit);
+      shortlist[k] = candidate;
+      std::push_heap(begin, end, higher_logit);
+    }
+  }
+  std::sort_heap(begin, end, higher_logit);
+
+  for (size_t i = 0; i < k; ++i) {
+    if (!higher_logit(shortlist[i], shortlist[i + 1])) {
+      return false;
+    }
+    // Upstream top-k retains the prefix verbatim if sorted is already set.
+    if (candidates.sorted &&
+        shortlist[i].logit != candidates.data[i].logit) {
+      return false;
+    }
+  }
+
+  llama_token_data_array probe{begin, k, -1, true};
+  llama_sampler_apply(context.grammar, &probe);
+  return std::all_of(begin, begin + k, [](const llama_token_data &candidate) {
+    return std::isfinite(candidate.logit);
+  });
+}
+
+static llama_sampler *llama_dart_grammar_top_k_wrap(llama_sampler *grammar,
+                                                  size_t k);
+
+static llama_sampler_i llama_dart_grammar_top_k_interface = [] {
+  llama_sampler_i callbacks{};
+  callbacks.name = [](const llama_sampler *) { return "llamadart-grammar-top-k"; };
+  callbacks.accept = [](llama_sampler *sampler, llama_token token) {
+    auto *context = static_cast<llama_dart_grammar_top_k *>(sampler->ctx);
+    llama_sampler_accept(context->grammar, token);
+  };
+  callbacks.apply = [](llama_sampler *sampler,
+                       llama_token_data_array *candidates) {
+    const auto &context = *static_cast<llama_dart_grammar_top_k *>(sampler->ctx);
+    if (!llama_dart_grammar_top_k_survives(context, *candidates)) {
+      llama_sampler_apply(context.grammar, candidates);
+    }
+  };
+  callbacks.reset = [](llama_sampler *sampler) {
+    auto *context = static_cast<llama_dart_grammar_top_k *>(sampler->ctx);
+    llama_sampler_reset(context->grammar);
+  };
+  callbacks.clone = [](const llama_sampler *sampler) -> llama_sampler * {
+    const auto &context =
+        *static_cast<const llama_dart_grammar_top_k *>(sampler->ctx);
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> grammar(
+        llama_sampler_clone(context.grammar), llama_sampler_free);
+    if (!grammar) {
+      return nullptr;
+    }
+    auto *result = llama_dart_grammar_top_k_wrap(grammar.get(), context.k);
+    if (result != nullptr) {
+      grammar.release();
+    }
+    return result;
+  };
+  callbacks.free = [](llama_sampler *sampler) {
+    auto *context = static_cast<llama_dart_grammar_top_k *>(sampler->ctx);
+    llama_sampler_free(context->grammar);
+    delete context;
+  };
+  return callbacks;
+}();
+
+#if defined(LLAMADART_TESTING)
+static void (*g_test_grammar_top_k_init_hook)() = nullptr;
+
+extern "C" void llama_dart_test_set_grammar_top_k_init_hook(void (*hook)()) {
+  g_test_grammar_top_k_init_hook = hook;
+}
+#endif
+
+static llama_sampler *llama_dart_grammar_top_k_wrap(llama_sampler *grammar,
+                                                  size_t k) {
+  auto context = std::make_unique<llama_dart_grammar_top_k>(
+      llama_dart_grammar_top_k{grammar, k});
+#if defined(LLAMADART_TESTING)
+  if (g_test_grammar_top_k_init_hook != nullptr) {
+    g_test_grammar_top_k_init_hook();
+  }
+#endif
+  auto *result =
+      llama_sampler_init(&llama_dart_grammar_top_k_interface, context.get());
+  if (result != nullptr) {
+    context.release();
+  }
+  return result;
+}
+
+LLAMADART_API struct llama_sampler *llama_dart_sampler_init_grammar_top_k(
+    struct llama_sampler *grammar, int32_t top_k) {
+  return llama_dart_barrier<llama_sampler *>(nullptr, [=] {
+    llama_dart_exit_call call;
+    if (grammar == nullptr || top_k < 1 || top_k > llama_dart_grammar_top_k_max) {
+      throw std::invalid_argument("Strict grammar and top-k in [1, 64] required");
+    }
+    return llama_dart_grammar_top_k_wrap(grammar, static_cast<size_t>(top_k));
   });
 }
 
