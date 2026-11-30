@@ -552,7 +552,8 @@ enum llama_dart_file_sha256_status {
 
 // Hash a stable regular file at a NUL-terminated UTF-8 path, on any thread,
 // without initializing a model or backend. Only OK writes the 32 digest bytes.
-// READ_ERROR includes a failed size query or non-regular input. SHORT_READ
+// OPEN_FAILED includes a directory rejected by the Windows file open.
+// READ_ERROR includes a failed size query or an opened non-regular file. SHORT_READ
 // and FILE_GREW compare the bytes read with the opened file's initial size.
 // cancel_flag may be NULL. Otherwise keep it live until return and set it
 // atomically to a nonzero byte to cancel between reads.

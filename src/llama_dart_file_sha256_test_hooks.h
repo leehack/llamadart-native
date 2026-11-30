@@ -5,6 +5,6 @@
 #include <stdio.h>
 
 extern "C" LLAMADART_API enum llama_dart_file_sha256_status
-llama_dart_test_sha256_stream(FILE *file, uint64_t size, uint8_t digest[32],
-                              const int8_t *cancel_flag);
+llama_dart_test_sha256_and_close(FILE *file, int64_t size, uint8_t digest[32],
+                                 const int8_t *cancel_flag);
 #endif

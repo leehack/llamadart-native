@@ -146,6 +146,19 @@ int64_t file_size(FILE *file) {
 #endif
   return info.st_size;
 }
+
+llama_dart_file_sha256_status hash_and_close(FILE *file, int64_t size, uint8_t out_digest[32],
+                                             const int8_t *cancel_flag) {
+  uint8_t digest[32];
+  auto status = size < 0 ? LLAMA_DART_FILE_SHA256_READ_ERROR
+                         : hash_stream(file, static_cast<uint64_t>(size), digest, cancel_flag);
+  if (std::fclose(file) != 0 && status == LLAMA_DART_FILE_SHA256_OK) {
+    return LLAMA_DART_FILE_SHA256_READ_ERROR;
+  }
+  if (status == LLAMA_DART_FILE_SHA256_OK)
+    std::memcpy(out_digest, digest, sizeof(digest));
+  return status;
+}
 } // namespace
 
 uint32_t llama_dart_file_sha256_api_version(void) { return 1; }
@@ -159,22 +172,13 @@ llama_dart_file_sha256_status llama_dart_file_sha256(const char *path, uint8_t o
   FILE *file = open_file(path);
   if (!file)
     return LLAMA_DART_FILE_SHA256_OPEN_FAILED;
-  const int64_t size = file_size(file);
-  uint8_t digest[32];
-  auto status = size < 0 ? LLAMA_DART_FILE_SHA256_READ_ERROR
-                         : hash_stream(file, static_cast<uint64_t>(size), digest, cancel_flag);
-  if (std::fclose(file) != 0 && status == LLAMA_DART_FILE_SHA256_OK) {
-    return LLAMA_DART_FILE_SHA256_READ_ERROR;
-  }
-  if (status == LLAMA_DART_FILE_SHA256_OK)
-    std::memcpy(out_digest, digest, sizeof(digest));
-  return status;
+  return hash_and_close(file, file_size(file), out_digest, cancel_flag);
 }
 
 #if defined(LLAMADART_TESTING) && !defined(_WIN32)
-llama_dart_file_sha256_status llama_dart_test_sha256_stream(FILE *file, uint64_t size,
-                                                            uint8_t digest[32],
-                                                            const int8_t *cancel_flag) {
-  return hash_stream(file, size, digest, cancel_flag);
+llama_dart_file_sha256_status llama_dart_test_sha256_and_close(FILE *file, int64_t size,
+                                                               uint8_t digest[32],
+                                                               const int8_t *cancel_flag) {
+  return hash_and_close(file, size, digest, cancel_flag);
 }
 #endif

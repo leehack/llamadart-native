@@ -1,3 +1,7 @@
+#ifdef NDEBUG
+#error "Wrapper contract tests require active assertions in every configuration"
+#endif
+
 #include "llama_dart_file_sha256_test_hooks.h"
 #include "llama_dart_wrapper.h"
 
@@ -13,6 +17,12 @@
 #include <fstream>
 #include <string>
 #include <thread>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using Digest = std::array<uint8_t, 32>;
@@ -49,9 +59,12 @@ static void write_pattern(const fs::path &path, size_t size) {
 }
 
 #if defined(__APPLE__) || defined(__linux__)
+enum class FaultAt { read, chunk_cancel, eof_cancel, close };
+
 struct Fault {
   size_t remaining;
-  std::atomic<int8_t> *cancel;
+  FaultAt at;
+  std::atomic<int8_t> cancel{0};
 };
 
 #if defined(__APPLE__)
@@ -65,38 +78,48 @@ using ReadResult = ssize_t;
 static ReadResult read_until_fault(void *data, char *buffer, ReadCount size) {
   auto &fault = *static_cast<Fault *>(data);
   if (fault.remaining == 0) {
-    errno = EIO;
-    return -1;
+    if (fault.at == FaultAt::read) {
+      errno = EIO;
+      return -1;
+    }
+    if (fault.at == FaultAt::eof_cancel)
+      fault.cancel.store(1);
+    return 0;
   }
   const size_t count = std::min(fault.remaining, static_cast<size_t>(size));
   std::memset(buffer, 'a', count);
   fault.remaining -= count;
-  if (fault.remaining == 0 && fault.cancel)
-    fault.cancel->store(1);
+  if (fault.remaining == 0 && fault.at == FaultAt::chunk_cancel)
+    fault.cancel.store(1);
   return static_cast<ReadResult>(count);
 }
 
-static void check_fault(uint64_t reported_size, bool cancel) {
-  // Fail after a complete chunk. With exactly that size the error arrives
-  // on the final EOF probe, after every expected byte was hashed.
-  std::atomic<int8_t> flag{0};
-  Fault fault{256 * 1024, cancel ? &flag : nullptr};
+static int close_cookie(void *data) {
+  if (static_cast<Fault *>(data)->at == FaultAt::close) {
+    errno = EIO;
+    return -1;
+  }
+  return 0;
+}
+
+static void check_fault(int64_t reported_size, FaultAt at, llama_dart_file_sha256_status expected) {
+  Fault fault{256 * 1024, at};
 #if defined(__APPLE__)
-  FILE *file = funopen(&fault, read_until_fault, nullptr, nullptr, nullptr);
+  FILE *file = funopen(&fault, read_until_fault, nullptr, nullptr, close_cookie);
 #else
   cookie_io_functions_t io{};
   io.read = read_until_fault;
+  io.close = close_cookie;
   FILE *file = fopencookie(&fault, "r", io);
 #endif
   assert(file);
   Digest digest;
   digest.fill(0xa5);
   const Digest original = digest;
-  const auto status = llama_dart_test_sha256_stream(file, reported_size, digest.data(),
-                                                    reinterpret_cast<const int8_t *>(&flag));
-  assert(status == (cancel ? LLAMA_DART_FILE_SHA256_CANCELLED : LLAMA_DART_FILE_SHA256_READ_ERROR));
+  const auto status = llama_dart_test_sha256_and_close(
+      file, reported_size, digest.data(), reinterpret_cast<const int8_t *>(&fault.cancel));
+  assert(status == expected);
   assert(digest == original);
-  assert(std::fclose(file) == 0);
 }
 #endif
 
@@ -118,25 +141,49 @@ static void check_errors(const fs::path &path) {
   assert(llama_dart_file_sha256(name.c_str(), digest.data(), nullptr) ==
          LLAMA_DART_FILE_SHA256_OPEN_FAILED);
   assert(digest == original);
-#ifndef _WIN32
-  assert(llama_dart_file_sha256(path.parent_path().c_str(), digest.data(), nullptr) ==
-         LLAMA_DART_FILE_SHA256_READ_ERROR);
-  FILE *file = std::tmpfile();
-  assert(file);
-  assert(std::fputs("abc", file) >= 0);
-  std::rewind(file);
-  assert(llama_dart_test_sha256_stream(file, 4, digest.data(), nullptr) ==
-         LLAMA_DART_FILE_SHA256_SHORT_READ);
-  std::rewind(file);
-  assert(llama_dart_test_sha256_stream(file, 2, digest.data(), nullptr) ==
-         LLAMA_DART_FILE_SHA256_FILE_GREW);
-  assert(digest == original);
-  assert(std::fclose(file) == 0);
+#ifdef _WIN32
+  assert(llama_dart_file_sha256(path.parent_path().u8string().c_str(), digest.data(), nullptr) ==
+         LLAMA_DART_FILE_SHA256_OPEN_FAILED);
+#else
+  const auto reject_non_regular = [&](const fs::path &input) {
+    assert(llama_dart_file_sha256(input.c_str(), digest.data(), nullptr) ==
+           LLAMA_DART_FILE_SHA256_READ_ERROR);
+    assert(digest == original);
+  };
+  reject_non_regular(path.parent_path());
+  reject_non_regular("/dev/null");
+  const auto fifo = path.parent_path() / "fifo";
+  assert(mkfifo(fifo.c_str(), 0600) == 0);
+  reject_non_regular(fifo);
+  const int reader = open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+  assert(reader >= 0);
+  const int writer = open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
+  assert(writer >= 0);
+  assert(write(writer, "x", 1) == 1);
+  reject_non_regular(fifo);
+  assert(close(writer) == 0);
+  assert(close(reader) == 0);
+  fs::remove(fifo);
+
+  const auto check_size = [&](int64_t size, llama_dart_file_sha256_status expected) {
+    FILE *file = std::tmpfile();
+    assert(file);
+    assert(std::fputs("abc", file) >= 0);
+    std::rewind(file);
+    assert(llama_dart_test_sha256_and_close(file, size, digest.data(), nullptr) == expected);
+    assert(digest == original);
+  };
+  check_size(4, LLAMA_DART_FILE_SHA256_SHORT_READ);
+  check_size(2, LLAMA_DART_FILE_SHA256_FILE_GREW);
 #endif
+  assert(digest == original);
 #if defined(__APPLE__) || defined(__linux__)
-  check_fault(256 * 1024, false);
-  check_fault(256 * 1024 + 17, false);
-  check_fault(512 * 1024, true);
+  constexpr int64_t chunk = 256 * 1024;
+  check_fault(chunk, FaultAt::read, LLAMA_DART_FILE_SHA256_READ_ERROR);
+  check_fault(chunk + 17, FaultAt::read, LLAMA_DART_FILE_SHA256_READ_ERROR);
+  check_fault(2 * chunk, FaultAt::chunk_cancel, LLAMA_DART_FILE_SHA256_CANCELLED);
+  check_fault(chunk, FaultAt::eof_cancel, LLAMA_DART_FILE_SHA256_CANCELLED);
+  check_fault(chunk, FaultAt::close, LLAMA_DART_FILE_SHA256_READ_ERROR);
 #endif
 }
 

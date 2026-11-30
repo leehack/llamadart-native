@@ -659,6 +659,7 @@ if (LLAMADART_BUILD_TESTS)
     target_include_directories(llamadart_file_sha256_test PRIVATE src)
     target_link_libraries(llamadart_file_sha256_test PRIVATE llamadart_lib Threads::Threads)
     add_test(NAME llamadart_file_sha256_contract COMMAND llamadart_file_sha256_test)
+    set_tests_properties(llamadart_file_sha256_contract PROPERTIES TIMEOUT 30)
 
     add_executable(llamadart_model_fd_test tests/model_fd_test.cpp)
     target_compile_features(llamadart_model_fd_test PRIVATE cxx_std_17)

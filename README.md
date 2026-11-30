@@ -301,7 +301,8 @@ Bindings can look up `llama_dart_file_sha256_api_version` and require version
 the symbol may be absent. Call `llama_dart_file_sha256` on a worker thread
 with a stable regular file, a 32-byte output and an optional cancel byte.
 Compare the raw digest with the expected checksum only on status zero. The
-[public header](src/llama_dart_wrapper.h) defines the status codes.
+[public header](src/llama_dart_wrapper.h) defines the status codes. A directory
+returns open failure (2) on Windows and read error (3) on POSIX.
 
 The wrapper reads 256 KiB at a time and checks for I/O errors and size changes
 through EOF. Android and Linux arm64 select SHA-2 instructions when the CPU
