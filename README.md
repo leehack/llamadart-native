@@ -294,6 +294,23 @@ Generic MTP initialization requires empty target memory and checks rollback
 support before accepting the session. See [the MTP rollback contract and local
 component checks](docs/speculative_mtp_rollback.md).
 
+## File SHA-256
+
+Bindings can look up `llama_dart_file_sha256_api_version` and require version
+1 to hash a downloaded model before initializing a backend. On older bundles
+the symbol may be absent. Call `llama_dart_file_sha256` on a worker thread
+with a stable regular file, a 32-byte output and an optional cancel byte.
+Compare the raw digest with the expected checksum only on status zero. The
+[public header](src/llama_dart_wrapper.h) defines the status codes. A directory
+returns open failure (2) on Windows and read error (3) on POSIX.
+
+The wrapper reads 256 KiB at a time and checks for I/O errors and size changes
+through EOF. Android and Linux arm64 select SHA-2 instructions when the CPU
+advertises them. Apple arm64 uses the same instructions. Other targets use
+llama.cpp's vendored public-domain SHA-256 implementation. To measure a
+1 GiB file with a Release test build, run
+`llamadart_file_sha256_test --benchmark`.
+
 ## Exit Teardown
 
 ggml-metal aborts in its static destructor
