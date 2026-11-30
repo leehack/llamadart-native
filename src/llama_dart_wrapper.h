@@ -260,7 +260,7 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // llama_dart_clear_last_error first to learn whether a free threw.
 //
 // The functions without a barrier are llama_dart_build_identity,
-// llama_dart_last_error, llama_dart_clear_last_error,
+// the llama_dart_file_sha256 functions, llama_dart_last_error, llama_dart_clear_last_error,
 // llama_dart_set_log_level, the
 // llama_dart_exit_ functions other than llama_dart_exit_track and
 // llama_dart_exit_free, the draft context getter and
@@ -535,6 +535,29 @@ LLAMADART_API void llama_dart_exit_teardown(void);
 LLAMADART_API struct llama_model * llama_dart_model_load_from_file(
     const char * path_model,
     struct llama_model_params params);
+
+// Optional full-file SHA-256 API. Resolve this probe and require version 1.
+LLAMADART_API uint32_t llama_dart_file_sha256_api_version(void);
+
+enum llama_dart_file_sha256_status {
+    LLAMA_DART_FILE_SHA256_OK = 0,
+    LLAMA_DART_FILE_SHA256_INVALID_ARGUMENT = 1,
+    LLAMA_DART_FILE_SHA256_OPEN_FAILED = 2,
+    LLAMA_DART_FILE_SHA256_READ_ERROR = 3,
+    LLAMA_DART_FILE_SHA256_SHORT_READ = 4,
+    LLAMA_DART_FILE_SHA256_CANCELLED = 5,
+    LLAMA_DART_FILE_SHA256_FILE_GREW = 6,
+    LLAMA_DART_FILE_SHA256_OUT_OF_MEMORY = 7,
+};
+
+// Hash a stable regular file at a NUL-terminated UTF-8 path, on any thread,
+// without initializing a model or backend. Only OK writes the 32 digest bytes.
+// READ_ERROR includes a failed size query or non-regular input. SHORT_READ
+// and FILE_GREW compare the bytes read with the opened file's initial size.
+// cancel_flag may be NULL. Otherwise keep it live until return and set it
+// atomically to a nonzero byte to cancel between reads.
+LLAMADART_API enum llama_dart_file_sha256_status llama_dart_file_sha256(
+    const char * path, uint8_t out_digest[32], const int8_t * cancel_flag);
 
 // Model load from a caller-owned file descriptor, API v1. See
 // docs/model_load_from_fd.md. Returns 0 where the platform has no descriptor

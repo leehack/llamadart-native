@@ -318,6 +318,7 @@ endif()
 add_library(llamadart_lib SHARED
     "src/llama_dart_wrapper.cpp"
     "src/llama_dart_build_identity.cpp"
+    "src/llama_dart_file_sha256.cpp"
     "src/llama_dart_image_token_limit.cpp"
     "src/llama_dart_device_memory.cpp"
     "src/llama_dart_vulkan_device_info.cpp")
@@ -338,6 +339,7 @@ if (NOT EXISTS "${LLAMADART_VULKAN_HEADERS_INCLUDE}/vulkan/vulkan_core.h")
     message(FATAL_ERROR "Missing submodule: third_party/Vulkan-Headers. Run: git submodule update --init --recursive")
 endif()
 target_include_directories(llamadart_lib SYSTEM PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/vendor/hash"
     "${LLAMADART_VULKAN_HEADERS_INCLUDE}")
 target_link_libraries(llamadart_lib PRIVATE ${CMAKE_DL_LIBS})
 if (MSVC)
@@ -650,6 +652,13 @@ if (LLAMADART_BUILD_TESTS)
     endif()
     add_test(NAME llamadart_cancel_flag_flag
         COMMAND llamadart_cancel_flag_test flag)
+
+    add_executable(llamadart_file_sha256_test tests/file_sha256_test.cpp)
+    target_compile_features(llamadart_file_sha256_test PRIVATE cxx_std_17)
+    target_compile_definitions(llamadart_file_sha256_test PRIVATE LLAMADART_TESTING=1)
+    target_include_directories(llamadart_file_sha256_test PRIVATE src)
+    target_link_libraries(llamadart_file_sha256_test PRIVATE llamadart_lib Threads::Threads)
+    add_test(NAME llamadart_file_sha256_contract COMMAND llamadart_file_sha256_test)
 
     add_executable(llamadart_model_fd_test tests/model_fd_test.cpp)
     target_compile_features(llamadart_model_fd_test PRIVATE cxx_std_17)
@@ -993,7 +1002,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_build_identity_test llamadart_upstream_abi_test llamadart_cancel_flag_test
             llamadart_tts_eval_test llamadart_tts_seed_test llamadart_tts_batch_test llamadart_tts_sampler_test
             llamadart_exit_teardown_test llamadart_model_fd_test llamadart_threadpool_test
-            llamadart_grammar_top_k_test
+            llamadart_grammar_top_k_test llamadart_file_sha256_test
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
             llamadart_fit_api_test llamadart_device_memory_test)
