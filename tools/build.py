@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NoReturn
 
+import openvino_sdk
 import windows_runtime
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -128,7 +129,7 @@ def linux_arm64_cpu_variant_libs() -> tuple[str, ...]:
 
 WINDOWS_VCPKG_TRIPLETS = {"x64": "x64-windows", "arm64": "arm64-windows"}
 ANDROID_BACKENDS = ("full", "vulkan", "opencl")
-LINUX_BACKENDS = ("full", "cpu", "vulkan", "cuda", "hip", "blas")
+LINUX_BACKENDS = ("full", "cpu", "vulkan", "cuda", "hip", "blas", "openvino")
 WINDOWS_BACKENDS = ("full", "vulkan", "cuda", "blas")
 
 def fail(message: str) -> NoReturn:
@@ -242,12 +243,13 @@ def cmake_cache_args(cache_vars: dict[str, str]) -> list[str]:
 
 
 def linux_backend_cache_vars(arch: str, backend: str) -> dict[str, str]:
-    if backend in ("cuda", "hip") and arch != "x64":
+    if backend in ("cuda", "hip", "openvino") and arch != "x64":
         fail(f"Linux {backend} backend build is only available for x64")
 
     cache_vars: dict[str, str] = {
         "GGML_VULKAN": "OFF",
         "GGML_OPENCL": "OFF",
+        "GGML_OPENVINO": "ON" if backend == "openvino" else "OFF",
         "GGML_CUDA": "OFF",
         "GGML_HIP": "OFF",
         "GGML_BLAS": "OFF",
@@ -923,6 +925,46 @@ def build_apple(args: argparse.Namespace) -> None:
     copy_runtime_libraries(build_dir, out_dir)
 
 
+def build_linux_openvino(args: argparse.Namespace, preset: str, cache_vars: dict[str, str]) -> None:
+    if detect_linux_arch() != "x64":
+        fail("OpenVINO requires a Linux x64 host")
+    if args.openvino_sdk is None:
+        fail("OpenVINO requires --openvino-sdk from tools/openvino_sdk.py")
+    sdk = args.openvino_sdk.resolve()
+    openvino_cmake = sdk / "runtime/cmake"
+    opencl_cpp_headers = args.opencl_cpp_headers or sdk.parent
+    for name in openvino_sdk.CLHPP_HEADERS:
+        ensure_submodule(opencl_cpp_headers / "CL" / name, "Fetch OpenCL C++ headers with --with-opencl-headers")
+        if openvino_sdk.sha256(opencl_cpp_headers / "CL" / name) != openvino_sdk.CLHPP_HEADERS[name]:
+            fail(f"OpenCL C++ header does not match the pin: {name}")
+    ensure_submodule(openvino_cmake / "OpenVINOConfig.cmake", "Missing OpenVINO SDK CMake configuration")
+    ensure_submodule(OPENCL_LOADER_DIR / "CMakeLists.txt", "Missing OpenCL-ICD-Loader submodule")
+    ensure_submodule(OPENCL_HEADERS_DIR / "CL/cl.h", "Missing OpenCL-Headers submodule")
+
+    build_dir = BUILD_ROOT / "linux-x64-openvino"
+    clean_build_dir(build_dir.name, args.clean)
+    loader = build_dir / "opencl-icd-loader"
+    jobs = ["--parallel", str(args.jobs)] if args.jobs else []
+    run([
+        "cmake", "-S", str(OPENCL_LOADER_DIR), "-B", str(loader), "-G", "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_OPENCL_LAYERS=OFF",
+        "-DENABLE_OPENCL_LAYERINFO=OFF", "-DBUILD_TESTING=OFF",
+        f"-DOPENCL_ICD_LOADER_HEADERS_DIR={OPENCL_HEADERS_DIR}",
+    ])
+    run(["cmake", "--build", str(loader), *jobs])
+    opencl = find_file_with_suffix(loader, "libOpenCL.so")
+    run([
+        "cmake", "--preset", preset, "-B", str(build_dir), *cmake_cache_args(cache_vars),
+        f"-DOpenVINO_DIR={openvino_cmake}", f"-DOpenCL_INCLUDE_DIR={OPENCL_HEADERS_DIR}",
+        f"-DOpenCL_LIBRARY={opencl}", f"-DLLAMADART_OPENCL_CPP_HEADERS={opencl_cpp_headers.resolve()}",
+        f"-DLLAMADART_OPENVINO_RUNTIME_BUILD={openvino_sdk.RUNTIME_BUILD}",
+    ])
+    run(["cmake", "--build", str(build_dir), "--target", "ggml-openvino", *jobs])
+    output = BIN_DIR / "linux/x64/openvino"
+    copy_output(find_file_with_suffix(build_dir, "libllamadart-openvino.so"), output / "libllamadart-openvino.so")
+    copy_output(opencl.resolve(), output / "libOpenCL.so.1")
+
+
 def build_linux(args: argparse.Namespace) -> None:
     if platform.system().lower() != "linux":
         fail("Linux builds must be run on Linux hosts")
@@ -934,9 +976,12 @@ def build_linux(args: argparse.Namespace) -> None:
     arch = args.arch or detect_linux_arch()
     backend = args.backend
     preset = f"linux-{arch}-full"
+    cache_vars = linux_backend_cache_vars(arch, backend)
+    if backend == "openvino":
+        build_linux_openvino(args, preset, cache_vars)
+        return
     clean_build_dir(preset, args.clean)
 
-    cache_vars = linux_backend_cache_vars(arch, backend)
     if cache_vars["GGML_VULKAN"] == "ON":
         ensure_vulkan_header_submodules()
 
@@ -1125,7 +1170,7 @@ def build_windows(args: argparse.Namespace) -> None:
 def print_presets() -> None:
     presets = [
         "apple: target=macos-arm64|macos-x86_64|ios-device-arm64|ios-sim-arm64|ios-sim-x86_64 (consolidated: metal+cpu in one dylib)",
-        "linux: arch=x64|arm64 backend=full|cpu|vulkan|cuda|hip|blas (x64 full=vulkan+cuda+blas+cpu, arm64 full=vulkan+blas+kleidi+cpu, arm64 full|cpu|vulkan add runtime-selected CPU variants, hip=x64 only)",
+        "linux: arch=x64|arm64 backend=full|cpu|vulkan|cuda|hip|blas|openvino (x64 full=vulkan+cuda+blas+cpu, arm64 full=vulkan+blas+kleidi+cpu, arm64 full|cpu|vulkan add runtime-selected CPU variants, hip/openvino=x64 only)",
         "android: abi=arm64-v8a|x86_64|all backend=full|vulkan|opencl (arm64 builds isolated CPU variants so Kleidi stays enabled where safe; x86_64 full=vulkan+opencl+cpu)",
         "windows: arch=x64|arm64 backend=full|vulkan|cuda|blas (x64 full=vulkan+cuda+blas+cpu, arm64 full=vulkan+blas+kleidi+cpu)",
     ]
@@ -1175,6 +1220,8 @@ def parse_args() -> argparse.Namespace:
     linux = subparsers.add_parser("linux", help="Build Linux shared libraries")
     linux.add_argument("--arch", choices=["x64", "arm64"], default=None)
     linux.add_argument("--backend", choices=LINUX_BACKENDS, default="full")
+    linux.add_argument("--openvino-sdk", type=Path)
+    linux.add_argument("--opencl-cpp-headers", type=Path)
     add_common_args(linux)
     linux.set_defaults(func=build_linux)
 

@@ -1,7 +1,7 @@
 name: Validate Linux Release Rows
 
-# native_release.yml's Linux jobs without their upload, because the release runs
-# only when dispatched and #132 went unnoticed until one failed.
+# Exercise the Linux release jobs on pull requests. Only the packaged OpenVINO
+# pair uploads temporary artifacts.
 # tests/test_linux_release_rows.py fails when the two differ.
 on:
   pull_request:
@@ -15,6 +15,15 @@ on:
       - third_party/llama.cpp
       - tools/apt_retry.sh
       - tools/build.py
+      - tools/openvino_sdk.py
+      - tools/package_openvino_sidecar.py
+      - tools/validate_openvino_sidecar.py
+      - tools/mutate_embedded_identity.py
+      - src/llama_dart_openvino*
+      - src/llama_dart_wrapper.h
+      - tests/*openvino*
+      - third_party/OpenCL-Headers
+      - third_party/OpenCL-ICD-Loader
       - tools/check_glibc_floor.py
       - tools/check_linux_arm64_cpu_variants.sh
       - tools/docker/**
@@ -270,6 +279,15 @@ jobs:
           QEMU_SYSROOT: /usr/aarch64-linux-gnu
         run: tools/check_linux_arm64_cpu_variants.sh "${RUNNER_TEMP}/llamadart-clean-arm64"
 
+      - name: Upload the x64 Vulkan core
+        if: matrix.arch == 'x64' && matrix.backend == 'vulkan'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native_linux_x64_vulkan
+          path: artifact_payload/runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   build-linux-hip:
     runs-on: ubuntu-latest
     container: rocm/dev-ubuntu-22.04:6.3.4
@@ -357,3 +375,36 @@ jobs:
             --output "$PAYLOAD/runtime.tar.gz" \
             --pattern "libggml-hip.so"
           ls -la "$PAYLOAD"
+
+  build-linux-openvino:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the pinned OpenVINO sidecar
+        uses: ./.github/actions/openvino-sidecar-build
+        with:
+          tag: candidate
+      - name: Upload the OpenVINO sidecar
+        uses: actions/upload-artifact@v7
+        with:
+          name: sidecar_linux_x64_openvino
+          path: openvino-payload/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  openvino-sidecar-pair:
+    needs: [build-linux, build-linux-openvino]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/openvino-sidecar-pair

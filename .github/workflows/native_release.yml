@@ -1071,6 +1071,61 @@ jobs:
             C:\vcpkg\installed
           key: vcpkg-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-${{ env.VCPKG_CACHE_VERSION }}
 
+  build-linux-openvino:
+    needs: [resolve-tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout llama.cpp ref
+        uses: ./.github/actions/checkout-llama-ref
+        with:
+          tag: ${{ needs.resolve-tag.outputs.llama_cpp_ref }}
+          expected_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+          github_token: ${{ github.token }}
+      - name: Checkout exact release source
+        uses: ./.github/actions/checkout-native-source
+        with:
+          native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
+          llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+      - name: Build the pinned OpenVINO sidecar
+        uses: ./.github/actions/openvino-sidecar-build
+        with:
+          tag: ${{ needs.resolve-tag.outputs.release_tag }}
+      - name: Upload the OpenVINO sidecar
+        uses: actions/upload-artifact@v7
+        with:
+          name: sidecar_linux_x64_openvino
+          path: openvino-payload/*.tar.gz
+          if-no-files-found: error
+
+  openvino-sidecar-pair:
+    needs: [resolve-tag, build-linux, build-linux-openvino]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout llama.cpp ref
+        uses: ./.github/actions/checkout-llama-ref
+        with:
+          tag: ${{ needs.resolve-tag.outputs.llama_cpp_ref }}
+          expected_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+          github_token: ${{ github.token }}
+      - name: Checkout exact release source
+        uses: ./.github/actions/checkout-native-source
+        with:
+          native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
+          llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+      - uses: ./.github/actions/openvino-sidecar-pair
+
   smoke-release-contract:
     needs: [resolve-tag, build-linux]
     runs-on: ubuntu-latest
@@ -1106,7 +1161,7 @@ jobs:
           fi
 
   package-and-release:
-    needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, build-linux-hip, build-windows, smoke-release-contract]
+    needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair]
     runs-on: macos-latest
     outputs:
       native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
@@ -1187,6 +1242,13 @@ jobs:
             fi
           done
 
+          if [ -n "$(find bundles/linux-x64 -iname '*openvino*' -print -quit)" ]; then
+            echo "OpenVINO belongs in the sidecar, not in the Linux x64 core" >&2
+            exit 1
+          fi
+          openvino_archive="llamadart-native-linux-x64-openvino-${{ needs.resolve-tag.outputs.release_tag }}.tar.gz"
+          cp "artifacts/sidecar_linux_x64_openvino/$openvino_archive" "release_assets/$openvino_archive"
+
           for bundle_dir in bundles/windows-*; do
             [ -d "$bundle_dir" ] || continue
             python3 tools/package_windows_runtime.py install --arch "${bundle_dir##*/windows-}" "$bundle_dir" artifacts
@@ -1238,6 +1300,7 @@ jobs:
           tar -czf "release_assets/${HEADER_ARCHIVE}" -C headers_bundle libllamadart llama_cpp
 
           for archive in release_assets/llamadart-native-linux-*.tar.gz; do
+            [ "${archive##*/}" != "$openvino_archive" ] || continue
             python3 tools/validate_linux_artifact.py "$archive"
           done
 

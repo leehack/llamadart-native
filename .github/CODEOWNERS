@@ -11,3 +11,14 @@
 /.github/workflows/windows_consumer_qualification.yml @leehack
 /tools/qualification/windows_consumer/ @leehack
 /tests/test_windows_consumer_qualification.py @leehack
+/.github/actions/openvino-sidecar-*/ @leehack
+/.github/workflows/validate_linux_release_rows.yml @leehack
+/cmake/openvino_tests.cmake @leehack
+/docs/openvino_sidecar.md @leehack
+/scripts/generate_assets_manifest.sh @leehack
+/scripts/release_contract.py @leehack
+/scripts/release_publication.py @leehack
+/src/llama_dart_openvino* @leehack
+/tools/openvino_sdk.py @leehack
+/tools/package_openvino_sidecar.py @leehack
+/tools/validate_openvino_sidecar.py @leehack

@@ -71,6 +71,13 @@ file from or for such a build.
 - **A different identity means incompatible.** Any input change produces a new
   identity, including ones that leave the state layout as it was.
 
+## OpenVINO sidecar pairing
+
+The OpenVINO module has the identity of its own build row. The loader pairs
+it with a core by comparing `owner`, `llama.cpp`, `ggml`, `patches` and
+`target`. State file compatibility still compares the entire identity.
+See [OpenVINO sidecar](openvino_sidecar.md).
+
 ## Calling it
 
 The string is a constant of the library and stays valid while it is loaded.

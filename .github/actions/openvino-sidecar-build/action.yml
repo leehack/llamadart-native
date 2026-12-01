@@ -1,0 +1,40 @@
+name: Build the Linux x64 OpenVINO sidecar
+description: Build, package and validate the sidecar against the pinned SDK
+inputs:
+  tag:
+    description: Native release tag used in the archive name
+    required: true
+outputs:
+  sdk:
+    description: Path to the extracted, verified SDK
+    value: ${{ steps.sdk.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Install build dependencies
+      shell: bash
+      run: |
+        . tools/apt_retry.sh
+        apt_get_update
+        apt_get_install ninja-build ccache binutils
+    - name: Fetch the pinned OpenVINO SDK and OpenCL C++ headers
+      id: sdk
+      shell: bash
+      run: |
+        sdk="$(python3 tools/openvino_sdk.py --output "$RUNNER_TEMP/openvino-sdk" --with-opencl-headers)"
+        echo "path=$sdk" >> "$GITHUB_OUTPUT"
+    - name: Build and validate the owner sidecar
+      shell: bash
+      env:
+        SDK: ${{ steps.sdk.outputs.path }}
+        NATIVE_TAG: ${{ inputs.tag }}
+      run: |
+        time python3 tools/build.py linux --arch x64 --backend openvino --openvino-sdk "$SDK" --jobs "$(nproc)"
+        archive="openvino-payload/llamadart-native-linux-x64-openvino-$NATIVE_TAG.tar.gz"
+        directory=build/linux-x64-openvino/openvino-payload
+        python3 tools/package_openvino_sidecar.py \
+          --build-dir bin/linux/x64/openvino --sdk "$SDK" --directory "$directory" --output "$archive"
+        python3 tools/validate_openvino_sidecar.py "$directory" --sdk "$SDK"
+        stat --printf='%n %s bytes\n' "$directory"/libllamadart-openvino.so "$archive"
+        readelf -d "$directory/libllamadart-openvino.so"
+        python3 tools/check_glibc_floor.py "$directory"

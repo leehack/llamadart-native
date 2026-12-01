@@ -13,6 +13,9 @@ from pathlib import Path
 
 DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_build_identity",
+    "llama_dart_openvino_api_version",
+    "llama_dart_openvino_probe",
+    "llama_dart_openvino_open",
     "llama_dart_file_sha256_api_version",
     "llama_dart_file_sha256",
     "llama_dart_last_error",

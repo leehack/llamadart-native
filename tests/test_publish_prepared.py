@@ -133,7 +133,7 @@ class PreparedTests(unittest.TestCase):
     def test_exact_bytes_source_and_policy_derived_wrapper_prerelease(self):
         report, desired = self.prepare()
         self.assertEqual(self.source_result, report['source']); self.assertTrue(desired.prerelease)
-        self.assertEqual(16, len(desired.assets)); self.assertIn(self.expected.run_url, desired.body)
+        self.assertEqual(17, len(desired.assets)); self.assertIn(self.expected.run_url, desired.body)
         self.assertIn('a' * 40, desired.body); self.assertEqual(self.expected.native_commit, git(self.reader, 'rev-parse', 'refs/remotes/prepared/release-provenance'))
         for path in (self.files / 'release_assets').iterdir():
             self.assertEqual(path.read_bytes(), (self.temp / 'verified/prepared/release_assets' / path.name).read_bytes())
@@ -150,7 +150,7 @@ class PreparedTests(unittest.TestCase):
             with self.assertRaises(ContractError): prepared.validate_run(self.expected, run, self.jobs)
 
     def test_all_required_smoke_matrix_and_skip_gates(self):
-        for name in ['smoke-release-contract', 'package-and-release', self.jobs[len(prepared.SUCCESS_JOBS)]['name']]:
+        for name in ['smoke-release-contract', 'openvino-sidecar-pair', 'package-and-release', self.jobs[len(prepared.SUCCESS_JOBS)]['name']]:
             for mutation in ['missing', 'failure', 'skipped']:
                 jobs = copy.deepcopy(self.jobs)
                 if mutation == 'missing': jobs = [j for j in jobs if j['name'] != name]

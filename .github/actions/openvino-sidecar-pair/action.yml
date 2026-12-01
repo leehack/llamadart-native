@@ -1,0 +1,24 @@
+name: Test the packaged Linux x64 OpenVINO pair
+description: Pair the release Vulkan core and independently built OpenVINO sidecar
+runs:
+  using: composite
+  steps:
+    - name: Download the release Linux x64 Vulkan core
+      uses: actions/download-artifact@v8
+      with:
+        name: native_linux_x64_vulkan
+        path: openvino-pair-input/core
+    - name: Download the release OpenVINO sidecar
+      uses: actions/download-artifact@v8
+      with:
+        name: sidecar_linux_x64_openvino
+        path: openvino-pair-input/sidecar
+    - name: Validate and run the pair with origin and identity controls
+      shell: bash
+      run: |
+        sdk="$(python3 tools/openvino_sdk.py --output "$RUNNER_TEMP/openvino-sdk")"
+        shopt -s nullglob
+        sidecars=(openvino-pair-input/sidecar/*.tar.gz)
+        [ "${#sidecars[@]}" = 1 ]
+        python3 tests/run_openvino_contract.py --scratch "$RUNNER_TEMP/openvino-pair" --sdk "$sdk" \
+          --core-archive openvino-pair-input/core/runtime.tar.gz --sidecar-archive "${sidecars[0]}"

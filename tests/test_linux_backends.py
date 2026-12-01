@@ -15,7 +15,7 @@ import build  # noqa: E402
 class LinuxBackendContractsTest(unittest.TestCase):
     def test_linux_backend_cache_vars_and_reachability(self) -> None:
         self.assertEqual(
-            ("full", "cpu", "vulkan", "cuda", "hip", "blas"),
+            ("full", "cpu", "vulkan", "cuda", "hip", "blas", "openvino"),
             build.LINUX_BACKENDS,
         )
 
@@ -26,10 +26,12 @@ class LinuxBackendContractsTest(unittest.TestCase):
             cuda: bool = False,
             hip: bool = False,
             blas: bool = False,
+            openvino: bool = False,
         ) -> dict[str, str]:
             expected = {
                 "GGML_VULKAN": "ON" if vulkan else "OFF",
                 "GGML_OPENCL": "OFF",
+                "GGML_OPENVINO": "ON" if openvino else "OFF",
                 "GGML_CUDA": "ON" if cuda else "OFF",
                 "GGML_HIP": "ON" if hip else "OFF",
                 "GGML_BLAS": "ON" if blas else "OFF",
@@ -47,6 +49,7 @@ class LinuxBackendContractsTest(unittest.TestCase):
                 "vulkan": expected_vars("x64", vulkan=True),
                 "cuda": expected_vars("x64", cuda=True),
                 "hip": expected_vars("x64", hip=True),
+                "openvino": expected_vars("x64", openvino=True),
                 "blas": expected_vars("x64", blas=True),
             },
             "arm64": {
@@ -64,7 +67,7 @@ class LinuxBackendContractsTest(unittest.TestCase):
                         build.linux_backend_cache_vars(arch, backend),
                     )
 
-        for backend in ("cuda", "hip"):
+        for backend in ("cuda", "hip", "openvino"):
             with self.subTest(backend=backend):
                 with self.assertRaises(SystemExit):
                     build.linux_backend_cache_vars("arm64", backend)

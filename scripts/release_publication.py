@@ -43,7 +43,7 @@ RUNTIME_BUNDLES = (
 )
 # Backend archives published beside a runtime bundle and fetched only when an
 # app selects that backend.
-BACKEND_SIDECARS = ("windows-x64-cuda12",)
+BACKEND_SIDECARS = ("windows-x64-cuda12", "linux-x64-openvino")
 
 
 @dataclass(frozen=True)

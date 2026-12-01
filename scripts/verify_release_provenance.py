@@ -43,6 +43,7 @@ RUNTIME_BUNDLES = {
 }
 BACKEND_SIDECARS = {
     "windows-x64-cuda12": ("windows", "x64", "cuda", "backend-cuda12"),
+    "linux-x64-openvino": ("linux", "x64", "openvino", "backend-openvino"),
 }
 
 
@@ -222,8 +223,8 @@ def verify_workflow_contract(errors: list[str]) -> None:
         errors,
     )
     require(
-        workflow.count(expected_commit_input) == 7,
-        "all six build/package checkouts and the submodule update must assert the resolved commit",
+        workflow.count(expected_commit_input) == 9,
+        "all eight build/package checkouts and the submodule update must assert the resolved commit",
         errors,
     )
     require(
@@ -276,6 +277,8 @@ def verify_workflow_contract(errors: list[str]) -> None:
         "build-apple",
         "build-linux",
         "build-linux-hip",
+        "build-linux-openvino",
+        "openvino-sidecar-pair",
         "build-windows",
         "smoke-release-contract",
         "package-and-release",
@@ -417,7 +420,7 @@ def verify_workflow_contract(errors: list[str]) -> None:
     )
     require(
         "needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, "
-        "build-linux-hip, build-windows, smoke-release-contract]"
+        "build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair]"
         in package_job
         and "needs: [resolve-tag, smoke-release-contract, package-and-release]" in publish_job
         and "needs.package-and-release.result == 'success'" in publish_job,
@@ -631,14 +634,18 @@ def release_source_contract_errors(workflow: str) -> list[str]:
         errors,
     )
     for name in ("build-android", "build-apple", "build-linux", "build-linux-hip",
-                 "build-windows", "package-and-release"):
+                 "build-linux-openvino", "openvino-sidecar-pair", "build-windows", "package-and-release"):
         job = workflow_job(workflow, name)
         source = job.find("uses: ./.github/actions/checkout-native-source")
         start = job.rfind("\n      -", 0, source)
         end = job.find("\n      -", source)
         source_step = job[start:end if end >= 0 else len(job)]
-        build = job.find("tools/build.py" if name != "package-and-release"
-                         else "- name: Prepare release assets")
+        task = {
+            "package-and-release": "- name: Prepare release assets",
+            "build-linux-openvino": "uses: ./.github/actions/openvino-sidecar-build",
+            "openvino-sidecar-pair": "uses: ./.github/actions/openvino-sidecar-pair",
+        }.get(name, "tools/build.py")
+        build = job.find(task)
         require(
             0 <= source < build
             and "if:" not in source_step and "continue-on-error:" not in source_step

@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 122)
-        self.assertEqual(len(required), 122)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 125)
+        self.assertEqual(len(required), 125)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -88,7 +88,17 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 122 required export(s)', diagnostics)
+        self.assertIn('Validated 125 required export(s)', diagnostics)
+
+    def test_every_openvino_owner_export_is_required(self):
+        for name in ("api_version", "probe", "open"):
+            symbol = f"llama_dart_openvino_{name}"
+            with self.subTest(symbol=symbol):
+                self.assertIn(symbol, validate_exports.DEFAULT_REQUIRED_SYMBOLS)
+                result, diagnostics = self.validate_synthetic_exports(
+                    s for s in validate_exports.DEFAULT_REQUIRED_SYMBOLS if s != symbol)
+                self.assertEqual(result, 1, diagnostics)
+                self.assertIn(f'  - {symbol}\n', diagnostics)
 
     def test_file_hash_requires_both_version_and_operation(self):
         for name in ('llama_dart_file_sha256', 'llama_dart_file_sha256_api_version'):
