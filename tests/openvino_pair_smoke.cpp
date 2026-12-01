@@ -221,8 +221,9 @@ int main(int argc, char ** argv) {
     const auto open = [&] { return llama_dart_openvino_open(&request, &result, &device); };
     const auto refusal = [&](int32_t status, std::string_view detail) {
         const size_t count = ggml_backend_dev_count();
-        return expect(probe(), result, status, detail) && expect(open(), result, status, detail) &&
-               !device && openvino_registry_clean(count);
+        const bool probe_refused = expect(probe(), result, status, detail);
+        const bool open_refused = expect(open(), result, status, detail);
+        return probe_refused && open_refused && !device && openvino_registry_clean(count);
     };
 
     if (scenario == "refusal") {

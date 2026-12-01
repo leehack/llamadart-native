@@ -17,6 +17,9 @@ release asset for explicit Intel NPU requests. It shares the Linux glibc
 | Windows x64 | Vulkan + CUDA + BLAS + CPU |
 | Windows arm64 | Vulkan + BLAS + Kleidi + CPU |
 
+The experimental [Android arm64 Hexagon candidate](android_hexagon.md) has a
+separate opt-in CPU + HTP configuration and qualification archive.
+
 ## Build Model
 
 - Release CI builds non-Apple backend lanes separately and merges them into

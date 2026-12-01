@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NoReturn
 
+import android_hexagon
 import openvino_sdk
 import windows_runtime
 
@@ -128,7 +129,7 @@ def linux_arm64_cpu_variant_libs() -> tuple[str, ...]:
 
 
 WINDOWS_VCPKG_TRIPLETS = {"x64": "x64-windows", "arm64": "arm64-windows"}
-ANDROID_BACKENDS = ("full", "vulkan", "opencl")
+ANDROID_BACKENDS = ("full", "vulkan", "opencl", "hexagon")
 LINUX_BACKENDS = ("full", "cpu", "vulkan", "cuda", "hip", "blas", "openvino")
 WINDOWS_BACKENDS = ("full", "vulkan", "cuda", "blas")
 
@@ -306,6 +307,7 @@ def android_base_cmake_args(abi: str, ndk: Path) -> list[str]:
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_SHARED_LIBS=ON",
         "-DGGML_BACKEND_DL=ON",
+        "-DGGML_HEXAGON=OFF",
         "-DGGML_NATIVE=OFF",
         "-DCMAKE_SHARED_LINKER_FLAGS=-s",
         "-DGGML_OPENMP=OFF",
@@ -438,6 +440,11 @@ def build_android_arm64_abi(args: argparse.Namespace, env: dict[str, str]) -> No
         "GGML_CPU_ARM_ARCH": ANDROID_ARM64_CPU_VARIANTS[0][1],
         "LLAMADART_CPU_REQUIRED_FEATURES": ";".join(ANDROID_ARM64_CPU_VARIANTS[0][2]),
     }
+    if backend == "hexagon":
+        try:
+            primary_cache_vars.update(android_hexagon.cache_vars(ndk, env))
+        except ValueError as error:
+            fail(str(error))
     primary_args = android_configure_args(
         abi,
         build_dir=primary_build_dir,
@@ -453,8 +460,8 @@ def build_android_arm64_abi(args: argparse.Namespace, env: dict[str, str]) -> No
         env=env,
     )
 
-    out_dir = BIN_DIR / f"android/{ANDROID_OUT_ARCH[abi]}"
-    copy_runtime_libraries(built_dir, out_dir)
+    out_dir = BIN_DIR / "android" / ("arm64-hexagon" if backend == "hexagon" else "arm64")
+    copy_runtime_libraries(built_dir, out_dir, exclude_prefixes=("libggml-htp-",))
 
     variant_libs = android_arm64_cpu_variant_libs()
 
@@ -478,6 +485,12 @@ def build_android_arm64_abi(args: argparse.Namespace, env: dict[str, str]) -> No
             jobs=args.jobs,
         )
         copy_output(cpu_lib, out_dir / variant_lib)
+
+    if backend == "hexagon":
+        try:
+            android_hexagon.stage_assets(built_dir, out_dir, Path(env["HEXAGON_SDK_ROOT"]))
+        except ValueError as error:
+            fail(str(error))
 
 
 def windows_backend_cache_vars(arch: str, backend: str) -> dict[str, str]:
@@ -702,10 +715,10 @@ def is_runtime_library(path: Path) -> bool:
     return any(name.startswith(p) for p in prefixes)
 
 
-def collect_runtime_libraries(build_dir: Path) -> list[Path]:
+def collect_runtime_libraries(build_dir: Path, exclude_prefixes: tuple[str, ...] = ()) -> list[Path]:
     selected: dict[str, Path] = {}
     for p in sorted(build_dir.rglob("*")):
-        if not is_runtime_library(p):
+        if p.name.startswith(exclude_prefixes) or not is_runtime_library(p):
             continue
         selected[p.name] = p
 
@@ -727,8 +740,10 @@ def copy_output(src: Path, dst: Path) -> None:
     print(f"Built: {dst.relative_to(REPO_ROOT)}")
 
 
-def copy_runtime_libraries(build_dir: Path, out_dir: Path) -> None:
-    libs = collect_runtime_libraries(build_dir)
+def copy_runtime_libraries(
+    build_dir: Path, out_dir: Path, *, exclude_prefixes: tuple[str, ...] = ()
+) -> None:
+    libs = collect_runtime_libraries(build_dir, exclude_prefixes)
     libs.extend(collect_windows_runtime_dependencies(libs))
     unique: dict[str, Path] = {}
     for lib in libs:
@@ -1092,6 +1107,8 @@ def build_android_abi(abi: str, args: argparse.Namespace, env: dict[str, str]) -
 
 
 def build_android(args: argparse.Namespace) -> None:
+    if args.backend == "hexagon" and ANDROID_ABI_ALIASES.get(args.abi) != "arm64-v8a":
+        fail("The experimental Hexagon backend requires --abi arm64-v8a")
     ensure_submodule(
         THIRD_PARTY_DIR / "llama.cpp/CMakeLists.txt",
         "Missing submodule: third_party/llama.cpp. Run: git submodule update --init --recursive",
@@ -1171,7 +1188,7 @@ def print_presets() -> None:
     presets = [
         "apple: target=macos-arm64|macos-x86_64|ios-device-arm64|ios-sim-arm64|ios-sim-x86_64 (consolidated: metal+cpu in one dylib)",
         "linux: arch=x64|arm64 backend=full|cpu|vulkan|cuda|hip|blas|openvino (x64 full=vulkan+cuda+blas+cpu, arm64 full=vulkan+blas+kleidi+cpu, arm64 full|cpu|vulkan add runtime-selected CPU variants, hip/openvino=x64 only)",
-        "android: abi=arm64-v8a|x86_64|all backend=full|vulkan|opencl (arm64 builds isolated CPU variants so Kleidi stays enabled where safe; x86_64 full=vulkan+opencl+cpu)",
+        "android: abi=arm64-v8a|x86_64|all backend=full|vulkan|opencl|hexagon (Hexagon is opt-in on arm64; arm64 builds isolated CPU variants so Kleidi stays enabled where safe; x86_64 full=vulkan+opencl+cpu)",
         "windows: arch=x64|arm64 backend=full|vulkan|cuda|blas (x64 full=vulkan+cuda+blas+cpu, arm64 full=vulkan+blas+kleidi+cpu)",
     ]
     for p in presets:

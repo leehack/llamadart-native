@@ -22,3 +22,7 @@
 /tools/openvino_sdk.py @leehack
 /tools/package_openvino_sidecar.py @leehack
 /tools/validate_openvino_sidecar.py @leehack
+/.github/workflows/android_hexagon_candidate.yml @leehack
+/tools/android_hexagon.py @leehack
+/tools/build_android_hexagon_candidate.sh @leehack
+/tools/validate_android_artifacts.py @leehack

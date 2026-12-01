@@ -146,6 +146,12 @@ the following per-target bundles:
 - Windows x64: Vulkan + CUDA + BLAS + CPU
 - Windows arm64: Vulkan + BLAS + Kleidi + CPU
 
+An experimental [Android arm64 Hexagon candidate](docs/android_hexagon.md)
+provides a separate CPU + HTP bundle for qualification. The maintainer approved
+hosted SDK use and redistribution of the generated DSP skeletons in
+[#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
+Publishing the candidate requires a separate maintainer decision.
+
 Non-Apple targets use `GGML_BACKEND_DL=ON`, so backend libs are optional at package/runtime level.
 
 ## Runtime Packaging Model

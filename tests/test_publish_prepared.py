@@ -161,6 +161,14 @@ class PreparedTests(unittest.TestCase):
         jobs = copy.deepcopy(self.jobs); next(j for j in jobs if j['name'] == 'publish-release')['conclusion'] = 'success'
         with self.assertRaises(ContractError): prepared.validate_run(self.expected, self.run, jobs)
 
+    def test_hexagon_preparation_cannot_publish(self):
+        job = {'name': 'build-android-hexagon', 'status': 'completed', 'conclusion': 'skipped'}
+        prepared.validate_run(self.expected, self.run, [*self.jobs, job])
+
+        job = dict(job, name='build-android-hexagon / candidate', conclusion='success')
+        with self.assertRaisesRegex(ContractError, 'Hexagon SDK agreement review is pending'):
+            prepared.validate_run(self.expected, self.run, [*self.jobs, job])
+
     def test_artifact_source_digest_id_and_producer_controls(self):
         for field, value in [('id', 999), ('name', 'other'), ('expired', True), ('digest', None), ('created_at', '2025-12-31T00:00:00Z')]:
             artifact = copy.deepcopy(self.artifact); artifact[field] = value
