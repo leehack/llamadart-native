@@ -6,6 +6,7 @@ on:
       - '.github/workflows/android_hexagon_candidate.yml'
       - 'tests/test_android_hexagon.py'
       - 'tools/android_hexagon.py'
+      - 'tools/build.py'
       - 'tools/build_android_hexagon_candidate.sh'
   workflow_call:
     inputs:

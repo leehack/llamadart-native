@@ -78,6 +78,16 @@ class AndroidHexagonTests(unittest.TestCase):
             (self.out / hexagon.NOTICES).read_bytes(), (extracted / hexagon.NOTICES).read_bytes()
         )
 
+    def test_restaging_refreshes_skeletons_and_manifest(self):
+        name = next(iter(hexagon.SKELETONS))
+        skeleton = self.dsp / name
+        skeleton.write_bytes(skeleton.read_bytes() + b"rebuilt")
+
+        hexagon.stage_assets(self.build, self.out, self.sdk)
+
+        self.assertEqual((self.out / hexagon.ASSET_DIR / name).read_bytes(), skeleton.read_bytes())
+        self.validate()
+
     def test_rejects_skeleton_in_host_library_directory(self):
         name = next(iter(hexagon.SKELETONS))
         (self.out / hexagon.ASSET_DIR / name).rename(self.out / name)

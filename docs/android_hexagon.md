@@ -1,9 +1,9 @@
 # Experimental Android arm64 Hexagon candidate
 
-Publication is gated on maintainer confirmation of the Qualcomm Hexagon SDK
-Community Edition 6.7.0.0 agreement for hosted CI and distribution of the
-generated FastRPC stub and DSP skeletons. The maintainer approved the
-qualification build in [#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
+The maintainer approved use of Qualcomm Hexagon SDK Community Edition 6.7.0.0
+in hosted CI and redistribution of the generated DSP skeletons in
+[#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
+Publishing the candidate requires a separate maintainer decision.
 The [Qualcomm catalog](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.7.0.0)
 links the vendor distribution. The [public SDK repack](https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v6.7.0.0)
 contains third-party notices that refer Qualcomm terms to a separate agreement.

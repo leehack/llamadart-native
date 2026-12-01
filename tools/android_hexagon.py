@@ -60,7 +60,8 @@ NOTICE_HEADER = (
     f"SDK repack: https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v{SDK_VERSION}\n"
     f"Linux amd64 SDK repack SHA-256: {SDK_REPACK_SHA256}\n"
     f"Qualcomm catalog: https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version={SDK_VERSION}\n"
-    "The SDK agreement covering the generated binaries is pending maintainer review.\n"
+    "Maintainer approved SDK use in hosted CI and redistribution of the generated DSP skeletons.\n"
+    "Approval: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721\n"
 ).encode()
 
 
@@ -136,7 +137,7 @@ def stage_assets(build_dir: Path, out_dir: Path, sdk: Path) -> None:
     if {path.name for path in output.glob("libggml-htp-*.so")} != SKELETONS.keys():
         raise ValueError(f"Unexpected Hexagon skeleton set in {output}")
     assets = out_dir / ASSET_DIR
-    assets.mkdir(parents=True)
+    assets.mkdir(parents=True, exist_ok=True)
     for name in SKELETONS:
         shutil.copyfile(output / name, assets / name)
     (out_dir / NOTICES).write_bytes(notices_bytes(sdk))
