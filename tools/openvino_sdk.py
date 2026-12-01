@@ -10,10 +10,11 @@ import tempfile
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-VERSION = "2026.4.1.22982.07f9c262b05"
+RELEASE = "2026.4.1"
+VERSION = f"{RELEASE}.22982.07f9c262b05"
 RUNTIME_BUILD = "2026.4.1-22982-e213a147257-releases/2026/4"
 SDK_DIRECTORY = f"openvino_toolkit_ubuntu24_{VERSION}_x86_64"
-URL = f"https://storage.openvinotoolkit.org/repositories/openvino/packages/2026.4/linux/{SDK_DIRECTORY}.tgz"
+URL = f"https://storage.openvinotoolkit.org/repositories/openvino/packages/{RELEASE}/linux/{SDK_DIRECTORY}.tgz"
 SIZE = 121_681_483
 SHA256 = "772ce52d9b0aa375c77d391fccea71450d889c98b9af197bb8f05167a9dabd87"
 

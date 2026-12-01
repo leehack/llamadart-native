@@ -74,26 +74,29 @@ bool openvino_registry_clean(size_t count) {
     return true;
 }
 
-bool openvino_in_sidecar(const fs::path & directory) {
+bool openvino_in_sidecar(const fs::path & directory, const fs::path & core) {
     const auto canonical = fs::canonical(directory);
+    const auto core_directory = fs::canonical(core);
     struct audit {
         const fs::path & directory;
+        const fs::path & core;
         int runtime_count = 0;
         int base_count = 0;
         bool ok = true;
-    } state{canonical};
+    } state{canonical, core_directory};
     dl_iterate_phdr([](dl_phdr_info * object, size_t, void * opaque) -> int {
         auto & state = *static_cast<audit *>(opaque);
         const fs::path path(object->dlpi_name);
         const auto name = path.filename().string();
+        std::error_code error;
         if (name.rfind("libggml-base.so", 0) == 0) {
             ++state.base_count;
+            state.ok &= fs::canonical(path.parent_path(), error) == state.core;
         }
         if (name == "libopenvino.so.2641") {
             ++state.runtime_count;
         }
         if (name.rfind("libopenvino", 0) == 0) {
-            std::error_code error;
             state.ok &= fs::canonical(path.parent_path(), error) == state.directory;
         }
         return 0;
@@ -315,7 +318,7 @@ int main(int argc, char ** argv) {
     CHECK(expect(open(), result, LLAMA_DART_OPENVINO_OK, ""));
     CHECK(device && ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU);
     CHECK(openvino_registry_clean(count));
-    CHECK(openvino_in_sidecar(directory));
+    CHECK(openvino_in_sidecar(directory, core));
     CHECK(!marker_exists());
 
     if (scenario == "settings-accepted") {
