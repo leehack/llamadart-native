@@ -33,7 +33,7 @@ runs:
         archive="openvino-payload/llamadart-native-linux-x64-openvino-$NATIVE_TAG.tar.gz"
         directory=build/linux-x64-openvino/openvino-payload
         python3 tools/package_openvino_sidecar.py \
-          --build-dir bin/linux/x64/openvino --sdk "$SDK" --directory "$directory" --output "$archive"
+          --build-dir bin/linux/x64-openvino --sdk "$SDK" --directory "$directory" --output "$archive"
         python3 tools/validate_openvino_sidecar.py "$directory" --sdk "$SDK"
         stat --printf='%n %s bytes\n' "$directory"/libllamadart-openvino.so "$archive"
         readelf -d "$directory/libllamadart-openvino.so"

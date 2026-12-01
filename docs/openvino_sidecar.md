@@ -92,7 +92,7 @@ headers compatible with the vendored OpenCL C headers.
 sdk="$(python3 tools/openvino_sdk.py --output build/openvino-sdk --with-opencl-headers)"
 python3 tools/build.py linux --arch x64 --backend openvino --openvino-sdk "$sdk"
 python3 tools/package_openvino_sidecar.py \
-  --build-dir bin/linux/x64/openvino --sdk "$sdk" \
+  --build-dir bin/linux/x64-openvino --sdk "$sdk" \
   --directory build/linux-x64-openvino/openvino-payload --output build/openvino.tar.gz
 python3 tools/validate_openvino_sidecar.py build/linux-x64-openvino/openvino-payload --sdk "$sdk"
 ```

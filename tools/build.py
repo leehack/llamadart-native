@@ -967,7 +967,9 @@ def build_linux_openvino(args: argparse.Namespace, preset: str, cache_vars: dict
         f"-DOPENCL_ICD_LOADER_HEADERS_DIR={OPENCL_HEADERS_DIR}",
     ])
     run(["cmake", "--build", str(loader), *jobs])
-    opencl = find_file_with_suffix(loader, "libOpenCL.so")
+    opencl = loader / "libOpenCL.so"
+    if not opencl.is_file():
+        fail("OpenCL ICD Loader build did not produce libOpenCL.so")
     run([
         "cmake", "--preset", preset, "-B", str(build_dir), *cmake_cache_args(cache_vars),
         f"-DOpenVINO_DIR={openvino_cmake}", f"-DOpenCL_INCLUDE_DIR={OPENCL_HEADERS_DIR}",
@@ -975,8 +977,9 @@ def build_linux_openvino(args: argparse.Namespace, preset: str, cache_vars: dict
         f"-DLLAMADART_OPENVINO_RUNTIME_BUILD={openvino_sdk.RUNTIME_BUILD}",
     ])
     run(["cmake", "--build", str(build_dir), "--target", "ggml-openvino", *jobs])
-    output = BIN_DIR / "linux/x64/openvino"
-    copy_output(find_file_with_suffix(build_dir, "libllamadart-openvino.so"), output / "libllamadart-openvino.so")
+    output = BIN_DIR / "linux/x64-openvino"
+    module = build_dir / "bin/libllamadart-openvino.so"
+    copy_output(module, output / module.name)
     copy_output(opencl.resolve(), output / "libOpenCL.so.1")
 
 
