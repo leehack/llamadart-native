@@ -148,6 +148,13 @@ def validate_run(expected: Expected, run: dict, jobs: list[dict]) -> None:
     names = [job.get('name') for job in jobs]
     require(len(names) == len(set(names)), 'ambiguous source job names')
     for job in jobs:
+        name = job.get('name')
+        if (name in ('build-android-hexagon', 'build-android-hexagon / candidate')
+                and job.get('conclusion') == 'skipped'):
+            require(job.get('status') == 'completed', 'Hexagon job has not settled')
+            continue
+        require(not isinstance(name, str) or not name.startswith('build-android-hexagon'),
+                'Hexagon SDK agreement review is pending (#260)')
         require(job.get('status') == 'completed' and
                 job.get('conclusion') == ('skipped' if job.get('name') in SKIPPED_JOBS else 'success'),
                 'source job is failed, incomplete or unexpectedly skipped')

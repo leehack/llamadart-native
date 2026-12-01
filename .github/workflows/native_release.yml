@@ -23,6 +23,10 @@ on:
       correlation_id:
         description: 'Stable caller correlation identifier (1-128 safe characters)'
         required: true
+      prepare_android_hexagon:
+        description: 'Build experimental Android arm64 Hexagon for qualification only (#260)'
+        default: false
+        type: boolean
       publish_release:
         description: 'Publish GitHub release'
         required: true
@@ -76,8 +80,14 @@ jobs:
           INPUT_SMOKE_POLICY: ${{ github.event.inputs.smoke_policy }}
           INPUT_CORRELATION_ID: ${{ github.event.inputs.correlation_id }}
           INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish_release }}
+          INPUT_PREPARE_ANDROID_HEXAGON: ${{ inputs.prepare_android_hexagon }}
         run: |
           set -euo pipefail
+
+          if [ "$INPUT_PREPARE_ANDROID_HEXAGON" = "true" ] && [ "$INPUT_PUBLISH_RELEASE" != "false" ]; then
+            echo "Hexagon SDK agreement review is pending (#260). Use publish_release=false." >&2
+            exit 1
+          fi
 
           TAG="$INPUT_LLAMA_CPP_TAG"
           EXPECTED_COMMIT="$INPUT_LLAMA_CPP_COMMIT"
@@ -167,6 +177,16 @@ jobs:
           path: ${{ runner.temp }}/release-source
           if-no-files-found: error
           retention-days: 7
+
+  build-android-hexagon:
+    needs: resolve-tag
+    if: inputs.prepare_android_hexagon
+    uses: ./.github/workflows/android_hexagon_candidate.yml
+    with:
+      native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
+      llama_cpp_ref: ${{ needs.resolve-tag.outputs.llama_cpp_ref }}
+      llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+      native_tag: ${{ needs.resolve-tag.outputs.native_release_tag }}
 
   build-android:
     needs: resolve-tag
