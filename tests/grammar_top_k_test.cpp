@@ -109,32 +109,31 @@ llama_sampler *recording_shortlist(trace &record) {
 }
 
 sampler_ptr chain(llama_sampler *grammar, trace &record, int32_t k,
-                  uint32_t seed) {
+                  uint32_t seed, float temperature = 0.8f) {
   sampler_ptr result(
       llama_sampler_chain_init(llama_sampler_chain_default_params()),
       llama_sampler_free);
   llama_sampler_chain_add(result.get(), grammar);
   llama_sampler_chain_add(result.get(), llama_sampler_init_top_k(k));
   llama_sampler_chain_add(result.get(), recording_shortlist(record));
-  if (k == 1) {
-    llama_sampler_chain_add(result.get(), llama_sampler_init_greedy());
-  } else {
+  if (k != 1) {
     llama_sampler_chain_add(result.get(), llama_sampler_init_top_p(0.95f, 1));
-    llama_sampler_chain_add(result.get(), llama_sampler_init_temp(0.8f));
-    llama_sampler_chain_add(result.get(), llama_sampler_init_dist(seed));
+    llama_sampler_chain_add(result.get(), llama_sampler_init_temp(temperature));
   }
+  auto *selector = k == 1 || temperature <= 0.0f
+                       ? llama_sampler_init_greedy()
+                       : llama_sampler_init_dist(seed);
+  llama_sampler_chain_add(result.get(), selector);
   return result;
 }
 
-sampler_ptr optimized_chain(trace &record, llama_token denied, int32_t k,
-                            uint32_t seed, llama_sampler *real = nullptr) {
-  sampler_ptr grammar(recording_grammar(record, denied, real),
-                      llama_sampler_free);
+llama_sampler *wrap_grammar(llama_sampler *grammar, int32_t k) {
+  sampler_ptr owned_grammar(grammar, llama_sampler_free);
   llama_sampler *optimized =
-      llama_dart_sampler_init_grammar_top_k(grammar.get(), k);
+      llama_dart_sampler_init_grammar_top_k(owned_grammar.get(), k);
   assert(optimized != nullptr);
-  grammar.release();
-  return chain(optimized, record, k, seed);
+  owned_grammar.release();
+  return optimized;
 }
 
 struct sample_result {
@@ -142,7 +141,9 @@ struct sample_result {
   std::string error;
 };
 
-sample_result sample(llama_sampler *chain, candidates input,
+template <size_t N>
+sample_result sample(llama_sampler *chain,
+                     std::array<llama_token_data, N> input,
                      bool sorted = false) {
   llama_token_data_array array{input.data(), input.size(), -1, sorted};
   const llama_token token = llama_dart_test_sample_candidates(chain, &array);
@@ -167,7 +168,9 @@ struct comparison {
   comparison(int32_t k, llama_token denied = LLAMA_TOKEN_NULL,
              uint32_t seed = 42, llama_sampler *real_fast = nullptr,
              llama_sampler *real_full = nullptr)
-      : optimized(optimized_chain(fast, denied, k, seed, real_fast)),
+      : optimized(
+            chain(wrap_grammar(recording_grammar(fast, denied, real_fast), k),
+                  fast, k, seed)),
         oracle(
             chain(recording_grammar(full, denied, real_full), full, k, seed)) {}
 
@@ -208,6 +211,51 @@ void test_greedy() {
   comparison rejected(1, 1);
   assert(rejected.check(input, {1, 8}) == 2);
   assert((rejected.fast.accepted == std::vector<llama_token>{2}));
+}
+
+void test_greedy_with_longer_top_k() {
+  constexpr int32_t chain_k = 64;
+  constexpr llama_token denied = 1;
+  trace fast;
+  trace full;
+  auto optimized = chain(wrap_grammar(recording_grammar(fast, denied), 1), fast,
+                         chain_k, 42, 0.0f);
+  auto oracle = chain(recording_grammar(full, denied), full, chain_k, 42, 0.0f);
+
+  std::array<llama_token_data, chain_k + 1> input{};
+  for (size_t i = 0; i < input.size(); ++i) {
+    input[i] = {static_cast<llama_token>(i), -static_cast<float>(i), 0.0f};
+  }
+  const auto check = [&](const std::vector<size_t> &probe_sizes) {
+    fast.apply_sizes.clear();
+    full.apply_sizes.clear();
+    const auto actual = sample(optimized.get(), input);
+    const auto expected = sample(oracle.get(), input);
+    assert(fast.apply_sizes == probe_sizes);
+    assert((full.apply_sizes == std::vector<size_t>{input.size()}));
+    assert(fast.shortlists.back().size() == chain_k);
+    assert(full.shortlists.back().size() == chain_k);
+    assert(actual.error.empty() && expected.error.empty());
+    assert(actual.token == expected.token);
+    assert(fast.accepted == full.accepted);
+    return actual.token;
+  };
+
+  input[3].logit = 4.0f;
+  input[denied].logit = 3.0f;
+  assert(check({1}) == 3);
+  assert(fast.shortlists.back()[1].first == denied);
+  assert(full.shortlists.back()[1].first != denied);
+
+  std::swap(input[3].logit, input[denied].logit);
+  assert(check({1, input.size()}) == 3);
+
+  input[denied].logit = 2.0f;
+  input[5].logit = input[3].logit;
+  const auto tied = check({input.size()});
+  assert(tied == 3 || tied == 5);
+  assert(tied == full.shortlists.back().front().first);
+  assert((fast.accepted == std::vector<llama_token>{3, 3, tied}));
 }
 
 void test_stochastic() {
@@ -397,6 +445,7 @@ void test_real_grammar(const char *path) {
 int main(int argc, char **argv) {
   assert(argc == 2);
   test_greedy();
+  test_greedy_with_longer_top_k();
   test_stochastic();
   test_fallbacks();
   test_ownership();

@@ -56,8 +56,9 @@ contains this guard.
 
 `llama_dart_sampler_init_grammar_top_k(grammar, top_k)` is an optional
 consumer ABI addition. Use it with a strict `llama_sampler_init_grammar`
-sampler in a CPU chain immediately before ordinary top-k with the same
-`top_k` in `[1, 64]`. Bias, penalties and suppression can run before the
+sampler in a CPU chain immediately before ordinary top-k. The wrapper's
+`top_k` must be in `[1, 64]` and match the chain's top-k except in the
+greedy case below. Bias, penalties and suppression can run before the
 grammar. The wrapper owns the grammar after a successful call and forwards
 accept, reset, clone and free. A `NULL` result reports a constructor error
 through `llama_dart_last_error` and leaves ownership with the caller. The
@@ -68,6 +69,17 @@ survive and their order and cutoff are unambiguous, the chain's own top-k and
 selector run as usual. A rejection, tie, or unsuitable input takes the full
 grammar path with the original candidates. Selection, the finite-logit check
 and acceptance remain in the guarded sampling call.
+
+A greedy request may pass `top_k = 1` to the wrapper ahead of a longer
+chain top-k when the remaining stages preserve and select the highest
+logit, for example with optional top-p, temperature at or below zero and
+a greedy selector. Top-k truncation retains a unique maximum. If the
+grammar accepts that finite candidate, masking lower logits cannot change
+the winner. If the grammar rejects it or the highest logits tie, the
+wrapper runs the full mask. Keep the chain's configured top-k so the
+same upstream ordering breaks ties. Top-k's sort can order equal logits
+differently at different values of k, and greedy takes the first maximum
+in the resulting order.
 
 Bindings can check for the new export and keep the ordinary grammar path on
 older runtimes. No existing signatures, structs or API versions change. The
@@ -82,5 +94,7 @@ at the second step of a batch, and valid sampling afterwards. Without the check
 the first case ends the process with SIGABRT.
 
 `llamadart_grammar_top_k_test` compares ordered shortlists, accepted tokens
-and seeded samples with a separate grammar-first chain. A generated vocabulary
-variant covers JSON escapes, split UTF-8 and EOG through the real grammar.
+and seeded samples with a separate grammar-first chain. It also compares
+greedy selection with a one-candidate probe ahead of top-k 64, including a
+tie that takes the full mask. A generated vocabulary variant covers JSON
+escapes, split UTF-8 and EOG through the real grammar.
