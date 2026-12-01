@@ -4,10 +4,15 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android_hexagon_candidate.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/llama_cpp_patches.cmake'
+      - 'patches/llama.cpp/**'
+      - 'third_party/llama.cpp'
       - 'tests/test_android_hexagon.py'
       - 'tools/android_hexagon.py'
       - 'tools/build.py'
       - 'tools/build_android_hexagon_candidate.sh'
+      - 'tools/llama_cpp_patches.py'
   workflow_call:
     inputs:
       native_commit:
