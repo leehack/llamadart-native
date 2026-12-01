@@ -356,15 +356,17 @@ int32_t run(const llama_dart_openvino_request & request, llama_dart_openvino_inf
         ~module_ref() { dlclose(handle); }
     } reference{module};
 
-    const auto abi = symbol<uint32_t (*)()>(module, "llama_dart_openvino_shim_abi");
-    const auto identity = symbol<const char * (*)()>(module, "llama_dart_openvino_shim_identity");
-    const auto get_layout = symbol<layout (*)()>(module, "llama_dart_openvino_shim_layout");
-    const auto enumerate = symbol<int32_t (*)(const char *, llama_dart_openvino_info *)>(
+    const auto abi = symbol<decltype(&llama_dart_openvino_shim_abi)>(module, "llama_dart_openvino_shim_abi");
+    const auto identity = symbol<decltype(&llama_dart_openvino_shim_identity)>(module, "llama_dart_openvino_shim_identity");
+    const auto get_layout = symbol<decltype(&llama_dart_openvino_shim_layout)>(module, "llama_dart_openvino_shim_layout");
+    const auto enumerate = symbol<decltype(&llama_dart_openvino_shim_enumerate)>(
         module, "llama_dart_openvino_shim_enumerate");
-    const auto selected = symbol<const char * (*)()>(module, "llama_dart_openvino_shim_selected");
+    const auto selected = symbol<decltype(&llama_dart_openvino_shim_selected)>(module, "llama_dart_openvino_shim_selected");
     const auto init = symbol<ggml_backend_reg_t (*)()>(module, "ggml_backend_init");
-    const auto runtime_anchor = symbol<const void * (*)()>(module, "llama_dart_openvino_shim_runtime_anchor");
-    const auto ggml_anchor = symbol<const void * (*)()>(module, "llama_dart_openvino_shim_ggml_anchor");
+    const auto runtime_anchor = symbol<decltype(&llama_dart_openvino_shim_runtime_anchor)>(
+        module, "llama_dart_openvino_shim_runtime_anchor");
+    const auto ggml_anchor = symbol<decltype(&llama_dart_openvino_shim_ggml_anchor)>(
+        module, "llama_dart_openvino_shim_ggml_anchor");
     if (!abi || !identity || !get_layout || !enumerate || !selected || !init ||
         !runtime_anchor || !ggml_anchor || abi() != shim_abi) {
         return result(info, LLAMA_DART_OPENVINO_VERSION_MISMATCH, "shim ABI");

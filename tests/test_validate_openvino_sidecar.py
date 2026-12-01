@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_package_openvino_sidecar import OpenVINOPackageTest
 from validate_openvino_sidecar import (
-    MODULE, RUNTIME, RUNTIME_NEEDED, validate, validate_pair,
+    MODULE, OWNER_EXPORTS, RUNTIME, RUNTIME_NEEDED, validate, validate_pair,
 )
 from test_mutate_embedded_identity import IDENTITY
 
@@ -78,7 +78,7 @@ class OpenVINOValidatorTest(unittest.TestCase):
             needed = self.dynamic["NEEDED"]
             with patch("validate_openvino_sidecar.dynamic", return_value={"SONAME": ["libggml-base.so.1"]}), \
                     patch("validate_openvino_sidecar.symbols", side_effect=[
-                        ({"ggml_time_us"}, set()), (set(), {"ggml_time_us"}),
+                        (set(), OWNER_EXPORTS), ({"ggml_time_us"}, set()), (set(), {"ggml_time_us"}),
                     ]):
                 validate_pair(self.payload, core, needed)
             library.write_bytes(IDENTITY)
@@ -91,3 +91,9 @@ class OpenVINOValidatorTest(unittest.TestCase):
             with patch("validate_openvino_sidecar.dynamic", return_value={"SONAME": ["libggml-base.so.1"]}), \
                     self.assertRaisesRegex(ValueError, "ggml-base dependency"):
                 validate_pair(self.payload, core, [])
+
+            with patch("validate_openvino_sidecar.dynamic", return_value={"SONAME": ["libggml-base.so.1"]}), \
+                    patch("validate_openvino_sidecar.symbols", return_value=(
+                        set(), OWNER_EXPORTS | {"llama_dart_openvino_plugins_xml"})), \
+                    self.assertRaisesRegex(ValueError, "llama_dart_openvino_plugins_xml"):
+                validate_pair(self.payload, core, needed)

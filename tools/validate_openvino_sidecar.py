@@ -19,6 +19,9 @@ from package_openvino_sidecar import (
 )
 
 PAIRED_FIELDS = ("owner", "llama.cpp", "ggml", "patches", "target")
+OWNER_EXPORTS = {
+    "llama_dart_openvino_api_version", "llama_dart_openvino_probe", "llama_dart_openvino_open",
+}
 RUNTIME_NEEDED = {RUNTIME, "libtbb.so.12", "libOpenCL.so.1"}
 PLUGIN_NAME = re.compile(rb"libopenvino_[a-z0-9_]+_plugin\.so")
 EXPECTED_DEVICES = {"NPU", "CPU", "GPU", "AUTO", "MULTI", "HETERO", "BATCH"}
@@ -40,14 +43,14 @@ def dynamic(path: Path) -> dict[str, list[str]]:
     return values
 
 
-def symbols(path: Path) -> tuple[set[str], set[str]]:
+def symbols(path: Path, prefixes: tuple[str, ...] = ("ggml_", "gguf_")) -> tuple[set[str], set[str]]:
     imports, exports = set(), set()
     for line in elf(path, "--dyn-syms").splitlines():
         fields = line.split()
         if len(fields) < 8 or not fields[0].endswith(":"):
             continue
         name = fields[7].split("@", 1)[0]
-        if name.startswith(("ggml_", "gguf_")):
+        if name.startswith(prefixes):
             (imports if fields[6] == "UND" else exports).add(name)
     return imports, exports
 
@@ -68,7 +71,8 @@ def licenses_match(directory: Path, sdk: Path) -> None:
 
 
 def validate_pair(directory: Path, core: Path, needed: list[str]) -> None:
-    _, _, core_id = read_identity((core / "libllamadart.so").read_bytes())
+    library = core / "libllamadart.so"
+    _, _, core_id = read_identity(library.read_bytes())
     _, _, module_id = read_identity((directory / MODULE).read_bytes())
     require(core_id != module_id and "openvino" not in core_id["backends"].split(","),
             "Expected the independently built release core")
@@ -79,6 +83,9 @@ def validate_pair(directory: Path, core: Path, needed: list[str]) -> None:
     soname = dynamic(base).get("SONAME", [])
     ggml_base = [name for name in needed if name.startswith("libggml-base.so")]
     require(len(soname) == 1 and ggml_base == soname, "Module ggml-base dependency differs from the core SONAME")
+    _, owner_exports = symbols(library, ("llama_dart_openvino_",))
+    require(owner_exports == OWNER_EXPORTS,
+            f"Unexpected OpenVINO owner exports: {sorted(owner_exports ^ OWNER_EXPORTS)}")
     imported, exported = symbols(directory / MODULE)
     _, core_exports = symbols(base)
     require(bool(imported) and imported <= core_exports, f"Missing ggml-base exports: {sorted(imported - core_exports)}")

@@ -28,3 +28,15 @@ void copy_text(char (&output)[N], const char * value) noexcept {
 }
 
 } // namespace llamadart_openvino
+
+struct llama_dart_openvino_info;
+
+extern "C" {
+uint32_t llama_dart_openvino_shim_abi() noexcept;
+const char * llama_dart_openvino_shim_identity() noexcept;
+llamadart_openvino::layout llama_dart_openvino_shim_layout() noexcept;
+const void * llama_dart_openvino_shim_runtime_anchor() noexcept;
+const void * llama_dart_openvino_shim_ggml_anchor() noexcept;
+int32_t llama_dart_openvino_shim_enumerate(const char * device, llama_dart_openvino_info * info) noexcept;
+const char * llama_dart_openvino_shim_selected() noexcept;
+}
