@@ -142,6 +142,10 @@ the following per-target bundles:
 - Windows x64: Vulkan + CUDA + BLAS + CPU
 - Windows arm64: Vulkan + BLAS + Kleidi + CPU
 
+An experimental [Android arm64 Hexagon candidate](docs/android_hexagon.md)
+provides a separate CPU + HTP bundle for qualification. Publication is gated
+on review of the Qualcomm SDK agreement.
+
 Non-Apple targets use `GGML_BACKEND_DL=ON`, so backend libs are optional at package/runtime level.
 
 ## Runtime Packaging Model

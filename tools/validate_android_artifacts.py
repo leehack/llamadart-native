@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+import tarfile
+import tempfile
 from pathlib import Path
 
+import android_hexagon
 import build
 import llama_cpp_patches
 
@@ -16,7 +19,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--backend-only", action="store_true",
                         help="skip CPU packaging checks for a backend-only payload")
     parser.add_argument("--min-load-align", type=lambda value: int(value, 0), default=0x4000)
-    return parser.parse_args()
+    hexagon = parser.add_mutually_exclusive_group()
+    hexagon.add_argument("--hexagon", action="store_true", help="validate the opt-in Android arm64 bundle")
+    hexagon.add_argument("--hexagon-archive", action="store_true",
+                         help="validate an opt-in Android arm64 release tar.gz instead of a directory")
+    args = parser.parse_args()
+    if args.backend_only and (args.hexagon or args.hexagon_archive):
+        parser.error("Hexagon validation requires the complete Android arm64 bundle")
+    return args
 
 
 def read_load_alignments(readelf: Path, library: Path) -> list[int]:
@@ -117,10 +127,7 @@ def cpu_variant_errors(libraries: list[Path]) -> list[str]:
     ]
 
 
-def main() -> None:
-    args = parse_args()
-    if not args.readelf.is_file():
-        raise SystemExit(f"Missing llvm-readelf binary: {args.readelf}")
+def validate_directory(args: argparse.Namespace) -> None:
     if not args.out_dir.is_dir():
         raise SystemExit(f"Missing Android artifact directory: {args.out_dir}")
 
@@ -130,6 +137,13 @@ def main() -> None:
 
     errors: list[str] = []
     symbols = {library.name: read_dynamic_symbols(args.readelf, library) for library in libraries}
+    if args.hexagon or args.hexagon_archive:
+        android_hexagon.validate(args.out_dir, args.readelf, build.android_arm64_cpu_variant_libs(),
+                                 symbols, read_dynamic_symbols)
+    elif (args.out_dir / android_hexagon.HOST_LIBRARY).exists() or any(
+        args.out_dir.rglob("libggml-htp-*.so")
+    ) or (args.out_dir / android_hexagon.MANIFEST).exists() or (args.out_dir / android_hexagon.NOTICES).exists():
+        errors.append("Default Android artifacts must exclude Hexagon host and DSP files")
     errors.extend(exception_runtime_errors(symbols))
     errors.extend(llama_cpp_patches.android_marker_errors(
         args.out_dir, include_cpu=not args.backend_only))
@@ -162,6 +176,23 @@ def main() -> None:
 
     if errors:
         raise SystemExit("\n".join(errors))
+
+
+def main() -> None:
+    args = parse_args()
+    if not args.readelf.is_file():
+        raise SystemExit(f"Missing llvm-readelf binary: {args.readelf}")
+    try:
+        if args.hexagon_archive:
+            with tempfile.TemporaryDirectory() as temp:
+                archive = args.out_dir
+                args.out_dir = Path(temp)
+                android_hexagon.unpack_archive(archive, args.out_dir, build.android_arm64_cpu_variant_libs())
+                validate_directory(args)
+        else:
+            validate_directory(args)
+    except (OSError, ValueError, tarfile.TarError) as error:
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":

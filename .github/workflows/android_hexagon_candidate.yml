@@ -1,0 +1,103 @@
+name: Android Hexagon Candidate
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android_hexagon_candidate.yml'
+      - 'tests/test_android_hexagon.py'
+      - 'tools/android_hexagon.py'
+      - 'tools/build_android_hexagon_candidate.sh'
+  workflow_call:
+    inputs:
+      native_commit:
+        required: true
+        type: string
+      llama_cpp_ref:
+        required: true
+        type: string
+      llama_cpp_commit:
+        required: true
+        type: string
+      native_tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout llama.cpp ref
+        if: inputs.llama_cpp_commit != ''
+        uses: ./.github/actions/checkout-llama-ref
+        with:
+          tag: ${{ inputs.llama_cpp_ref }}
+          expected_commit: ${{ inputs.llama_cpp_commit }}
+          github_token: ${{ github.token }}
+      - name: Checkout exact release source
+        if: inputs.native_commit != ''
+        uses: ./.github/actions/checkout-native-source
+        with:
+          native_commit: ${{ inputs.native_commit }}
+          llama_cpp_commit: ${{ inputs.llama_cpp_commit }}
+      - name: Verify the exact source pair
+        id: source
+        env:
+          NATIVE_COMMIT: ${{ inputs.native_commit || github.event.pull_request.head.sha }}
+          LLAMA_CPP_COMMIT: ${{ inputs.llama_cpp_commit }}
+          NATIVE_TAG: ${{ inputs.native_tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NATIVE_COMMIT"
+          llama_commit="$(git -C third_party/llama.cpp rev-parse HEAD)"
+          test "$(git rev-parse HEAD:third_party/llama.cpp)" = "$llama_commit"
+          test "$llama_commit" = "${LLAMA_CPP_COMMIT:-$llama_commit}"
+          if [ -z "$NATIVE_TAG" ]; then
+            git -C third_party/llama.cpp fetch --tags origin
+            NATIVE_TAG="$(git -C third_party/llama.cpp describe --tags --exact-match --match 'v*' HEAD)"
+          fi
+          echo "tag=$NATIVE_TAG" >> "$GITHUB_OUTPUT"
+      - name: Test Hexagon packaging and artifact validation
+        run: python3 -m unittest discover -s tests -p 'test_android_hexagon.py'
+      - id: android-sdk
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools ndk;28.2.13676358
+      - name: Capture failed Android NDK installation
+        if: ${{ always() && steps.android-sdk.outcome == 'failure' }}
+        timeout-minutes: 2
+        run: |
+          python3 tools/android_ndk_install_diagnostics.py \
+            --sdk-root "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}" \
+            --setup-outcome failure --output "$RUNNER_TEMP/android-ndk-install-diagnostics.json"
+      - name: Upload Android NDK installation diagnostics
+        if: ${{ always() && steps.android-sdk.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-ndk-setup-hexagon
+          path: ${{ runner.temp }}/android-ndk-install-diagnostics.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build and verify the release-gated archive
+        env:
+          NATIVE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          tools/build_android_hexagon_candidate.sh "$NATIVE_TAG"
+      - name: Upload qualification archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64-hexagon-candidate
+          path: artifacts/hexagon-candidate/
+          if-no-files-found: error
+          retention-days: 7
