@@ -416,6 +416,10 @@ if (LLAMADART_BUILD_TESTS)
             "${hexagon_upstream}/htp-opnode.cpp"
             "${hexagon_upstream}/htp-repack.cpp")
         target_compile_features(llamadart_hexagon_startup_test PRIVATE cxx_std_17)
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm)")
+            # GCC defines __fp16 only on Arm; the host Hexagon sources use it for sizes and storage.
+            target_compile_definitions(llamadart_hexagon_startup_test PRIVATE __fp16=_Float16)
+        endif()
         target_compile_definitions(llamadart_hexagon_startup_test PRIVATE
             "LLAMADART_HEXAGON_HOST_SOURCE=\"${hexagon_host_source}\"")
         target_include_directories(llamadart_hexagon_startup_test PRIVATE
