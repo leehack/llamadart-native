@@ -62,6 +62,8 @@ infer_meta() {
       platform="ios"; arch="x86_64-sim"; backend="core" ;;
     "llamadart-native-android-arm64-$tag.tar.gz")
       platform="android"; arch="arm64"; backend="core" ;;
+    "llamadart-native-android-arm64-hexagon-$tag.tar.gz")
+      platform="android"; arch="arm64"; backend="hexagon"; module="backend-hexagon" ;;
     "llamadart-native-android-x64-$tag.tar.gz")
       platform="android"; arch="x64"; backend="core" ;;
   esac

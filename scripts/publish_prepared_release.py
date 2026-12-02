@@ -25,7 +25,8 @@ REPOSITORY = 'leehack/llamadart-native'
 WORKFLOW_PATH = '.github/workflows/native_release.yml'
 MAX_ARCHIVE_BYTES = 4 * 1024 ** 3
 SUCCESS_JOBS = ('resolve-tag', 'build-linux-hip', 'build-linux-openvino',
-                'openvino-sidecar-pair', 'smoke-release-contract',
+                'openvino-sidecar-pair', 'build-android-hexagon / candidate', 'hexagon-sidecar-pair',
+                'smoke-release-contract',
                 'package-and-release', 'emit-release-result',
                 'metal-os-floor / macos (macos-15)',
                 'metal-os-floor / macos (macos-26)', 'metal-os-floor / ios-simulator')
@@ -149,13 +150,6 @@ def validate_run(expected: Expected, run: dict, jobs: list[dict]) -> None:
     names = [job.get('name') for job in jobs]
     require(len(names) == len(set(names)), 'ambiguous source job names')
     for job in jobs:
-        name = job.get('name')
-        if (name in ('build-android-hexagon', 'build-android-hexagon / candidate')
-                and job.get('conclusion') == 'skipped'):
-            require(job.get('status') == 'completed', 'Hexagon job has not settled')
-            continue
-        require(not isinstance(name, str) or not name.startswith('build-android-hexagon'),
-                'Hexagon SDK agreement review is pending (#260)')
         require(job.get('status') == 'completed' and
                 job.get('conclusion') == ('skipped' if job.get('name') in SKIPPED_JOBS else 'success'),
                 'source job is failed, incomplete or unexpectedly skipped')
@@ -190,7 +184,7 @@ def validate_artifact(expected: Expected, run: dict, jobs: list[dict], artifact:
 
 
 def extract_publication(archive: Path, output: Path, expected: Expected) -> None:
-    allowed = {f'release_assets/{name}' for name in _expected_release_assets(expected.native_release_tag)}
+    allowed = {f'release_assets/{name}' for name in _expected_release_assets(expected.native_release_tag, prepared=True)}
     allowed |= {'publication/native_commit', 'publication/release-provenance.bundle'}
     seen: set[str] = set()
     total = 0
@@ -288,7 +282,7 @@ def prepare(expected: Expected, api: GitHub, directory: Path, repository: Path,
         prerelease=contract['github_prerelease'] == 'true', assets_dir=assets,
         workflow_run_url=expected.run_url, artifact_digest='sha256:' + expected.artifact_sha256,
         correlation_id=expected.correlation_id, smoke_policy='required', smoke_conclusion='passed',
-        workflow_head_sha=expected.workflow_head_sha)
+        workflow_head_sha=expected.workflow_head_sha, prepared=True)
     report = {'source': result, 'source_result_artifact_id': result_artifact['id'],
               'source_result_artifact_digest': result_artifact['digest'],
               'transaction_id': desired.transaction_id, 'github_prerelease': desired.prerelease}

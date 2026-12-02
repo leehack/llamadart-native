@@ -14,7 +14,10 @@ import tempfile
 from typing import Any
 from urllib.parse import urlparse
 
-from release_publication import Asset, build_publication_transaction_id
+from release_publication import (
+    Asset, BACKEND_SIDECARS, HEXAGON_SIDECAR, RUNTIME_BUNDLES,
+    _expected_release_assets, build_publication_transaction_id,
+)
 from release_version_policy import PolicyError, validate_pair
 
 
@@ -28,22 +31,6 @@ GITHUB_ASSET_URL_RE = re.compile(
 DISCOVERY_STATUSES = ("candidate", "noop", "incompatible")
 SMOKE_POLICIES = ("required", "skip")
 SMOKE_CONCLUSIONS = ("passed", "skipped")
-RUNTIME_BUNDLES = (
-    "android-arm64",
-    "android-x64",
-    "ios-arm64",
-    "ios-arm64-sim",
-    "ios-x86_64-sim",
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "macos-x86_64",
-    "windows-arm64",
-    "windows-x64",
-)
-# Backend archives published beside a runtime bundle and fetched only when an
-# app selects that backend.
-BACKEND_SIDECARS = ("windows-x64-cuda12", "linux-x64-openvino")
 
 
 class ContractError(ValueError):
@@ -231,18 +218,8 @@ def _read_checksums(path: Path) -> dict[str, str]:
     return checksums
 
 
-def _expected_assets(tag: str) -> set[str]:
-    assets = {
-        f"llamadart-native-{bundle}-{tag}.tar.gz"
-        for bundle in (*RUNTIME_BUNDLES, *BACKEND_SIDECARS)
-    }
-    assets.update(
-        {
-            f"llamadart-native-apple-xcframework-{tag}.zip",
-            f"llamadart-native-headers-{tag}.tar.gz",
-        }
-    )
-    return assets
+def _expected_assets(tag: str, *, prepared: bool = False) -> set[str]:
+    return _expected_release_assets(tag, prepared=prepared) - {"assets.json", "SHA256SUMS"}
 
 
 def _manifest_asset_entries(value: Any) -> list[dict[str, Any]]:
@@ -361,13 +338,24 @@ def build_release_result(
         if manifest.get(field) != expected:
             raise ContractError(f"manifest {field} does not match dispatch/result")
 
-    expected_assets = _expected_assets(native_release_tag)
+    expected_assets = _expected_assets(native_release_tag, prepared=not publish_release)
     manifest_assets = _manifest_asset_entries(manifest.get("artifacts"))
     manifest_names = {item["file"] for item in manifest_assets}
     if manifest_names != expected_assets:
         raise ContractError(
             f"release bundle coverage mismatch: expected {sorted(expected_assets)}, got {sorted(manifest_names)}"
         )
+
+    if not publish_release:
+        name = f"llamadart-native-{HEXAGON_SIDECAR}-{native_release_tag}.tar.gz"
+        entry = next(item for item in manifest_assets if item["file"] == name)
+        if manifest.get("hook_contract_version") != 2 or any(
+            entry.get(field) != expected
+            for field, expected in {
+                "platform": "android", "arch": "arm64", "backend": "hexagon", "module": "backend-hexagon"
+            }.items()
+        ):
+            raise ContractError("prepared Hexagon sidecar metadata does not match hook contract 2")
 
     checksums = _read_checksums(checksums_path)
     if set(checksums) != expected_assets:

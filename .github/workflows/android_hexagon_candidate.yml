@@ -4,15 +4,18 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android_hexagon_candidate.yml'
+      - '.github/workflows/native_release.yml'
       - 'CMakeLists.txt'
       - 'cmake/llama_cpp_patches.cmake'
       - 'patches/llama.cpp/**'
+      - 'scripts/publish_prepared_release.py'
       - 'third_party/llama.cpp'
       - 'tests/test_android_hexagon.py'
       - 'tools/android_hexagon.py'
       - 'tools/build.py'
       - 'tools/build_android_hexagon_candidate.sh'
       - 'tools/llama_cpp_patches.py'
+      - 'tools/validate_android_artifacts.py'
   workflow_call:
     inputs:
       native_commit:
@@ -35,7 +38,7 @@ jobs:
   candidate:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -93,7 +96,7 @@ jobs:
           path: ${{ runner.temp }}/android-ndk-install-diagnostics.json
           if-no-files-found: error
           retention-days: 7
-      - name: Build and verify the release-gated archive
+      - name: Build and verify the Hexagon candidate archive
         env:
           NATIVE_TAG: ${{ steps.source.outputs.tag }}
         run: |
@@ -107,3 +110,27 @@ jobs:
           path: artifacts/hexagon-candidate/
           if-no-files-found: error
           retention-days: 7
+      - name: Build Android arm64 Vulkan core for the PR pair
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslc
+          ANDROID_VULKAN_GLSLC="$(command -v glslc)"
+          export ANDROID_VULKAN_GLSLC
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          python3 tools/build.py android --abi arm64-v8a --backend vulkan --jobs 4 2>&1 | tee configure-vulkan.log
+          grep -Fx -- '-- GL_EXT_integer_dot_product not supported by glslc' configure-vulkan.log
+      - name: Verify a real sidecar and Vulkan core pair for this PR
+        if: github.event_name == 'pull_request'
+        env:
+          NATIVE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          archive="llamadart-native-android-arm64-hexagon-$NATIVE_TAG.tar.gz"
+          python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir bin/android/arm64 \
+            --package-hexagon-sidecar "hexagon-sidecar/$archive" "artifacts/hexagon-candidate/$archive"
+          python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir bin/android/arm64 \
+            --hexagon-sidecar-archive "hexagon-sidecar/$archive"

@@ -23,12 +23,8 @@ on:
       correlation_id:
         description: 'Stable caller correlation identifier (1-128 safe characters)'
         required: true
-      prepare_android_hexagon:
-        description: 'Build experimental Android arm64 Hexagon for qualification only (#260)'
-        default: false
-        type: boolean
       publish_release:
-        description: 'Publish GitHub release'
+        description: 'Publish directly without Hexagon. Select false to prepare a release with Hexagon.'
         required: true
         default: true
         type: boolean
@@ -80,14 +76,8 @@ jobs:
           INPUT_SMOKE_POLICY: ${{ github.event.inputs.smoke_policy }}
           INPUT_CORRELATION_ID: ${{ github.event.inputs.correlation_id }}
           INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish_release }}
-          INPUT_PREPARE_ANDROID_HEXAGON: ${{ inputs.prepare_android_hexagon }}
         run: |
           set -euo pipefail
-
-          if [ "$INPUT_PREPARE_ANDROID_HEXAGON" = "true" ] && [ "$INPUT_PUBLISH_RELEASE" != "false" ]; then
-            echo "Hexagon SDK agreement review is pending (#260). Use publish_release=false." >&2
-            exit 1
-          fi
 
           TAG="$INPUT_LLAMA_CPP_TAG"
           EXPECTED_COMMIT="$INPUT_LLAMA_CPP_COMMIT"
@@ -180,7 +170,7 @@ jobs:
 
   build-android-hexagon:
     needs: resolve-tag
-    if: inputs.prepare_android_hexagon
+    if: inputs.publish_release == false
     uses: ./.github/workflows/android_hexagon_candidate.yml
     with:
       native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
@@ -1146,6 +1136,61 @@ jobs:
           llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
       - uses: ./.github/actions/openvino-sidecar-pair
 
+  hexagon-sidecar-pair:
+    needs: [resolve-tag, build-android, build-android-hexagon]
+    if: inputs.publish_release == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout llama.cpp ref
+        uses: ./.github/actions/checkout-llama-ref
+        with:
+          tag: ${{ needs.resolve-tag.outputs.llama_cpp_ref }}
+          expected_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+          github_token: ${{ github.token }}
+      - name: Checkout exact release source
+        uses: ./.github/actions/checkout-native-source
+        with:
+          native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
+          llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools ndk;${{ env.ANDROID_NDK_VERSION }}
+      - name: Download Android arm64 Vulkan core
+        uses: actions/download-artifact@v8
+        with:
+          name: native_android_arm64-v8a_vulkan
+          path: android-core
+      - name: Download Android arm64 Hexagon candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: android-arm64-hexagon-candidate
+          path: hexagon-candidate
+      - name: Package and validate the Hexagon sidecar against the release core
+        env:
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/$ANDROID_NDK_VERSION"
+          readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          archive="llamadart-native-android-arm64-hexagon-$RELEASE_TAG.tar.gz"
+          (cd hexagon-candidate && sha256sum -c SHA256SUMS)
+          python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir android-core \
+            --package-hexagon-sidecar "hexagon-sidecar/$archive" "hexagon-candidate/$archive"
+          python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir android-core \
+            --hexagon-sidecar-archive "hexagon-sidecar/$archive"
+      - name: Upload packaged Hexagon sidecar
+        uses: actions/upload-artifact@v7
+        with:
+          name: sidecar_android_arm64_hexagon
+          path: hexagon-sidecar/*.tar.gz
+          if-no-files-found: error
+
   smoke-release-contract:
     needs: [resolve-tag, build-linux]
     runs-on: ubuntu-latest
@@ -1181,7 +1226,20 @@ jobs:
           fi
 
   package-and-release:
-    needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair]
+    needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair, hexagon-sidecar-pair]
+    if: >-
+      ${{ !cancelled() &&
+          needs.resolve-tag.result == 'success' &&
+          needs.build-android.result == 'success' &&
+          needs.build-apple.result == 'success' &&
+          needs.metal-os-floor.result == 'success' &&
+          needs.build-linux.result == 'success' &&
+          needs.build-linux-hip.result == 'success' &&
+          needs.build-windows.result == 'success' &&
+          needs.smoke-release-contract.result == 'success' &&
+          needs.openvino-sidecar-pair.result == 'success' &&
+          ((!inputs.publish_release && needs.hexagon-sidecar-pair.result == 'success') ||
+           (inputs.publish_release && needs.hexagon-sidecar-pair.result == 'skipped')) }}
     runs-on: macos-latest
     outputs:
       native_commit: ${{ needs.resolve-tag.outputs.native_commit }}
@@ -1210,7 +1268,11 @@ jobs:
         with:
           path: artifacts
       - name: Prepare release assets
+        env:
+          INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish_release }}
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.release_tag }}
         run: |
+          set -euo pipefail
           mkdir -p release_assets
           mkdir -p bundles
 
@@ -1268,6 +1330,16 @@ jobs:
           fi
           openvino_archive="llamadart-native-linux-x64-openvino-${{ needs.resolve-tag.outputs.release_tag }}.tar.gz"
           cp "artifacts/sidecar_linux_x64_openvino/$openvino_archive" "release_assets/$openvino_archive"
+
+          PYTHONPATH=tools python3 -c 'from pathlib import Path; from android_hexagon import validate_core_layout; validate_core_layout(Path("bundles/android-arm64"))'
+          if [ "$INPUT_PUBLISH_RELEASE" = "false" ]; then
+            # The paired Vulkan artifacts must survive the backend merge byte for byte.
+            for library in libllamadart.so libggml-base.so; do
+              cmp "artifacts/native_android_arm64-v8a_vulkan/$library" "bundles/android-arm64/$library"
+            done
+            hexagon_archive="llamadart-native-android-arm64-hexagon-$RELEASE_TAG.tar.gz"
+            cp "artifacts/sidecar_android_arm64_hexagon/$hexagon_archive" "release_assets/$hexagon_archive"
+          fi
 
           for bundle_dir in bundles/windows-*; do
             [ -d "$bundle_dir" ] || continue

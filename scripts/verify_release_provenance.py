@@ -44,6 +44,7 @@ RUNTIME_BUNDLES = {
 BACKEND_SIDECARS = {
     "windows-x64-cuda12": ("windows", "x64", "cuda", "backend-cuda12"),
     "linux-x64-openvino": ("linux", "x64", "openvino", "backend-openvino"),
+    "android-arm64-hexagon": ("android", "arm64", "hexagon", "backend-hexagon"),
 }
 
 
@@ -149,6 +150,7 @@ def verify_workflow_contract(errors: list[str]) -> None:
     errors.extend(metal_floor_contract_errors(
         WORKFLOW.read_text(), (ROOT / ".github/workflows/metal_os_floor.yml").read_text()))
     workflow = WORKFLOW.read_text()
+    errors.extend(hexagon_release_contract_errors(workflow))
     wrapper_workflow = WRAPPER_WORKFLOW.read_text()
     auto_workflow = AUTO_WORKFLOW.read_text()
     validation_workflow = VALIDATION_WORKFLOW.read_text()
@@ -223,8 +225,8 @@ def verify_workflow_contract(errors: list[str]) -> None:
         errors,
     )
     require(
-        workflow.count(expected_commit_input) == 9,
-        "all eight build/package checkouts and the submodule update must assert the resolved commit",
+        workflow.count(expected_commit_input) == 10,
+        "all nine build/package checkouts and the submodule update must assert the resolved commit",
         errors,
     )
     require(
@@ -274,6 +276,8 @@ def verify_workflow_contract(errors: list[str]) -> None:
     read_only_jobs = (
         "resolve-tag",
         "build-android",
+        "build-android-hexagon",
+        "hexagon-sidecar-pair",
         "build-apple",
         "build-linux",
         "build-linux-hip",
@@ -420,7 +424,7 @@ def verify_workflow_contract(errors: list[str]) -> None:
     )
     require(
         "needs: [resolve-tag, build-android, build-apple, metal-os-floor, build-linux, "
-        "build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair]"
+        "build-linux-hip, build-windows, smoke-release-contract, openvino-sidecar-pair, hexagon-sidecar-pair]"
         in package_job
         and "needs: [resolve-tag, smoke-release-contract, package-and-release]" in publish_job
         and "needs.package-and-release.result == 'success'" in publish_job,
@@ -620,6 +624,45 @@ def verify_workflow_contract(errors: list[str]) -> None:
     )
 
 
+def hexagon_release_contract_errors(workflow: str) -> list[str]:
+    errors: list[str] = []
+    candidate = workflow_job(workflow, "build-android-hexagon")
+    pair = workflow_job(workflow, "hexagon-sidecar-pair")
+    package = workflow_job(workflow, "package-and-release")
+    require(
+        "if: inputs.publish_release == false" in candidate
+        and "uses: ./.github/workflows/android_hexagon_candidate.yml" in candidate
+        and "native_commit: ${{ needs.resolve-tag.outputs.native_commit }}" in candidate
+        and "llama_cpp_commit: ${{ needs.resolve-tag.outputs.llama_cpp_commit }}" in candidate
+        and "if: inputs.publish_release == false" in pair
+        and "needs: [resolve-tag, build-android, build-android-hexagon]" in pair
+        and "name: native_android_arm64-v8a_vulkan" in pair
+        and "name: android-arm64-hexagon-candidate" in pair
+        and "--package-hexagon-sidecar" in pair
+        and '--hexagon-sidecar-archive "hexagon-sidecar/$archive"' in pair
+        and "name: sidecar_android_arm64_hexagon" in pair,
+        "Hexagon preparation must pair the same-run candidate and Vulkan core, then validate the packed archive",
+        errors,
+    )
+    require(
+        "(!inputs.publish_release && needs.hexagon-sidecar-pair.result == 'success')" in package
+        and "(inputs.publish_release && needs.hexagon-sidecar-pair.result == 'skipped')" in package
+        and """if [ "$INPUT_PUBLISH_RELEASE" = "false" ]; then""" in package
+        and 'for library in libllamadart.so libggml-base.so' in package
+        and 'cmp "artifacts/native_android_arm64-v8a_vulkan/$library" "bundles/android-arm64/$library"' in package
+        and 'cp "artifacts/sidecar_android_arm64_hexagon/$hexagon_archive" "release_assets/$hexagon_archive"' in package,
+        "prepared packaging must require the pair, preserve both paired core libraries and ship its sidecar",
+        errors,
+    )
+    guard = package.find('validate_core_layout(Path("bundles/android-arm64"))')
+    require(
+        0 <= guard < package.find("for bundle_dir in bundles/*"),
+        "Android arm64 core packaging must reject Hexagon and HTP entries before archiving",
+        errors,
+    )
+    return errors
+
+
 def release_source_contract_errors(workflow: str) -> list[str]:
     errors: list[str] = []
     resolve = workflow_job(workflow, "resolve-tag")
@@ -634,7 +677,8 @@ def release_source_contract_errors(workflow: str) -> list[str]:
         errors,
     )
     for name in ("build-android", "build-apple", "build-linux", "build-linux-hip",
-                 "build-linux-openvino", "openvino-sidecar-pair", "build-windows", "package-and-release"):
+                 "build-linux-openvino", "openvino-sidecar-pair", "hexagon-sidecar-pair",
+                 "build-windows", "package-and-release"):
         job = workflow_job(workflow, name)
         source = job.find("uses: ./.github/actions/checkout-native-source")
         start = job.rfind("\n      -", 0, source)
@@ -644,6 +688,7 @@ def release_source_contract_errors(workflow: str) -> list[str]:
             "package-and-release": "- name: Prepare release assets",
             "build-linux-openvino": "uses: ./.github/actions/openvino-sidecar-build",
             "openvino-sidecar-pair": "uses: ./.github/actions/openvino-sidecar-pair",
+            "hexagon-sidecar-pair": "--package-hexagon-sidecar",
         }.get(name, "tools/build.py")
         build = job.find(task)
         require(

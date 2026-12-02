@@ -63,7 +63,7 @@ class ReleaseRowsMirrorTest(unittest.TestCase):
             self.assertIn("build-linux, build-linux-openvino]", pair)
             self.assertIn("uses: ./.github/actions/openvino-sidecar-pair", pair)
         release = job_block(RELEASE, "package-and-release")
-        self.assertIn("openvino-sidecar-pair]", release)
+        self.assertIn("openvino-sidecar-pair,", release)
         self.assertIn("find bundles/linux-x64 -iname '*openvino*'", release)
 
     def test_the_lane_runs_exactly_the_release_rows(self) -> None:

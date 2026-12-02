@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import publish_prepared_release as prepared
 from release_contract import ContractError, build_release_result
 from release_publication import ExistingTag, _sha256, _expected_release_assets
-from verify_release_provenance import (direct_dispatch_input_expressions,
+from verify_release_provenance import (direct_dispatch_input_expressions, hexagon_release_contract_errors,
                                        publication_serialization_errors, workflow_run_blocks)
 
 
@@ -77,9 +77,12 @@ class PreparedTests(unittest.TestCase):
                                           'v0.8.0', upstream_sha, 'v0.8.0-2', 'review/prepared-123')
         self.files = self.temp / 'files'; assets = self.files / 'release_assets'; assets.mkdir(parents=True)
         entries = []
-        for name in sorted(_expected_release_assets(self.expected.native_release_tag) - {'assets.json', 'SHA256SUMS'}):
+        for name in sorted(_expected_release_assets(self.expected.native_release_tag, prepared=True) - {'assets.json', 'SHA256SUMS'}):
             path = assets / name; path.write_bytes(('qualified:' + name).encode())
-            entries.append({'file': name, 'size': path.stat().st_size, 'sha256': _sha256(path)})
+            entry = {'file': name, 'size': path.stat().st_size, 'sha256': _sha256(path)}
+            if name == f'llamadart-native-android-arm64-hexagon-{self.expected.native_release_tag}.tar.gz':
+                entry.update(platform='android', arch='arm64', backend='hexagon', module='backend-hexagon')
+            entries.append(entry)
         manifest = {'tag': self.expected.native_release_tag, 'native_release_tag': self.expected.native_release_tag,
             'llama_cpp_tag': self.expected.upstream_ref, 'llama_cpp_commit': upstream_sha, 'native_commit': native,
             'correlation_id': self.expected.correlation_id, 'smoke_policy': 'required', 'smoke_conclusion': 'passed',
@@ -133,7 +136,9 @@ class PreparedTests(unittest.TestCase):
     def test_exact_bytes_source_and_policy_derived_wrapper_prerelease(self):
         report, desired = self.prepare()
         self.assertEqual(self.source_result, report['source']); self.assertTrue(desired.prerelease)
-        self.assertEqual(17, len(desired.assets)); self.assertIn(self.expected.run_url, desired.body)
+        self.assertEqual(18, len(desired.assets))
+        self.assertIn(f'llamadart-native-android-arm64-hexagon-{self.expected.native_release_tag}.tar.gz', desired.assets)
+        self.assertIn(self.expected.run_url, desired.body)
         self.assertIn('a' * 40, desired.body); self.assertEqual(self.expected.native_commit, git(self.reader, 'rev-parse', 'refs/remotes/prepared/release-provenance'))
         for path in (self.files / 'release_assets').iterdir():
             self.assertEqual(path.read_bytes(), (self.temp / 'verified/prepared/release_assets' / path.name).read_bytes())
@@ -161,13 +166,24 @@ class PreparedTests(unittest.TestCase):
         jobs = copy.deepcopy(self.jobs); next(j for j in jobs if j['name'] == 'publish-release')['conclusion'] = 'success'
         with self.assertRaises(ContractError): prepared.validate_run(self.expected, self.run, jobs)
 
-    def test_hexagon_preparation_cannot_publish(self):
-        job = {'name': 'build-android-hexagon', 'status': 'completed', 'conclusion': 'skipped'}
-        prepared.validate_run(self.expected, self.run, [*self.jobs, job])
+    def test_requires_successful_hexagon_candidate_and_pair(self):
+        for name in ("build-android-hexagon / candidate", "hexagon-sidecar-pair"):
+            for conclusion in (None, "failure", "skipped"):
+                jobs = [job for job in self.jobs if job["name"] != name]
+                if conclusion is not None:
+                    jobs.append(dict(name=name, status="completed", conclusion=conclusion))
+                with self.subTest(name=name, conclusion=conclusion), self.assertRaises(ContractError):
+                    prepared.validate_run(self.expected, self.run, jobs)
+        prepared.validate_run(self.expected, self.run, self.jobs)
 
-        job = dict(job, name='build-android-hexagon / candidate', conclusion='success')
-        with self.assertRaisesRegex(ContractError, 'Hexagon SDK agreement review is pending'):
-            prepared.validate_run(self.expected, self.run, [*self.jobs, job])
+    def test_workflow_checks_packaged_pair_and_rejects_core_leak(self):
+        workflow = (ROOT / ".github/workflows/native_release.yml").read_text()
+        self.assertEqual([], hexagon_release_contract_errors(workflow))
+        guard = 'validate_core_layout(Path("bundles/android-arm64"))'
+        self.assertTrue(hexagon_release_contract_errors(workflow.replace(guard, 'None')))
+        self.assertTrue(hexagon_release_contract_errors(
+            workflow.replace('--hexagon-sidecar-archive "hexagon-sidecar/$archive"', '')
+        ))
 
     def test_artifact_source_digest_id_and_producer_controls(self):
         for field, value in [('id', 999), ('name', 'other'), ('expired', True), ('digest', None), ('created_at', '2025-12-31T00:00:00Z')]:

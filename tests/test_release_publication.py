@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -15,14 +17,15 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import release_publication
+
 from release_publication import (  # noqa: E402
     Asset,
     ExistingRelease,
     ExistingTag,
-    BACKEND_SIDECARS,
     PublicationError,
-    RUNTIME_BUNDLES,
     _ensure_tag,
+    _expected_release_assets,
     _release_json,
     _remote_tag,
     _run,
@@ -80,16 +83,8 @@ class ReleasePublicationTest(unittest.TestCase):
         (assets / "assets.json").write_text("{}\n")
         (assets / "SHA256SUMS").write_text("fixture\n")
         tag = "v0.2.0-1"
-        for bundle in (*RUNTIME_BUNDLES, *BACKEND_SIDECARS):
-            (assets / f"llamadart-native-{bundle}-{tag}.tar.gz").write_bytes(
-                f"native bundle:{bundle}".encode()
-            )
-        (assets / f"llamadart-native-apple-xcframework-{tag}.zip").write_bytes(
-            b"apple bundle"
-        )
-        (assets / f"llamadart-native-headers-{tag}.tar.gz").write_bytes(
-            b"headers"
-        )
+        for name in _expected_release_assets(tag) - {"assets.json", "SHA256SUMS"}:
+            (assets / name).write_bytes(f"native bundle:{name}".encode())
         self.desired = build_desired_release(
             tag=tag,
             native_commit="1" * 40,
@@ -101,6 +96,19 @@ class ReleasePublicationTest(unittest.TestCase):
             artifact_digest="sha256:" + "3" * 64,
             **EXACT_PROVENANCE,
         )
+
+    def test_direct_publication_refuses_hexagon_asset_before_remote_calls(self) -> None:
+        assets = Path(self.temp.name)
+        name = f"llamadart-native-android-arm64-hexagon-{self.desired.tag}.tar.gz"
+        (assets / name).write_bytes(b"prepared sidecar")
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", self._cli_args(assets)[1:]), \
+             patch.object(release_publication, "publish") as publisher, \
+             contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            release_publication.main()
+        publisher.assert_not_called()
+        self.assertIn("inventory mismatch before publication", stderr.getvalue())
+        self.assertIn(name, stderr.getvalue())
 
     def test_publication_rejects_missing_unexpected_or_non_file_assets(self) -> None:
         assets = Path(self.temp.name)

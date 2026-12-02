@@ -211,6 +211,12 @@ read-only no-op after newer releases; its report records that new publication
 would now be blocked. Unmarked/mismatched tags, release metadata and assets can
 never use that exception, and it never invokes the publisher.
 
+The [Android arm64 Hexagon sidecar](android_hexagon.md) is part of the prepared
+inventory. The importer requires successful candidate and pair jobs. A direct
+`publish_release=true` run retains the existing inventory and rejects Hexagon.
+Publishing the prepared sidecar requires the separate maintainer decision
+recorded in the Hexagon documentation.
+
 The dedicated publication job reuses `release_publication.py`; it does not build
 or alter an asset. Prerelease classification comes from the version policy,
 including `true` for wrapper rebuilds. The original build run/head, artifact

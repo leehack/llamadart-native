@@ -43,7 +43,8 @@ RUNTIME_BUNDLES = (
 )
 # Backend archives published beside a runtime bundle and fetched only when an
 # app selects that backend.
-BACKEND_SIDECARS = ("windows-x64-cuda12", "linux-x64-openvino")
+HEXAGON_SIDECAR = "android-arm64-hexagon"
+BACKEND_SIDECARS = ("windows-x64-cuda12", "linux-x64-openvino", HEXAGON_SIDECAR)
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _expected_release_assets(tag: str) -> set[str]:
+def _expected_release_assets(tag: str, *, prepared: bool = False) -> set[str]:
     return {
         "assets.json",
         "SHA256SUMS",
@@ -106,6 +107,7 @@ def _expected_release_assets(tag: str) -> set[str]:
         *(
             f"llamadart-native-{bundle}-{tag}.tar.gz"
             for bundle in (*RUNTIME_BUNDLES, *BACKEND_SIDECARS)
+            if prepared or bundle != HEXAGON_SIDECAR
         ),
     }
 
@@ -161,6 +163,7 @@ def build_desired_release(
     smoke_policy: str,
     smoke_conclusion: str,
     workflow_head_sha: str,
+    prepared: bool = False,
 ) -> DesiredRelease:
     if COMMIT_SHA_RE.fullmatch(native_commit) is None:
         raise PublicationError("native commit must be a full 40-hex SHA")
@@ -207,7 +210,7 @@ def build_desired_release(
             f"unable to enumerate release assets directory {assets_dir}: {error}"
         ) from error
 
-    expected_assets = _expected_release_assets(tag)
+    expected_assets = _expected_release_assets(tag, prepared=prepared)
     actual_assets = {path.name for path in asset_paths}
     if actual_assets != expected_assets:
         missing = sorted(expected_assets - actual_assets)
