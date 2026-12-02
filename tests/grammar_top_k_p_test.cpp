@@ -337,6 +337,99 @@ void test_certificate_failures() {
   comparison({}, allowed).check(input, {256}, true);
 }
 
+void test_top_p_certificate_boundaries() {
+  // Compact top-p sums descending weights; unsorted input sums small weights
+  // first, so ignoring softmax rounding (addition_error = 0) drops a token.
+  {
+    candidates input(3262);
+    std::vector<bool> allowed(input.size(), false);
+    for (size_t i = 0; i < 200; ++i) {
+      input[i] = {static_cast<llama_token>(i),
+                  -17.5f - static_cast<float>(i) * 0.001f, 0.0f};
+      allowed[i] = true;
+    }
+    input[200] = {200, -0.5f, 0.0f};
+    allowed[200] = true;
+    input[201] = {201, 0.0f, 0.0f};
+    allowed[201] = true;
+    for (size_t i = 202; i < input.size(); ++i) {
+      input[i] = {static_cast<llama_token>(i), -40.0f, 0.0f};
+    }
+    const float compact_p0 = 1.0f / (1.0f + expf(-0.5f));
+    comparison rounding({0, compact_p0, 0.01f, 1}, allowed);
+    rounding.check(input, {256, 768, input.size()});
+    assert(rounding.full_list.size() == 2);
+  }
+
+  // An unseen legal token within K must reserve a tail slot (K - count, not
+  // K - count - 1) so top-p cannot certify without accounting for it.
+  {
+    auto input = ranked(905);
+    std::vector<bool> allowed(input.size(), false);
+    const std::array<float, 4> head_logits{10.0f, 9.0f, 8.0f, 7.2f};
+    for (size_t i = 0; i < head_logits.size(); ++i) {
+      input[i].logit = head_logits[i];
+      allowed[i] = true;
+    }
+    for (size_t i = head_logits.size(); i < 256; ++i) {
+      input[i].logit = 7.15f;
+    }
+    input[256].logit = 7.10f;
+    allowed[256] = true;
+    for (size_t i = 257; i < input.size(); ++i) {
+      input[i].logit = 7.0f;
+    }
+    comparison tail_cap({5, 0.99f, 0.05f, 1}, allowed);
+    tail_cap.check(input, {256, input.size()});
+    assert(tail_cap.full_list.size() == 5);
+  }
+
+  // Trimming probed tokens tied at the cutoff must use <= so a tied token is
+  // moved to the unknown tail rather than counted toward min_keep.
+  {
+    auto input = ranked(257);
+    std::vector<bool> allowed(input.size(), false);
+    input[0].logit = 2.0f;
+    allowed[0] = true;
+    input[1].logit = 0.0f;
+    allowed[1] = true;
+    for (size_t i = 2; i < 256; ++i) {
+      input[i].logit = 1.0f;
+    }
+    input[256].logit = 0.0f;
+    allowed[256] = true;
+    comparison tied_cutoff({3, 0.5f, 0.0f, 2}, allowed);
+    tied_cutoff.check(input, {256, input.size()});
+    assert(tied_cutoff.full_list.size() == 2);
+  }
+
+  // The preceding cumulative upper bound must be strictly less than top_p.
+  {
+    auto input = ranked(257);
+    std::vector<bool> allowed(input.size(), false);
+    input[0].logit = 0.0f;
+    allowed[0] = true;
+    input[1].logit = -1.0f;
+    allowed[1] = true;
+    for (size_t i = 2; i < 256; ++i) {
+      input[i].logit = -5.0f;
+    }
+    input[256].logit = -5.0f;
+    allowed[256] = true;
+    const double head_sum = 1.0 + static_cast<double>(expf(-1.0f));
+    const double addition_error =
+        (2 + 1 + 2) *
+        static_cast<double>(std::numeric_limits<float>::epsilon());
+    const float lower = static_cast<float>(head_sum * (1.0 - addition_error));
+    const float preceding_upper = 1.0f / lower;
+    comparison boundary_eq({0, preceding_upper, 0.0f, 1}, allowed);
+    boundary_eq.check(input, {256, input.size()});
+    comparison boundary_above(
+        {0, std::nextafter(preceding_upper, 1.0f), 0.0f, 1}, allowed);
+    boundary_above.check(input, {256});
+  }
+}
+
 void test_nonfinite() {
   std::vector<bool> allowed(wide, true);
   auto input = ranked();
@@ -599,6 +692,7 @@ int main(int argc, char **argv) {
   assert(argc == 2);
   test_probe_paths();
   test_certificate_failures();
+  test_top_p_certificate_boundaries();
   test_nonfinite();
   test_distribution();
   test_randomized_reference();
