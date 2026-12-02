@@ -3,6 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 using namespace llamadart_openvino;
 
@@ -45,9 +46,16 @@ int main() {
 
         const layout core{336, 128, 120, 112, 64, 64};
         check(layout_matches(core, core), "same layout");
-        check(!layout_matches(core, {336, 128, 120, 112, 64, 128}), "max name");
-        check(!layout_matches(core, {328, 128, 120, 112, 64, 64}), "tensor");
-        check(!layout_matches(core, {336, 128, 120, 112, 56, 64}), "buffer type");
+        const std::pair<const char *, uint32_t layout::*> members[] = {
+            {"tensor", &layout::tensor}, {"backend", &layout::backend},
+            {"device", &layout::device}, {"buffer", &layout::buffer},
+            {"buffer type", &layout::buffer_type}, {"max name", &layout::max_name}};
+        for (const auto & member : members) {
+            auto changed = core;
+            changed.*member.second += 8;
+            check(!layout_matches(core, changed), member.first);
+            check(!layout_matches(changed, core), member.first);
+        }
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
         return 1;

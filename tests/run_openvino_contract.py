@@ -50,7 +50,8 @@ CONTRACT_CASES = [
     "planted-plugin", "foreign-tbb", "foreign-opencl", "foreign-runtime-global-symbol",
     "foreign-runtime-after-load", "foreign-binding-after-load", "foreign-runtime-unchecked",
     "foreign-ggml-instance", "symlinked-sidecar", "plugin-list-mismatch-missing-device",
-    "plugin-list-mismatch-dotdot", "plugin-list-mismatch-absolute", "plugin-directory",
+    "plugin-list-mismatch-dotdot", "plugin-list-mismatch-absolute", "plugin-list-mismatch-same-length",
+    "plugin-directory",
     "sidecar-symlinked-file", "sidecar-symlinked-cpu-plugin", "clean-dlopen", "process-exit",
 ]
 
@@ -195,6 +196,11 @@ def case_command(args: argparse.Namespace, name: str, scratch: Path,
         gpu = '<plugin name="GPU" location="libopenvino_intel_gpu_plugin.so"/>\n'
         if name.endswith("missing-device"):
             text = text.replace(gpu, "")
+        elif name.endswith("same-length"):
+            original = text
+            text = text.replace('location="libopenvino_intel_gpu_plugin.so"', 'location="../openvino_intel_gpu_plugin.so"')
+            if text == original or len(text) != len(original):
+                raise SystemExit("same-length fixture must change the bytes but not the length")
         elif name.endswith("dotdot"):
             text = text.replace('location="libopenvino_intel_gpu_plugin.so"', 'location="../canary/libopenvino_intel_gpu_plugin.so"')
         else:

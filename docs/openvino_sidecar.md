@@ -14,6 +14,20 @@ notices on to users. The Intel libraries follow the Intel OpenVINO
 Distribution License. oneTBB and the Khronos OpenCL ICD Loader follow
 Apache-2.0. The bundle targets the release Linux x64 glibc 2.38 floor.
 
+## Redistribution and release dependencies
+
+The maintainer approved shipping the Intel SDK's `libtbb.so.12` (oneTBB) under
+Apache-2.0 with its notices, copied verbatim with the SDK licensing tree.
+This rests on oneTBB's open-source license, not the Intel EULA or `redist.txt`,
+which list only the `runtime/lib/intel64` files. A matching oneTBB source build
+is the fallback if that decision changes.
+
+The maintainer also accepted that native releases depend on the Intel SDK
+download host (`storage.openvinotoolkit.org`) and on the OpenVINO pair job:
+`package-and-release` needs `openvino-sidecar-pair`. A host outage, an
+upstream `ggml-openvino` change that breaks the shim build, or a new upstream
+`GGML_ABORT` site blocks every native release until it is handled.
+
 ## Owner API
 
 `llama_dart_openvino_api_version()` reports ABI 1. Set both `struct_size`
@@ -42,7 +56,7 @@ then checks the layout of the structs passed across the boundary.
 | `FOREIGN_RUNTIME` | The selected OpenVINO, oneTBB, OpenCL loader, ggml binding or plugin configuration conflicts with the sidecar. |
 | `INVALID_SETTING` | A nonempty `GGML_OPENVINO_*` variable is outside the policy below. |
 | `UNSUPPORTED_DEVICE` | The request is for a device other than NPU or CPU. |
-| `NO_DEVICE` | The device did not enumerate and the NPU diagnosis found no matching hardware. |
+| `NO_DEVICE` | The device did not enumerate and the NPU diagnosis found no `/dev/accel/accel*` node or Intel NPU PCI device. |
 | `MISSING_DRIVER` | NPU enumeration failed and the evidence points to the kernel driver, Level Zero loader, or user-mode driver or firmware. |
 | `DEVICE_ACCESS_DENIED` | The process lacks read/write access to its NPU device nodes. |
 | `DEVICE_CONFLICT` | An earlier open selected a different device in this process. |
@@ -113,6 +127,11 @@ same llama.cpp and Intel runtime versions as the control.
 
 - Check enumeration with the kernel driver absent, with `/dev/accel` access
   denied, with the Level Zero loader absent, and with a working configuration.
+- On a host with another `/dev/accel/accel*` device (for example AMD XDNA)
+  and no Intel NPU, record the result of an NPU request. The diagnosis treats
+  any `accel*` node as the NPU, so it can return `MISSING_DRIVER` or
+  `DEVICE_ACCESS_DENIED` instead of `NO_DEVICE`. The result stays typed and
+  abort-free.
 - On a working device, verify actual NPU placement, decoded output against
   the control, cold and warm start with the cache directory, and a clean
   exit with a live context after joining the worker.
