@@ -67,10 +67,9 @@ NOTICE_HEADER = (
     f"SDK repack: https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v{SDK_VERSION}\n"
     f"Linux amd64 SDK repack SHA-256: {SDK_REPACK_SHA256}\n"
     f"Qualcomm catalog: https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version={SDK_VERSION}\n"
-    "Maintainer approved SDK use in hosted CI and redistribution of the generated DSP skeletons.\n"
-    "Approval: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721\n"
-    "Publication requires separate maintainer approval.\n"
-    "Decision record: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7328335092\n"
+    "On 2026-12-01, the maintainer approved SDK use in hosted CI and redistribution of the generated DSP skeletons.\n"
+    "SDK approval: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721\n"
+    "On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in v1.1.0-6.\n"
 ).encode()
 
 

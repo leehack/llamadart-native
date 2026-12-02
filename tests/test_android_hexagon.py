@@ -245,6 +245,12 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         extracted = self.root / "extracted"
         hexagon.unpack_sidecar_archive(self.archive, extracted)
         self.validate_pair(extracted)
+        notices = (extracted / hexagon.NOTICES).read_bytes()
+        self.assertIn(b"On 2026-12-01, the maintainer approved SDK use in hosted CI", notices)
+        self.assertIn(
+            b"On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in v1.1.0-6.",
+            notices,
+        )
         with tarfile.open(self.archive) as tar:
             members = tar.getmembers()
             names = [hexagon.HOST_LIBRARY, "HEXAGON-NOTICES.txt", "hexagon-assets.json"]
@@ -290,6 +296,12 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
             tar.add(primary, arcname=primary.name)
         with self.assertRaisesRegex(ValueError, "Unexpected Hexagon archive member"):
             hexagon.unpack_sidecar_archive(self.archive, self.root / "extracted")
+
+    def test_sidecar_validation_rejects_hexagon_payload_added_to_core(self):
+        self.package()
+        (self.core / hexagon.HOST_LIBRARY).touch()
+        with self.assertRaisesRegex(ValueError, "must exclude Hexagon"):
+            self.validate_pair()
 
     def test_rejects_stale_core_digest_even_with_matching_identity(self):
         self.package()

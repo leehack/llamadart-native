@@ -233,7 +233,9 @@ class ReleaseResultTests(unittest.TestCase):
         ).body
         return assets, release
 
-    def _result(self, assets: Path, release: dict[str, object]) -> dict[str, object]:
+    def _result(
+        self, assets: Path, release: dict[str, object] | None, *, publish_release: bool = True
+    ) -> dict[str, object]:
         return build_release_result(
             assets_dir=assets,
             release_metadata=release,
@@ -244,7 +246,7 @@ class ReleaseResultTests(unittest.TestCase):
             correlation_id="central-123",
             smoke_policy="required",
             smoke_conclusion="passed",
-            publish_release=True,
+            publish_release=publish_release,
             workflow_repository="leehack/llamadart-native",
             workflow_run_id="123",
             workflow_run_attempt="1",
@@ -265,6 +267,46 @@ class ReleaseResultTests(unittest.TestCase):
         self.assertTrue(result["bundle_coverage"]["complete"])
         self.assertEqual("passed", result["smoke"]["conclusion"])
         self.assertEqual(42, result["release"]["id"])
+
+    def test_prepared_result_rejects_incorrect_hexagon_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            assets, _ = self._fixture(Path(directory))
+            name = "llamadart-native-android-arm64-hexagon-v0.2.0.tar.gz"
+            payload = b"hexagon sidecar"
+            (assets / name).write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            with (assets / "SHA256SUMS").open("a") as checksums:
+                checksums.write(f"{digest}  {name}\n")
+            manifest_path = assets / "assets.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["hook_contract_version"] = 2
+            entry = {
+                "file": name,
+                "sha256": digest,
+                "size": len(payload),
+                "platform": "android",
+                "arch": "arm64",
+                "backend": "hexagon",
+                "module": "backend-hexagon",
+            }
+            manifest["artifacts"].append(entry)
+            manifest_path.write_text(json.dumps(manifest))
+            self.assertEqual("prepared", self._result(assets, None, publish_release=False)["status"])
+
+            for target, field, invalid in (
+                (manifest, "hook_contract_version", 1),
+                (entry, "platform", "linux"),
+                (entry, "arch", "x64"),
+                (entry, "backend", "vulkan"),
+                (entry, "module", "backend-vulkan"),
+            ):
+                with self.subTest(field=field):
+                    original = target[field]
+                    target[field] = invalid
+                    manifest_path.write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(ContractError, "prepared Hexagon sidecar metadata"):
+                        self._result(assets, None, publish_release=False)
+                    target[field] = original
 
     def test_result_rejects_digest_or_bundle_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

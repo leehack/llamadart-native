@@ -1,11 +1,10 @@
 # Experimental Android arm64 Hexagon sidecar
 
-The maintainer approved use of Qualcomm Hexagon SDK Community Edition 6.7.0.0
-in hosted CI and redistribution of the generated DSP skeletons in
-[#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
-The [recorded approval](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7328335092)
-leaves publication to a separate maintainer decision. Qualcomm hosts the
-click-through terms in Software Center.
+On 2026-12-01, the maintainer approved use of Qualcomm Hexagon SDK Community
+Edition 6.7.0.0 in hosted CI and redistribution of the generated DSP skeletons
+in [#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
+On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in
+v1.1.0-6. Qualcomm hosts the click-through terms in Software Center.
 The [Qualcomm catalog](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.7.0.0)
 links the vendor distribution. The [public SDK repack](https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v6.7.0.0)
 contains third-party notices that refer Qualcomm terms to a separate agreement.
