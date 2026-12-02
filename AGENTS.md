@@ -108,6 +108,9 @@ there.
     It dispatches `native_release.yml` for an exact unbuilt stable release and
     never publishes assets or mutates the repository itself.
 
+See `docs/openvino_sidecar.md` for the Linux x64 OpenVINO sidecar contract,
+packaged pair checks and Intel NPU qualification.
+
 ## CI Triage
 
 - A cancelled job with no runner name and no steps never ran. Read

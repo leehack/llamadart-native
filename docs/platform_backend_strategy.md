@@ -1,5 +1,9 @@
 # Platform Backend Strategy
 
+The Linux x64 [OpenVINO sidecar](openvino_sidecar.md) is an independent
+release asset for explicit Intel NPU requests. It shares the Linux glibc
+2.38 floor. Intel NPU support is experimental and unqualified.
+
 ## Worthy Backend Sets (Shipped Per Target)
 
 | Platform | Built backends |

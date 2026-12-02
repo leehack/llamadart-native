@@ -2,6 +2,10 @@
 
 Native build and release pipeline for `llamadart` binaries.
 
+Linux x64 has an opt-in [OpenVINO NPU sidecar](docs/openvino_sidecar.md).
+Intel NPU support is experimental and unqualified. Applications that bundle
+it must pass the archive's license files and notices to users.
+
 ## Purpose
 
 This repository is responsible for:

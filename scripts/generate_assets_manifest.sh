@@ -46,6 +46,8 @@ infer_meta() {
       platform="windows"; arch="arm64"; backend="core" ;;
     "llamadart-native-linux-x64-$tag.tar.gz")
       platform="linux"; arch="x64"; backend="core" ;;
+    "llamadart-native-linux-x64-openvino-$tag.tar.gz")
+      platform="linux"; arch="x64"; backend="openvino"; module="backend-openvino" ;;
     "llamadart-native-linux-arm64-$tag.tar.gz")
       platform="linux"; arch="arm64"; backend="core" ;;
     "llamadart-native-macos-arm64-$tag.tar.gz")

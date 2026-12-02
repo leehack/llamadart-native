@@ -1,0 +1,26 @@
+# llama.cpp 171527522610996f5f0acf12334e185156ca8f44
+device/npu_quant_policy.cpp:17 Owner refuses the requant override.
+device/npu_quant_policy.cpp:38 Owner refuses the token embedding quantization override.
+ggml-openvino-extra.cpp:98 Owner enumerates the requested device before registering. Hot-unplug remains possible.
+ggml-openvino-extra.cpp:257 Owner rejects enum overrides.
+ggml-openvino-extra.cpp:261 Owner allowlists fixed whole-number values.
+ggml-openvino-extra.cpp:268 Owner rejects float overrides.
+ggml-openvino-extra.cpp:274 Owner allowlists literal 0 and 1 for boolean settings.
+ggml-openvino-extra.cpp:354 Owner accepts one of CPU and NPU.
+ggml-openvino-extra.cpp:396 Owner does not select GPU device lists or initialize their OpenCL contexts.
+ggml-openvino-extra.cpp:403 Owner does not select GPU devices.
+ggml-openvino-extra.cpp:409 Owner does not select GPU devices.
+ggml-openvino-extra.cpp:436 Owner does not select GPU devices.
+ggml-openvino-extra.cpp:1193 Owner refuses channel-wise requantization.
+ggml-openvino.cpp:255 Upstream inference invariant after registration.
+ggml-openvino.cpp:634 Owner refuses cache-only mode.
+ggml-openvino.cpp:694 Owner refuses cache-only mode.
+ggml-openvino.cpp:812 Owner refuses cache-only mode.
+ggml-openvino.cpp:1153 Upstream inference invariant for missing source identity.
+ggml-openvino.cpp:2113 Owner refuses the GDN native-state override.
+ggml-openvino.cpp:2240 Owner returns only the selected device handle.
+ggml-openvino.cpp:2254 Consumer must refuse recurrent rollback and speculative decoding with this device.
+model-cache.cpp:197 Owner refuses cache-only mode.
+model-cache.cpp:203 Owner refuses cache-only mode.
+model-cache.cpp:207 Owner refuses cache-only mode.
+model-cache.cpp:316 Owner refuses cache-only mode.

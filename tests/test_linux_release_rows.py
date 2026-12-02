@@ -14,7 +14,7 @@ LANE = "validate_linux_release_rows.yml"
 # The lane replaces these: it builds checked-out sources and never saves a cache
 # the release could restore or that would evict the release's.
 RELEASE_ONLY = {"Checkout llama.cpp ref", "Checkout exact release source", "Set up ccache", "Upload"}
-LANE_ONLY = {"Restore release ccache", "Prime ccache"}
+LANE_ONLY = {"Restore release ccache", "Prime ccache", "Upload the x64 Vulkan core"}
 
 
 def workflow_env(workflow: str) -> dict[str, str]:
@@ -52,6 +52,20 @@ class ReleaseRowsMirrorTest(unittest.TestCase):
         self.assertLess(names.index("Validate Linux HIP artifacts"), names.index("Check the glibc floor"))
         self.assertLess(names.index("Check the glibc floor"), names.index("Stage upload payload"))
 
+    def test_packaged_openvino_pair_runs_on_the_same_release_inputs(self) -> None:
+        for workflow in (RELEASE, LANE):
+            build = job_block(workflow, "build-linux-openvino")
+            pair = job_block(workflow, "openvino-sidecar-pair")
+            self.assertIn("runs-on: ubuntu-24.04", build)
+            self.assertIn("uses: ./.github/actions/openvino-sidecar-build", build)
+            self.assertIn("name: sidecar_linux_x64_openvino", build)
+            self.assertNotIn("native_linux_x64_openvino", build)
+            self.assertIn("build-linux, build-linux-openvino]", pair)
+            self.assertIn("uses: ./.github/actions/openvino-sidecar-pair", pair)
+        release = job_block(RELEASE, "package-and-release")
+        self.assertIn("openvino-sidecar-pair]", release)
+        self.assertIn("find bundles/linux-x64 -iname '*openvino*'", release)
+
     def test_the_lane_runs_exactly_the_release_rows(self) -> None:
         # A pull request that moves the pin runs this lane on the new upstream.
         release = matrix_rows(job_block(RELEASE, "build-linux"))
@@ -80,6 +94,7 @@ class ReleaseRowsMirrorTest(unittest.TestCase):
 
     def test_steps_are_not_skipped_or_allowed_to_fail(self) -> None:
         allowed_conditions = {
+            "Upload the x64 Vulkan core": "if: matrix.arch == 'x64' && matrix.backend == 'vulkan'",
             "Report ccache stats": "if: always()",
             "Validate clean Linux consumer dlopen": "if: ${{ matrix.include_core }}",
             "Audit and select the Linux arm64 CPU variants": "if: ${{ matrix.arch == 'arm64' && matrix.include_core }}",
@@ -99,7 +114,9 @@ class LaneIsolationTest(unittest.TestCase):
         self.text = (WORKFLOWS / LANE).read_text()
 
     def test_the_lane_publishes_nothing_and_saves_no_cache(self) -> None:
-        for forbidden in ("upload-artifact", "actions/cache@", "setup-ccache", "gh release", "workflow_call", "RELEASE_TOKEN"):
+        self.assertEqual(2, self.text.count("actions/upload-artifact@"))
+        self.assertEqual(2, self.text.count("retention-days: 1"))
+        for forbidden in ("actions/cache@", "setup-ccache", "gh release", "workflow_call", "RELEASE_TOKEN"):
             self.assertNotIn(forbidden, self.text)
         self.assertEqual(2, self.text.count("actions/cache/restore@"))
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read\n")

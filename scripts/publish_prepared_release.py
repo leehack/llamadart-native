@@ -24,7 +24,8 @@ from release_publication import (DesiredRelease, PublicationError, _expected_rel
 REPOSITORY = 'leehack/llamadart-native'
 WORKFLOW_PATH = '.github/workflows/native_release.yml'
 MAX_ARCHIVE_BYTES = 4 * 1024 ** 3
-SUCCESS_JOBS = ('resolve-tag', 'build-linux-hip', 'smoke-release-contract',
+SUCCESS_JOBS = ('resolve-tag', 'build-linux-hip', 'build-linux-openvino',
+                'openvino-sidecar-pair', 'smoke-release-contract',
                 'package-and-release', 'emit-release-result',
                 'metal-os-floor / macos (macos-15)',
                 'metal-os-floor / macos (macos-26)', 'metal-os-floor / ios-simulator')

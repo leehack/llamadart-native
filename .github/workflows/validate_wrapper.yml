@@ -470,6 +470,43 @@ jobs:
           QEMU_SYSROOT: /usr/aarch64-linux-gnu
         run: tools/check_linux_arm64_cpu_variants.sh "${RUNNER_TEMP}/llamadart-clean-arm64"
 
+  openvino-sidecar-contract:
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        upstream: ${{ fromJSON(needs.changes.outputs.upstreams) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Select candidate upstream
+        if: matrix.upstream != needs.changes.outputs.pinned
+        env:
+          LLAMADART_QUALIFICATION_SHA: ${{ fromJSON(env.LLAMADART_UPSTREAMS)[matrix.upstream] }}
+        run: |
+          git -C third_party/llama.cpp fetch --depth=1 origin "$LLAMADART_QUALIFICATION_SHA"
+          git -C third_party/llama.cpp checkout --detach "$LLAMADART_QUALIFICATION_SHA"
+          test "$(git -C third_party/llama.cpp rev-parse HEAD)" = "$LLAMADART_QUALIFICATION_SHA"
+      - name: Build the pinned OpenVINO sidecar
+        uses: ./.github/actions/openvino-sidecar-build
+        with:
+          tag: candidate
+      - name: Build the OpenVINO contract tests
+        run: |
+          build=build/linux-x64-openvino
+          cmake -S . -B "$build" -DLLAMADART_BUILD_TESTS=ON
+          cmake --build "$build" --parallel "$(nproc)" --target \
+            llamadart_openvino_api_test llamadart_openvino_identity_test llamadart_openvino_diagnosis_test
+      - name: Run the OpenVINO contract tests
+        run: ctest --test-dir build/linux-x64-openvino -R llamadart_openvino --output-on-failure
+      - name: Validate the OpenVINO build and package tools
+        run: python3 -m unittest discover -s tests -p 'test_*openvino*.py'
+
   wrapper-contract:
     needs: changes
     if: needs.changes.outputs.native == 'true'
@@ -527,6 +564,7 @@ jobs:
           llamadart_f16_dot_accumulation_test
           llamadart_speculative_api_test
           llamadart_build_identity_test llamadart_upstream_abi_test
+          llamadart_openvino_identity_test
           llamadart_cancel_flag_test
           llamadart_tts_api_test
           llamadart_tts_types_test
@@ -661,6 +699,7 @@ jobs:
           llamadart_owner_api_test llamadart_owner_reentrancy_test
           llamadart_file_sha256_test llamadart_model_fd_test
           llamadart_build_identity_test llamadart_upstream_abi_test
+          llamadart_openvino_api_test llamadart_openvino_identity_test
           llamadart_cancel_flag_test
           llamadart_exit_teardown_test
           llamadart_vulkan_device_info_test
@@ -678,7 +717,7 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |
@@ -796,7 +835,7 @@ jobs:
 
   wrapper-validation:
     if: always()
-    needs: [changes, android-arm64-isa, android-vulkan-shaders, kleidiai-dispatch-emulated, windows-arm64-kleidiai, windows-arm64-vulkan, windows-x64-runtime-closure, linux-artifact-contract, wrapper-contract, msvc-mtmd-link-contract, macos-exit-teardown]
+    needs: [changes, android-arm64-isa, android-vulkan-shaders, kleidiai-dispatch-emulated, windows-arm64-kleidiai, windows-arm64-vulkan, windows-x64-runtime-closure, linux-artifact-contract, openvino-sidecar-contract, wrapper-contract, msvc-mtmd-link-contract, macos-exit-teardown]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

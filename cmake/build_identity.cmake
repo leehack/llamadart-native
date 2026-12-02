@@ -79,7 +79,12 @@ function(llamadart_add_build_identity target)
         BYPRODUCTS "${header}"
         COMMENT "Stamping the libllamadart build identity"
         VERBATIM)
-    add_dependencies(${target} llamadart_build_identity)
-    target_include_directories(${target} PRIVATE "${header_dir}")
+    set(LLAMADART_BUILD_IDENTITY_INCLUDE "${header_dir}")
+    llamadart_use_build_identity(${target})
     set(LLAMADART_BUILD_IDENTITY_INCLUDE "${header_dir}" PARENT_SCOPE)
+endfunction()
+
+function(llamadart_use_build_identity target)
+    add_dependencies(${target} llamadart_build_identity)
+    target_include_directories(${target} PRIVATE "${LLAMADART_BUILD_IDENTITY_INCLUDE}")
 endfunction()

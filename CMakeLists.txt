@@ -318,12 +318,33 @@ endif()
 add_library(llamadart_lib SHARED
     "src/llama_dart_wrapper.cpp"
     "src/llama_dart_build_identity.cpp"
+    "src/llama_dart_openvino.cpp"
     "src/llama_dart_file_sha256.cpp"
     "src/llama_dart_image_token_limit.cpp"
     "src/llama_dart_device_memory.cpp"
     "src/llama_dart_vulkan_device_info.cpp")
 include(cmake/build_identity.cmake)
 llamadart_add_build_identity(llamadart_lib)
+if (TARGET ggml-openvino)
+    if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+        NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" OR
+        NOT GGML_BACKEND_DL OR NOT LLAMADART_OPENVINO_RUNTIME_BUILD OR
+        NOT LLAMADART_OPENCL_CPP_HEADERS)
+        message(FATAL_ERROR "OpenVINO needs a Linux x64 module build with the pinned SDK from tools/build.py")
+    endif()
+    target_sources(ggml-openvino PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/llama_dart_openvino_shim.cpp")
+    target_include_directories(ggml-openvino PRIVATE
+        third_party/llama.cpp/include third_party/llama.cpp/ggml/src/ggml-openvino)
+    target_include_directories(ggml-openvino SYSTEM PRIVATE "${LLAMADART_OPENCL_CPP_HEADERS}")
+    target_compile_definitions(ggml-openvino PRIVATE
+        LLAMADART_OPENVINO_RUNTIME_BUILD="${LLAMADART_OPENVINO_RUNTIME_BUILD}")
+    llamadart_use_build_identity(ggml-openvino)
+    target_link_options(ggml-openvino PRIVATE "LINKER:--disable-new-dtags")
+    set_target_properties(ggml-openvino PROPERTIES
+        OUTPUT_NAME llamadart-openvino
+        BUILD_WITH_INSTALL_RPATH ON
+        INSTALL_RPATH "$ORIGIN")
+endif()
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(llamadart_lib PRIVATE
         $<TARGET_OBJECTS:llamadart_static_destructors>)
@@ -391,6 +412,7 @@ set_target_properties(llamadart_lib PROPERTIES
 
 target_include_directories(llamadart_lib PRIVATE
     third_party/llama.cpp/include
+    third_party/llama.cpp/ggml/src
     third_party/llama.cpp/src
     third_party/llama.cpp/common
     src
@@ -433,6 +455,7 @@ if (LLAMADART_BUILD_TESTS)
         endforeach()
     endif()
 
+    include(cmake/openvino_tests.cmake)
     add_executable(llamadart_f16_dot_accumulation_test tests/f16_dot_accumulation_test.cpp)
     target_compile_features(llamadart_f16_dot_accumulation_test PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_f16_dot_accumulation_test PRIVATE

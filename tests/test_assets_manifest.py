@@ -29,6 +29,8 @@ class AssetsManifestTests(unittest.TestCase):
             assets = root / "assets"
             assets.mkdir()
             (assets / "fixture.bin").write_bytes(b"fixture")
+            sidecar = "llamadart-native-linux-x64-openvino-v0.2.0.tar.gz"
+            (assets / sidecar).write_bytes(b"openvino")
             output = root / "assets.json"
             checksums = root / "SHA256SUMS"
             environment = os.environ.copy()
@@ -54,3 +56,7 @@ class AssetsManifestTests(unittest.TestCase):
         for environment_name, expected in values.items():
             manifest_name = environment_name.removeprefix("LLAMADART_").lower()
             self.assertEqual(expected, manifest[manifest_name])
+
+        row = next(asset for asset in manifest["artifacts"] if asset["file"] == sidecar)
+        self.assertEqual((row["platform"], row["arch"], row["backend"], row["module"]),
+                         ("linux", "x64", "openvino", "backend-openvino"))

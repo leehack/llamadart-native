@@ -345,6 +345,70 @@ LLAMADART_API void llama_dart_clear_last_error(void);
 // state, so it needs no exit teardown guard. See docs/build_identity.md.
 LLAMADART_API const char * llama_dart_build_identity(void);
 
+#define LLAMA_DART_OPENVINO_API_VERSION 1
+
+enum llama_dart_openvino_device {
+    LLAMA_DART_OPENVINO_DEVICE_NPU = 1,
+    LLAMA_DART_OPENVINO_DEVICE_CPU = 2,
+};
+
+enum llama_dart_openvino_status {
+    LLAMA_DART_OPENVINO_OK = 0,
+    LLAMA_DART_OPENVINO_INVALID_ARGUMENT = 1,
+    LLAMA_DART_OPENVINO_UNSUPPORTED_PLATFORM = 2,
+    LLAMA_DART_OPENVINO_SIDECAR_MISSING = 3,
+    LLAMA_DART_OPENVINO_SIDECAR_LOAD_FAILED = 4,
+    LLAMA_DART_OPENVINO_VERSION_MISMATCH = 5,
+    LLAMA_DART_OPENVINO_INVALID_SETTING = 6,
+    LLAMA_DART_OPENVINO_UNSUPPORTED_DEVICE = 7,
+    LLAMA_DART_OPENVINO_NO_DEVICE = 8,
+    LLAMA_DART_OPENVINO_MISSING_DRIVER = 9,
+    LLAMA_DART_OPENVINO_DEVICE_ACCESS_DENIED = 10,
+    LLAMA_DART_OPENVINO_DRIVER_VERSION_MISMATCH = 11, // Reserved.
+    LLAMA_DART_OPENVINO_DEVICE_CONFLICT = 12,
+    LLAMA_DART_OPENVINO_PROBE_FAILED = 13,
+    LLAMA_DART_OPENVINO_UNSAFE_PROCESS_POLICY = 14, // Reserved.
+    LLAMA_DART_OPENVINO_PROBE_CRASHED = 15, // Reserved.
+    LLAMA_DART_OPENVINO_FOREIGN_RUNTIME = 16,
+};
+
+struct llama_dart_openvino_request {
+    uint32_t struct_size;
+    int32_t device;
+    const char * sidecar_dir;
+    const char * cache_dir;
+    uint32_t flags;
+};
+
+struct llama_dart_openvino_info {
+    uint32_t struct_size;
+    int32_t status;
+    uint32_t npu_driver_version;
+    char openvino_version[64];
+    char device_description[256];
+    char detail[512];
+};
+
+LLAMADART_API uint32_t llama_dart_openvino_api_version(void);
+
+// Linux x64. Initialize both struct_size fields and set flags to zero.
+// sidecar_dir and optional cache_dir are absolute paths. A cache directory
+// must already exist. CPU requires a separately supplied Intel CPU plugin.
+// FOREIGN_RUNTIME reports a conflicting runtime, binding or plugin layout.
+// These calls leave llama_dart_last_error unchanged.
+LLAMADART_API int32_t llama_dart_openvino_probe(
+    const struct llama_dart_openvino_request * request,
+    struct llama_dart_openvino_info * info);
+
+// The first successful open fixes the process's OpenVINO device and settings.
+// It does not change the global ggml registry. The returned handle lives until
+// process exit and can be passed in a NULL-terminated llama_model_params.devices
+// list. On failure *out_device is NULL.
+LLAMADART_API int32_t llama_dart_openvino_open(
+    const struct llama_dart_openvino_request * request,
+    struct llama_dart_openvino_info * info,
+    ggml_backend_dev_t * out_device);
+
 // Vulkan device facts
 //
 // The devices that ggml-vulkan registers on this system, read from the Vulkan
