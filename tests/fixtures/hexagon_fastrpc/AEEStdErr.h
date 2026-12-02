@@ -1,0 +1,3 @@
+#pragma once
+
+enum { AEE_SUCCESS, AEE_EFAILED, AEE_EEXPIRED, AEE_EWOULDBLOCK };

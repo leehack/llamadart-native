@@ -1,0 +1,47 @@
+diff --git a/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+index 966219e52..5c886e243 100644
+--- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -317,4 +317,5 @@ struct ggml_hexagon_session {
+     bool             valid_queue;
+     bool             valid_iface;
++    bool             startup_complete = false;
+ 
+     ggml_hexagon_opbatch* op_batch;
+@@ -2500,4 +2501,10 @@ void ggml_hexagon_session::release() noexcept(true) {
+     GGML_LOG_INFO("ggml-hex: releasing session: %s\n", this->name.c_str());
+ 
++    if (!this->startup_complete) {
++        // A sibling may have started before the group constructor failed.
++        for (auto & session : this->mdev.sessions) {
++            session->startup_complete = false;
++        }
++    }
+     this->mdev.sessions.clear();
+ 
+@@ -2508,5 +2515,8 @@ void ggml_hexagon_session::release() noexcept(true) {
+         err = htp_iface_stop(this->handle);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
++            if (this->startup_complete) {
++                GGML_ABORT("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
++            }
++            GGML_LOG_ERROR("ggml-hex: startup rollback: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
+         }
+     }
+@@ -2552,5 +2562,8 @@ void ggml_hexagon_session::release() noexcept(true) {
+         err = dspqueue_close(queue);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
++            if (this->startup_complete) {
++                GGML_ABORT("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
++            }
++            GGML_LOG_ERROR("ggml-hex: startup rollback: dspqueue_close failed: 0x%08x\n", (unsigned) err);
+         }
+     }
+@@ -2579,4 +2592,5 @@ ggml_hexagon_session::ggml_hexagon_session(const ggml_hexagon_device_config & co
+             }
+         }
++        this->startup_complete = true;
+     } catch (const std::exception & exc) {
+         release();

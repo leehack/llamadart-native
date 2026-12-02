@@ -58,3 +58,37 @@ actual FastRPC session and DSP cycles together with completed decode. Check
 that missing and stale assets refuse HTP. The presence of a skeleton in the
 bundle does not qualify its DSP version. The Dart hook and runtime contract
 are tracked in [llamadart#2553](https://github.com/leehack/llamadart/issues/2553).
+
+## Session startup rollback
+
+Pinned llama.cpp aborts the process when `dspqueue_close` or `htp_iface_stop`
+fails in `ggml_hexagon_session::release()`. During session construction that
+rollback ran after a failed `dspqueue_export` (or after a failed sibling of a
+multi-session group), so a FastRPC cleanup error hid the startup error that
+`llama_dart_ggml_backend_dev_init` should report
+([#264](https://github.com/leehack/llamadart-native/issues/264)).
+
+Patch `0010-hexagon-startup-rollback.patch` marks a session as started only
+after its constructor succeeds. Before that, a failed `dspqueue_close` or
+`htp_iface_stop` is logged as `startup rollback: ... failed` and the rollback
+continues; a group rollback also demotes the sessions that had already started.
+A fully constructed session keeps the upstream abort on its destructor path.
+The maintainer approved the patch-eligibility exception for 0010
+(`patches/llama.cpp/README.md`, "Exception for native #264").
+
+`llamadart_hexagon_startup_test` links the pinned (patched) Hexagon host source
+against stubbed FastRPC calls on Linux and macOS hosts. Its `cleanup-ok`,
+`cleanup-fail` and `group-rollback` scenarios must return no backend, the
+original `dspqueue export failed` error and a close of every queue and handle.
+`constructed-abort` runs a successfully constructed session in a child process
+with a failing `dspqueue_close` and requires the upstream `GGML_ABORT`. Without
+the patch the `cleanup-fail` and `group-rollback` scenarios abort. The Android
+candidate fails validation when `libggml-hexagon.so` lacks the patch marker.
+Remove the patch when upstream stops aborting during startup rollback.
+
+Device qualification of the candidate must cover the rollback path the host
+test cannot: after a failed `htp_iface_stop` during startup rollback (a demoted
+sibling or the group parent), teardown now unmaps and frees the session buffers
+and closes the handle where upstream aborted. Confirm on a device that this
+leaves no stuck DSP state or leaked mapping, and that the next session start
+succeeds.
