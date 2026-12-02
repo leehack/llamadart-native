@@ -81,9 +81,43 @@ same upstream ordering breaks ties. Top-k's sort can order equal logits
 differently at different values of k, and greedy takes the first maximum
 in the resulting order.
 
-Bindings can check for the new export and keep the ordinary grammar path on
-older runtimes. No existing signatures, structs or API versions change. The
-native export gate requires 120 symbols including the new constructor.
+Bindings can check for the optional export and keep the ordinary grammar path
+on older runtimes.
+
+## Progressive strict grammar before top-k, top-p and min-p
+
+`llama_dart_sampler_init_grammar_top_k_p(grammar, top_k, top_p, min_p,
+min_keep)` uses the same ownership, vocabulary lifetime and teardown rules.
+Pass the chain's next filter parameters, with `0` for disabled top-k and
+min-p, `1` for disabled top-p, and a positive `min_keep`. Pass `1` and `0`
+for top-p and min-p if another filter, such as typical sampling, runs
+before those filters. A greedy chain that preserves and selects the highest
+logit can use `(1, 1, 0, 1)`.
+
+The wrapper checks a unique raw maximum in the greedy case. It then probes
+up to 256 and 1,024 high-logit tokens with the strict grammar's read-only
+apply. The second probe reuses the first 256 grammar decisions. When the
+ordered legal top-k is fixed, it forwards that exact prefix. Otherwise it
+can compact a prefix when both bounds on the rounded top-p cumulative sum
+give the same cutoff, or when the actual float min-p threshold excludes
+the tail and at least `min_keep` legal tokens clear it. The ordinary
+samplers still run, and selection and acceptance stay in the guarded
+sampling call. A chain that consumes intermediate top-p probabilities
+directly needs the full scan because the compact softmax can produce
+different probabilities before the next sampler recomputes them.
+
+The top-p bound accounts for float softmax accumulation in both input
+orders, omitted tokens tied at the probe cutoff, and rounding of each
+normalized prefix weight. For an already sorted array, certification
+requires the ordered top-k prefix the upstream sampler would retain.
+With top-k disabled, min-p alone keeps the full scan because the unsorted
+min-p path preserves original token order. K above 128, top-p logits
+outside the bucket sort range, adverse rounding modes, insufficient
+legal candidates and ambiguous cutoffs also keep the full scan. An
+ambiguous top-p cutoff takes the full scan even with min-p enabled.
+
+The legacy constructor and its behavior are unchanged. The native export
+gate now requires 123 symbols, including both constructors.
 
 ## Validation
 
@@ -98,3 +132,11 @@ and seeded samples with a separate grammar-first chain. It also compares
 greedy selection with a one-candidate probe ahead of top-k 64, including a
 tie that takes the full mask. A generated vocabulary variant covers JSON
 escapes, split UTF-8 and EOG through the real grammar.
+
+`llamadart_grammar_top_k_p_test` checks both probe stages, fallback
+boundaries, ordered shortlist and seeded selection against full-mask
+chains. It covers analytical chi-squared checks, randomized candidate
+arrays, real-grammar escapes, UTF-8 and EOG, and constructor ownership
+through clone, reset, allocation failure and free. The exit teardown
+`blocked` scenario checks that the constructor cannot take ownership
+after teardown.

@@ -880,6 +880,15 @@ LLAMADART_API struct llama_sampler * llama_dart_sampler_init_grammar_top_k(
     struct llama_sampler * grammar,
     int32_t top_k);
 
+// Wraps a strict grammar immediately before the matching CPU top-k, top-p,
+// and min-p filters. Use 0 to disable top-k and min-p, and 1 to disable
+// top-p. If another filter follows top-k, pass 1 and 0 for top-p and min-p
+// to allow only top-k certification. The greedy exception for top_k = 1
+// and the ownership, vocabulary lifetime and teardown rules above apply.
+LLAMADART_API struct llama_sampler * llama_dart_sampler_init_grammar_top_k_p(
+    struct llama_sampler * grammar, int32_t top_k, float top_p, float min_p,
+    size_t min_keep);
+
 // The DRY sampler constructor, which detokenizes the whole vocabulary and
 // tokenizes every sequence breaker: it throws for a vocabulary that cannot
 // tokenize a breaker, and for an allocation failure. NULL after a caught
