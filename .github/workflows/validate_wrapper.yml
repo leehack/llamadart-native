@@ -558,6 +558,7 @@ jobs:
         run: >-
           cmake --build build/wrapper-contract --target
           llamadart_owner_api_test llamadart_owner_reentrancy_test
+          llamadart_hexagon_startup_test
           llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test
           llamadart_grammar_top_k_test
           llamadart_f16_dot_accumulation_test
