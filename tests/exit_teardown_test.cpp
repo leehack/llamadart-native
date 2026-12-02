@@ -423,6 +423,11 @@ int test_blocked() {
       llama_dart_exit_track(object, free_named, LLAMA_DART_EXIT_STAGE_MODEL));
   llama_dart_speculative *ngram = make_test_ngram(4, 8);
   assert(ngram != nullptr);
+  static std::atomic<int> grammar_frees{0};
+  static llama_sampler_i grammar_iface{};
+  grammar_iface.free = [](llama_sampler *) { grammar_frees.fetch_add(1); };
+  auto *grammar = llama_sampler_init(&grammar_iface, nullptr);
+  assert(grammar != nullptr);
   llama_dart_exit_teardown();
   assert(recorded() == std::vector<std::string>({"object"}));
 
@@ -480,6 +485,12 @@ int test_blocked() {
   late([](void *) { llama_dart_process(nullptr, 0, nullptr); }, nullptr);
   late([](void *) { llama_dart_synchronize(nullptr); }, nullptr);
   late([](void *) { llama_dart_sampler_sample(nullptr, nullptr, 0); }, nullptr);
+  late(
+      [](void *argument) {
+        llama_dart_sampler_init_grammar_top_k_p(
+            static_cast<llama_sampler *>(argument), 64, 0.95f, 0.0f, 1);
+      },
+      grammar);
   late(
       [](void *) {
         llama_dart_sampler_init_reasoning_budget(nullptr, "<think>", "</think>",
@@ -553,6 +564,9 @@ int test_blocked() {
   }
   sleep_ms(300);
   assert(returned.load() == 0);
+  assert(grammar_frees.load() == 0);
+  llama_sampler_free(grammar);
+  assert(grammar_frees.load() == 1);
   assert(recorded() == std::vector<std::string>({"object"}));
   return 0;
 }
@@ -812,8 +826,8 @@ const llama_token kNewlineToken = 6;
 int make_model(
     const char *path, bool is_encoder, bool with_vocabulary = false,
     bool mtp_head = false, bool shared_mtp = false,
-    std::initializer_list<vocabulary_piece_override> extra_pieces = {}) {
-  const uint32_t vocab_size = 256;
+    std::initializer_list<vocabulary_piece_override> extra_pieces = {},
+    uint32_t vocab_size = 256) {
   const uint32_t context_length = 512;
   const uint32_t embedding_length = shared_mtp && mtp_head ? 64 : 128;
   const uint32_t feed_forward_length = 256;
@@ -4164,7 +4178,7 @@ int main(int argc, char **argv) {
     }
     if (scenario == "make-grammar-top-k-model") {
       return make_model(first, false, true, false, false,
-                        grammar_top_k_pieces);
+                        grammar_top_k_pieces, 512);
     }
     if (scenario == "make-shared-mtp-target") {
       return make_model(first, false, true, false, true);

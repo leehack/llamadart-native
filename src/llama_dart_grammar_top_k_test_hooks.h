@@ -8,4 +8,6 @@ extern "C" LLAMADART_API llama_token llama_dart_test_sample_candidates(
 
 extern "C" LLAMADART_API void
 llama_dart_test_set_grammar_top_k_init_hook(void (*hook)());
+extern "C" LLAMADART_API void
+llama_dart_test_set_grammar_top_k_p_init_hook(void (*hook)());
 #endif
