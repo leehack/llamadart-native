@@ -560,7 +560,7 @@ jobs:
           llamadart_owner_api_test llamadart_owner_reentrancy_test
           llamadart_hexagon_startup_test
           llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test
-          llamadart_grammar_top_k_test
+          llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test
           llamadart_f16_dot_accumulation_test
           llamadart_speculative_api_test
           llamadart_build_identity_test llamadart_upstream_abi_test
@@ -695,6 +695,7 @@ jobs:
         run: >-
           cmake --build --preset windows-x64-full --target
           llamadart_barrier_test
+          llamadart_grammar_top_k_p_test
           llamadart_owner_api_test llamadart_owner_reentrancy_test
           llamadart_file_sha256_test llamadart_model_fd_test
           llamadart_build_identity_test llamadart_upstream_abi_test
@@ -716,7 +717,7 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |
@@ -775,7 +776,7 @@ jobs:
         run: >-
           cmake --build ${{ matrix.build_dir }} --target
           llamadart_owner_api_test llamadart_owner_reentrancy_test llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test llamadart_exit_teardown_test llamadart_image_token_limit_test llamadart_fit_api_test llamadart_device_memory_test
-          llamadart_grammar_top_k_test
+          llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test
           llamadart_build_identity_test llamadart_cancel_flag_test
           llamadart_f16_dot_accumulation_test
           llamadart_upstream_abi_test llamadart_mtmd_compat_test

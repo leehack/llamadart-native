@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 125)
-        self.assertEqual(len(required), 125)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 126)
+        self.assertEqual(len(required), 126)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -88,7 +88,7 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 125 required export(s)', diagnostics)
+        self.assertIn('Validated 126 required export(s)', diagnostics)
 
     def test_every_openvino_owner_export_is_required(self):
         for name in ("api_version", "probe", "open"):
@@ -108,13 +108,15 @@ class ValidateExportsTests(unittest.TestCase):
                 self.assertEqual(result, 1, diagnostics)
                 self.assertIn(f'  - {name}\n', diagnostics)
 
-    def test_missing_grammar_top_k_constructor_fails_with_other_required_exports(self):
-        constructor = 'llama_dart_sampler_init_grammar_top_k'
-        result, diagnostics = self.validate_synthetic_exports(
-            symbol for symbol in validate_exports.DEFAULT_REQUIRED_SYMBOLS
-            if symbol != constructor)
-        self.assertEqual(result, 1, diagnostics)
-        self.assertIn(f'  - {constructor}\n', diagnostics)
+    def test_both_grammar_shortlist_constructors_are_required(self):
+        for constructor in ('llama_dart_sampler_init_grammar_top_k',
+                            'llama_dart_sampler_init_grammar_top_k_p'):
+            with self.subTest(symbol=constructor):
+                result, diagnostics = self.validate_synthetic_exports(
+                    symbol for symbol in validate_exports.DEFAULT_REQUIRED_SYMBOLS
+                    if symbol != constructor)
+                self.assertEqual(result, 1, diagnostics)
+                self.assertIn(f'  - {constructor}\n', diagnostics)
 
     def test_retired_embedding_query_fails_with_all_required_exports(self):
         result, diagnostics = self.validate_synthetic_exports([
