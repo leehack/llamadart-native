@@ -1,9 +1,11 @@
-# Experimental Android arm64 Hexagon candidate
+# Experimental Android arm64 Hexagon sidecar
 
 The maintainer approved use of Qualcomm Hexagon SDK Community Edition 6.7.0.0
 in hosted CI and redistribution of the generated DSP skeletons in
 [#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
-Publishing the candidate requires a separate maintainer decision.
+The [recorded approval](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7328335092)
+leaves publication to a separate maintainer decision. Qualcomm hosts the
+click-through terms in Software Center.
 The [Qualcomm catalog](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.7.0.0)
 links the vendor distribution. The [public SDK repack](https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v6.7.0.0)
 contains third-party notices that refer Qualcomm terms to a separate agreement.
@@ -38,10 +40,26 @@ values. The validator checks the archive and directory layout, shared-library
 machines, supported Android API and NDK, 16 KiB host segment alignment, CPU ISA
 and C++ runtime sharing, dynamic exports, and the host and DSP dependency sets.
 
-GitHub Actions stores a tag-coupled candidate and its SHA-256 separately from
-the native release assets. The release workflow accepts `prepare_android_hexagon=true`
-for qualification with `publish_release=false`. The prepared-release importer
-refuses a source run that built a Hexagon candidate.
+## Prepared release
+
+A native preparation with `publish_release=false` runs the standalone
+candidate build and pairs it with the same run's Vulkan core. The pair checks
+that source, patch, configuration, compiler and target identities match, that
+the host's ggml imports resolve against the core's `libggml-base.so`, and that
+the host and skeletons pass artifact validation.
+
+The Contract-2 archive `llamadart-native-android-arm64-hexagon-<tag>.tar.gz`
+contains eight files: the host module, five DSP skeletons, the notices and the
+manifest. The manifest records the identity and SHA-256 of the core archive's
+`libllamadart.so`. The core's Android arm64 archive contains no Hexagon
+payload. Consumers opt in to the sidecar and stage the verified skeletons as
+app assets. The standalone candidate remains a CPU + HTP bundle for local
+qualification and carries its own primary library.
+
+After inspecting the same-run archives and obtaining the separate publication
+decision, use `publish_prepared.yml` with `publish_approved=true`. See the
+[release version policy](release_version_policy.md#publishing-a-qualified-preparation-without-rebuilding).
+Direct release runs publish the existing inventory without Hexagon.
 
 ## App qualification
 

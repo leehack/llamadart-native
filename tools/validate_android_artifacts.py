@@ -22,9 +22,19 @@ def parse_args() -> argparse.Namespace:
     hexagon = parser.add_mutually_exclusive_group()
     hexagon.add_argument("--hexagon", action="store_true", help="validate the opt-in Android arm64 bundle")
     hexagon.add_argument("--hexagon-archive", action="store_true",
-                         help="validate an opt-in Android arm64 release tar.gz instead of a directory")
+                         help="validate an opt-in standalone Android arm64 candidate archive")
+    hexagon.add_argument("--hexagon-sidecar", action="store_true",
+                         help="validate a Hexagon sidecar directory against --core-dir")
+    hexagon.add_argument("--hexagon-sidecar-archive", action="store_true",
+                         help="validate a Hexagon sidecar archive against --core-dir")
+    hexagon.add_argument("--package-hexagon-sidecar", type=Path, metavar="ARCHIVE",
+                         help="pair the input candidate archive with --core-dir and write the sidecar")
+    parser.add_argument("--core-dir", type=Path, help="the paired Android arm64 Vulkan core")
     args = parser.parse_args()
-    if args.backend_only and (args.hexagon or args.hexagon_archive):
+    sidecar = args.hexagon_sidecar or args.hexagon_sidecar_archive or args.package_hexagon_sidecar
+    if bool(sidecar) != bool(args.core_dir):
+        parser.error("--core-dir is required exactly for Hexagon sidecar validation and packaging")
+    if args.backend_only and (args.hexagon or args.hexagon_archive or sidecar):
         parser.error("Hexagon validation requires the complete Android arm64 bundle")
     return args
 
@@ -140,10 +150,8 @@ def validate_directory(args: argparse.Namespace) -> None:
     if args.hexagon or args.hexagon_archive:
         android_hexagon.validate(args.out_dir, args.readelf, build.android_arm64_cpu_variant_libs(),
                                  symbols, read_dynamic_symbols)
-    elif (args.out_dir / android_hexagon.HOST_LIBRARY).exists() or any(
-        args.out_dir.rglob("libggml-htp-*.so")
-    ) or (args.out_dir / android_hexagon.MANIFEST).exists() or (args.out_dir / android_hexagon.NOTICES).exists():
-        errors.append("Default Android artifacts must exclude Hexagon host and DSP files")
+    else:
+        android_hexagon.validate_core_layout(args.out_dir)
     errors.extend(exception_runtime_errors(symbols))
     errors.extend(llama_cpp_patches.android_marker_errors(
         args.out_dir, include_cpu=not args.backend_only))
@@ -183,10 +191,28 @@ def main() -> None:
     if not args.readelf.is_file():
         raise SystemExit(f"Missing llvm-readelf binary: {args.readelf}")
     try:
-        if args.hexagon_archive:
+        if args.package_hexagon_sidecar:
+            with tempfile.TemporaryDirectory() as temp:
+                candidate = Path(temp) / "candidate"
+                android_hexagon.unpack_archive(args.out_dir, candidate, build.android_arm64_cpu_variant_libs())
+                android_hexagon.package_sidecar(
+                    candidate, args.core_dir, Path(temp) / "sidecar", args.package_hexagon_sidecar,
+                    args.readelf, read_symbols=read_dynamic_symbols, read_load_alignments=read_load_alignments,
+                )
+        elif args.hexagon_sidecar or args.hexagon_sidecar_archive:
+            with tempfile.TemporaryDirectory() as temp:
+                sidecar = args.out_dir
+                if args.hexagon_sidecar_archive:
+                    sidecar = Path(temp) / "sidecar"
+                    android_hexagon.unpack_sidecar_archive(args.out_dir, sidecar)
+                android_hexagon.validate_sidecar(
+                    sidecar, args.core_dir, args.readelf, read_symbols=read_dynamic_symbols,
+                    read_load_alignments=read_load_alignments, min_load_align=args.min_load_align,
+                )
+        elif args.hexagon_archive:
             with tempfile.TemporaryDirectory() as temp:
                 archive = args.out_dir
-                args.out_dir = Path(temp)
+                args.out_dir = Path(temp) / "candidate"
                 android_hexagon.unpack_archive(archive, args.out_dir, build.android_arm64_cpu_variant_libs())
                 validate_directory(args)
         else:

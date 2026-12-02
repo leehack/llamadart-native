@@ -31,6 +31,8 @@ class AssetsManifestTests(unittest.TestCase):
             (assets / "fixture.bin").write_bytes(b"fixture")
             sidecar = "llamadart-native-linux-x64-openvino-v0.2.0.tar.gz"
             (assets / sidecar).write_bytes(b"openvino")
+            hexagon = "llamadart-native-android-arm64-hexagon-v0.2.0.tar.gz"
+            (assets / hexagon).write_bytes(b"hexagon")
             output = root / "assets.json"
             checksums = root / "SHA256SUMS"
             environment = os.environ.copy()
@@ -60,3 +62,6 @@ class AssetsManifestTests(unittest.TestCase):
         row = next(asset for asset in manifest["artifacts"] if asset["file"] == sidecar)
         self.assertEqual((row["platform"], row["arch"], row["backend"], row["module"]),
                          ("linux", "x64", "openvino", "backend-openvino"))
+        row = next(asset for asset in manifest["artifacts"] if asset["file"] == hexagon)
+        self.assertEqual((row["platform"], row["arch"], row["backend"], row["module"]),
+                         ("android", "arm64", "hexagon", "backend-hexagon"))

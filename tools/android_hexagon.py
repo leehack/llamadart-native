@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -9,7 +10,9 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+import llama_cpp_patches
 import validate_build_identity
+from mutate_embedded_identity import read_identity
 
 TOOLCHAIN_IMAGE = (
     "ghcr.io/snapdragon-toolchain/arm64-android@"
@@ -21,10 +24,14 @@ TOOLS_VERSION = "21.0.04"
 SDK_REPACK_SHA256 = "00725fc449916d7b9af2c2a3c6b54d61f3c872d5dbc1d3ca3fd2f839b1d5dc70"
 
 HOST_LIBRARY = "libggml-hexagon.so"
+PRIMARY_LIBRARY = Path("libllamadart.so")
+GGML_BASE = "libggml-base.so"
 ASSET_DIR = Path("assets/hexagon")
 SKELETONS = {f"libggml-htp-v{version}.so": int(version, 16) for version in ("73", "75", "79", "81", "85")}
 NOTICES = Path("HEXAGON-NOTICES.txt")
 MANIFEST = Path("hexagon-assets.json")
+SIDECAR_PAYLOAD = {Path(HOST_LIBRARY), NOTICES, *(ASSET_DIR / name for name in SKELETONS)}
+SIDECAR_FILES = SIDECAR_PAYLOAD | {MANIFEST}
 CORE_LIBRARIES = {
     "libggml-base.so", "libggml.so", "libllama-common.so", "libllama.so",
     "libllamadart.so", "libmtmd.so", HOST_LIBRARY,
@@ -62,6 +69,8 @@ NOTICE_HEADER = (
     f"Qualcomm catalog: https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version={SDK_VERSION}\n"
     "Maintainer approved SDK use in hosted CI and redistribution of the generated DSP skeletons.\n"
     "Approval: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721\n"
+    "Publication requires separate maintainer approval.\n"
+    "Decision record: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7328335092\n"
 ).encode()
 
 
@@ -118,18 +127,25 @@ def validate_notices(data: bytes) -> None:
             raise ValueError(f"Hexagon SDK notice bytes differ: {path}")
 
 
-def asset_manifest(out_dir: Path) -> dict:
-    files = sorted(
-        [path.relative_to(out_dir) for path in out_dir.glob("*.so")]
-        + [NOTICES, *(ASSET_DIR / name for name in SKELETONS)]
-    )
+def manifest_for(files: dict[Path, Path]) -> dict:
     return {
-        "owner_build_identity": sorted(validate_build_identity.identities(out_dir / "libllamadart.so")),
+        "owner_build_identity": sorted(validate_build_identity.identities(files[PRIMARY_LIBRARY])),
         "toolchain_image": TOOLCHAIN_IMAGE,
         "android_ndk": NDK_VERSION,
         "hexagon_sdk": SDK_VERSION,
-        "files": {path.as_posix(): digest((out_dir / path).read_bytes()) for path in files},
+        "files": {path.as_posix(): digest(files[path].read_bytes()) for path in sorted(files)},
     }
+
+
+def asset_manifest(out_dir: Path) -> dict:
+    files = SIDECAR_PAYLOAD | {path.relative_to(out_dir) for path in out_dir.glob("*.so")}
+    return manifest_for({path: out_dir / path for path in files})
+
+
+def sidecar_manifest(sidecar_dir: Path, core_dir: Path) -> dict:
+    files = {path: sidecar_dir / path for path in SIDECAR_PAYLOAD}
+    files[PRIMARY_LIBRARY] = core_dir / PRIMARY_LIBRARY
+    return manifest_for(files)
 
 
 def stage_assets(build_dir: Path, out_dir: Path, sdk: Path) -> None:
@@ -178,14 +194,12 @@ def check_android_note(readelf: Path, path: Path) -> None:
 
 
 def expected_files(cpu_variants: tuple[str, ...]) -> set[Path]:
-    return {Path(name) for name in CORE_LIBRARIES | set(cpu_variants)} | {
-        NOTICES, MANIFEST, *(ASSET_DIR / name for name in SKELETONS),
-    }
+    return {Path(name) for name in CORE_LIBRARIES | set(cpu_variants)} | SIDECAR_FILES
 
 
-def validate(out_dir: Path, readelf: Path, cpu_variants: tuple[str, ...],
-             symbols: dict[str, tuple[set[str], set[str]]], read_symbols) -> None:
-    expected = expected_files(cpu_variants)
+def validate_inventory(out_dir: Path, expected: set[Path]) -> None:
+    if out_dir.is_symlink() or not out_dir.is_dir():
+        raise ValueError("Expected a regular Hexagon bundle directory")
     actual = set()
     for path in out_dir.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
@@ -198,33 +212,31 @@ def validate(out_dir: Path, readelf: Path, cpu_variants: tuple[str, ...],
             f"unexpected {sorted(actual - expected)}"
         )
 
-    validate_notices((out_dir / NOTICES).read_bytes())
-    if json.loads((out_dir / MANIFEST).read_bytes()) != asset_manifest(out_dir):
-        raise ValueError("Hexagon bundle manifest identity or SHA-256 values differ")
+def validate_host_library(path: Path, readelf: Path, runtime: set[str]) -> set[str]:
+    name = path.name
+    if elf_header(path) != (2, 183, 0):
+        raise ValueError(f"{name}: expected Android AArch64 ELF64")
+    check_android_note(readelf, path)
+    needed, soname = dynamic_tags(readelf, path)
+    if soname is not None and soname != name:
+        raise ValueError(f"{name}: unexpected SONAME {soname}")
+    if missing := needed - runtime - ANDROID_LIBRARIES:
+        raise ValueError(f"{name}: dependencies outside the Android runtime set: {sorted(missing)}")
+    return needed
 
-    runtime = CORE_LIBRARIES | set(cpu_variants)
-    for name in sorted(runtime):
-        path = out_dir / name
-        if elf_header(path) != (2, 183, 0):
-            raise ValueError(f"{name}: expected Android AArch64 ELF64")
-        check_android_note(readelf, path)
-        needed, soname = dynamic_tags(readelf, path)
-        if soname is not None and soname != name:
-            raise ValueError(f"{name}: unexpected SONAME {soname}")
-        if missing := needed - runtime - ANDROID_LIBRARIES:
-            raise ValueError(f"{name}: dependencies outside the Android runtime set: {sorted(missing)}")
-        if name == HOST_LIBRARY and "libggml-base.so" not in needed:
-            raise ValueError(f"{name}: missing libggml-base.so dependency")
-    host = out_dir / HOST_LIBRARY
-    defined, imported = symbols[HOST_LIBRARY]
-    if "ggml_backend_init" not in defined or b"libcdsprpc.so\0" not in host.read_bytes():
+
+def validate_hexagon_host(out_dir: Path, needed: set[str], symbols: tuple[set[str], set[str]],
+                          core_exports: set[str]) -> None:
+    if GGML_BASE not in needed:
+        raise ValueError(f"{HOST_LIBRARY}: missing {GGML_BASE} dependency")
+    defined, imported = symbols
+    if "ggml_backend_init" not in defined or b"libcdsprpc.so\0" not in (out_dir / HOST_LIBRARY).read_bytes():
         raise ValueError(f"{HOST_LIBRARY}: missing backend initializer or FastRPC soname")
-    if missing := {name for name in imported if name.startswith("ggml_")} - symbols["libggml-base.so"][0]:
+    if missing := {name for name in imported if name.startswith("ggml_")} - core_exports:
         raise ValueError(f"{HOST_LIBRARY}: unresolved ggml imports: {sorted(missing)}")
-    for name in cpu_variants:
-        if not {"ggml_backend_init", "ggml_backend_score"} <= symbols[name][0]:
-            raise ValueError(f"{name}: missing CPU backend initializer or score export")
 
+
+def validate_skeletons(out_dir: Path, readelf: Path, read_symbols) -> None:
     for name, flags in SKELETONS.items():
         path = out_dir / ASSET_DIR / name
         if elf_header(path) != (1, 164, flags):
@@ -236,21 +248,120 @@ def validate(out_dir: Path, readelf: Path, cpu_variants: tuple[str, ...],
             raise ValueError(f"{name}: missing FastRPC skeleton export")
 
 
-def unpack_archive(archive: Path, out_dir: Path, cpu_variants: tuple[str, ...]) -> None:
-    expected = expected_files(cpu_variants)
+def validate(out_dir: Path, readelf: Path, cpu_variants: tuple[str, ...],
+             symbols: dict[str, tuple[set[str], set[str]]], read_symbols) -> None:
+    validate_inventory(out_dir, expected_files(cpu_variants))
+    validate_notices((out_dir / NOTICES).read_bytes())
+    if json.loads((out_dir / MANIFEST).read_bytes()) != asset_manifest(out_dir):
+        raise ValueError("Hexagon bundle manifest identity or SHA-256 values differ")
+
+    runtime = CORE_LIBRARIES | set(cpu_variants)
+    for name in sorted(runtime):
+        needed = validate_host_library(out_dir / name, readelf, runtime)
+        if name == HOST_LIBRARY:
+            validate_hexagon_host(out_dir, needed, symbols[name], symbols[GGML_BASE][0])
+    for name in cpu_variants:
+        if not {"ggml_backend_init", "ggml_backend_score"} <= symbols[name][0]:
+            raise ValueError(f"{name}: missing CPU backend initializer or score export")
+    validate_skeletons(out_dir, readelf, read_symbols)
+
+
+def validate_core_layout(core_dir: Path) -> None:
+    if not core_dir.is_dir() or core_dir.is_symlink():
+        raise ValueError("Expected a regular Android core bundle directory")
+    for path in core_dir.rglob("*"):
+        name = path.name.lower()
+        if "hexagon" in name or "htp" in name:
+            raise ValueError(f"Default Android artifacts must exclude Hexagon host and DSP files: {path.name}")
+
+
+def android_identity(path: Path, backend: str) -> dict[str, str]:
+    if path.is_symlink() or elf_header(path) != (2, 183, 0):
+        raise ValueError(f"{path.name}: expected Android AArch64 ELF64")
+    _, _, fields = read_identity(path.read_bytes())
+    if set(fields["backends"].split(",")) != {"cpu", backend}:
+        raise ValueError(f"{path.name}: build identity must provide CPU and {backend}")
+    return fields
+
+
+def validate_sidecar(sidecar_dir: Path, core_dir: Path, readelf: Path, *,
+                     read_symbols, read_load_alignments, min_load_align: int = 0x4000) -> None:
+    validate_inventory(sidecar_dir, SIDECAR_FILES)
+    validate_core_layout(core_dir)
+    android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
+    base = core_dir / GGML_BASE
+    if base.is_symlink() or elf_header(base) != (2, 183, 0):
+        raise ValueError(f"{GGML_BASE}: expected Android AArch64 ELF64")
+
+    validate_notices((sidecar_dir / NOTICES).read_bytes())
+    if json.loads((sidecar_dir / MANIFEST).read_bytes()) != sidecar_manifest(sidecar_dir, core_dir):
+        raise ValueError("Hexagon sidecar manifest identity or SHA-256 values differ")
+
+    host = sidecar_dir / HOST_LIBRARY
+    needed = validate_host_library(host, readelf, {GGML_BASE})
+    validate_hexagon_host(sidecar_dir, needed, read_symbols(readelf, host), read_symbols(readelf, base)[0])
+    alignments = read_load_alignments(readelf, host)
+    if not alignments or min(alignments) < max(min_load_align, 0x4000):
+        raise ValueError(f"{HOST_LIBRARY}: expected LOAD alignments >= 0x{max(min_load_align, 0x4000):x}")
+    if errors := llama_cpp_patches.android_marker_errors(sidecar_dir, include_cpu=False):
+        raise ValueError("\n".join(errors))
+    validate_skeletons(sidecar_dir, readelf, read_symbols)
+
+
+def package_sidecar(candidate_dir: Path, core_dir: Path, out_dir: Path, archive: Path, readelf: Path,
+                    *, read_symbols, read_load_alignments) -> None:
+    candidate = android_identity(candidate_dir / PRIMARY_LIBRARY, "hexagon")
+    core = android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
+    for field in validate_build_identity.KEYS:
+        if field not in {"backends", "options"} and candidate[field] != core[field]:
+            raise ValueError(f"Hexagon candidate/core build identity mismatch: {field}")
+
+    out_dir.mkdir(parents=True)
+    (out_dir / ASSET_DIR).mkdir(parents=True)
+    for path in sorted(SIDECAR_PAYLOAD):
+        source = candidate_dir / path
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"Expected a regular Hexagon candidate file: {path}")
+        shutil.copyfile(source, out_dir / path)
+    (out_dir / MANIFEST).write_text(json.dumps(sidecar_manifest(out_dir, core_dir), indent=2) + "\n")
+    validate_sidecar(out_dir, core_dir, readelf, read_symbols=read_symbols,
+                     read_load_alignments=read_load_alignments)
+
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with archive.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed:
+        with tarfile.open(mode="w|", fileobj=compressed) as tar:
+            for path in sorted(SIDECAR_FILES):
+                source = out_dir / path
+                entry = tarfile.TarInfo(path.as_posix())
+                entry.size = source.stat().st_size
+                with source.open("rb") as contents:
+                    tar.addfile(entry, contents)
+
+
+def unpack_files(archive: Path, out_dir: Path, expected: set[Path]) -> None:
+    names = {path.as_posix() for path in expected}
+    out_dir.mkdir()
     unpacked = set()
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
-            path = Path(member.name)
-            if path not in expected or path in unpacked or not member.isfile():
-                raise ValueError(f"Unexpected Hexagon archive member: {member.name}")
-            destination = out_dir / path
+            name = member.name
+            if name not in names or name in unpacked or member.type != tarfile.REGTYPE:
+                raise ValueError(f"Unexpected Hexagon archive member: {name}")
+            destination = out_dir / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as source, destination.open("wb") as file:
+            with tar.extractfile(member) as source, destination.open("xb") as file:
                 shutil.copyfileobj(source, file)
-            unpacked.add(path)
-    if unpacked != expected:
-        raise ValueError(f"Missing Hexagon archive members: {sorted(expected - unpacked)}")
+            unpacked.add(name)
+    if unpacked != names:
+        raise ValueError(f"Missing Hexagon archive members: {sorted(names - unpacked)}")
+
+
+def unpack_archive(archive: Path, out_dir: Path, cpu_variants: tuple[str, ...]) -> None:
+    unpack_files(archive, out_dir, expected_files(cpu_variants))
+
+
+def unpack_sidecar_archive(archive: Path, out_dir: Path) -> None:
+    unpack_files(archive, out_dir, SIDECAR_FILES)
 
 
 def pack_archive(out_dir: Path, archive: Path, cpu_variants: tuple[str, ...]) -> None:

@@ -169,7 +169,7 @@ class ReleaseSourceWiringTests(unittest.TestCase):
     def test_bypassing_any_lane_is_rejected(self) -> None:
         workflow = WORKFLOW.read_text()
         for name in ('build-android', 'build-apple', 'build-linux', 'build-linux-hip',
-                     'build-windows', 'package-and-release'):
+                     'build-windows', 'hexagon-sidecar-pair', 'package-and-release'):
             with self.subTest(lane=name):
                 original = workflow_job(workflow, name)
                 for before, after in (

@@ -104,9 +104,16 @@ class ReleaseResultTests(unittest.TestCase):
     def test_publication_and_result_inventory_contracts_match(self) -> None:
         self.assertEqual(RUNTIME_BUNDLES, PUBLICATION_RUNTIME_BUNDLES)
         self.assertEqual(BACKEND_SIDECARS, PUBLICATION_BACKEND_SIDECARS)
+        tag = "v0.2.0-1"
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                self.assertEqual(
+                    _expected_assets(tag, prepared=prepared) | {"assets.json", "SHA256SUMS"},
+                    _expected_release_assets(tag, prepared=prepared),
+                )
         self.assertEqual(
-            _expected_assets("v0.2.0-1") | {"assets.json", "SHA256SUMS"},
-            _expected_release_assets("v0.2.0-1"),
+            {f"llamadart-native-android-arm64-hexagon-{tag}.tar.gz"},
+            _expected_assets(tag, prepared=True) - _expected_assets(tag),
         )
 
     def _cli_result_args(self, root: Path, metadata: Path) -> list[str]:
@@ -158,16 +165,7 @@ class ReleaseResultTests(unittest.TestCase):
         assets = root / "release_assets"
         assets.mkdir()
         tag = "v0.2.0"
-        names = {
-            f"llamadart-native-{bundle}-{tag}.tar.gz"
-            for bundle in (*RUNTIME_BUNDLES, *BACKEND_SIDECARS)
-        }
-        names.update(
-            {
-                f"llamadart-native-apple-xcframework-{tag}.zip",
-                f"llamadart-native-headers-{tag}.tar.gz",
-            }
-        )
+        names = _expected_assets(tag)
         artifacts = []
         checksums = []
         for name in sorted(names):
