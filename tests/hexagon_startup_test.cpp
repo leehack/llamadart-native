@@ -1,4 +1,4 @@
-#include "ggml-hexagon.h"
+#include LLAMADART_HEXAGON_HOST_SOURCE
 #include "htp-drv.h"
 #include "htp_iface.h"
 #include "llama_dart_wrapper.h"
@@ -9,6 +9,10 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 
@@ -21,6 +25,7 @@ int handle_closes = 0;
 int stops = 0;
 bool fail_close = false;
 bool group_rollback = false;
+bool constructed_abort = false;
 
 }  // namespace
 
@@ -90,7 +95,7 @@ int dspqueue_create(int, uint32_t, uint32_t, uint32_t, dspqueue_callback, dspque
 }
 
 int dspqueue_export(dspqueue_t queue, uint64_t *id) {
-    if (queue == (group_rollback ? 3 : 1)) {
+    if (!constructed_abort && queue == (group_rollback ? 3 : 1)) {
         return export_error;
     }
     *id = queue;
@@ -114,7 +119,8 @@ int dspqueue_write(dspqueue_t, uint32_t, uint32_t, const dspqueue_buffer *,
 
 int main(int argc, char **argv) {
     const std::string_view scenario = argc == 2 ? argv[1] : "";
-    fail_close = scenario == "cleanup-fail";
+    constructed_abort = scenario == "constructed-abort";
+    fail_close = scenario == "cleanup-fail" || constructed_abort;
     group_rollback = scenario == "group-rollback";
     if (scenario != "cleanup-ok" && !fail_close && !group_rollback) {
         return 2;
@@ -124,6 +130,37 @@ int main(int argc, char **argv) {
     setenv("GGML_HEXAGON_PROFILE", "0", 1);
     setenv("GGML_HEXAGON_VMEM", "1073741824", 1);
 
+    int pipe_fds[2] = {-1, -1};
+    pid_t child = 0;
+    if (constructed_abort) {
+        if (pipe(pipe_fds) != 0 || (child = fork()) < 0) {
+            return 1;
+        }
+        if (child > 0) {
+            close(pipe_fds[1]);
+            std::string output;
+            char chunk[4096];
+            for (ssize_t n; (n = read(pipe_fds[0], chunk, sizeof(chunk))) > 0;) {
+                output.append(chunk, static_cast<size_t>(n));
+            }
+            close(pipe_fds[0]);
+            int status = 0;
+            waitpid(child, &status, 0);
+            const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT &&
+                output.find("ggml-hex: dspqueue_close failed: 0x000001c8") != std::string::npos;
+            if (!aborted) {
+                std::fputs(output.c_str(), stderr);
+                std::fprintf(stderr, "Expected a constructed session to abort on a failed dspqueue_close. status=%d\n", status);
+                return 1;
+            }
+            std::puts("constructed-abort: aborted on the failed dspqueue_close");
+            return 0;
+        }
+        close(pipe_fds[0]);
+        dup2(pipe_fds[1], STDERR_FILENO);
+        close(pipe_fds[1]);
+    }
+
     auto *reg = ggml_backend_hexagon_reg();
     auto *dev = reg ? ggml_backend_reg_dev_get(reg, 0) : nullptr;
     if (!dev) {
@@ -132,6 +169,16 @@ int main(int argc, char **argv) {
     }
     auto *backend = llama_dart_ggml_backend_dev_init(dev, nullptr);
     const char *last_error = llama_dart_last_error();
+    if (constructed_abort) {
+        if (!backend) {
+            std::fprintf(stderr, "Expected a constructed session, got error: %s\n",
+                         last_error ? last_error : "(null)");
+            _exit(1);
+        }
+        // The upstream registry is never freed at exit, so destroy it here.
+        delete static_cast<ggml_hexagon_registry *>(reg->context);
+        _exit(0);
+    }
     const int expected_sessions = group_rollback ? 3 : 1;
     const int expected_stops = group_rollback ? 2 : 0;
     if (backend || !last_error ||

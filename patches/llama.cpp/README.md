@@ -61,6 +61,24 @@ Remove both when upstream ships a `src1`-precision-gated F16 x F16 path for the
 CPU backend, or ARM F16 x F32 kernels, that keep F16 prefill and decode at
 0.97 or more of `v0.9.0` on the FP16 modules.
 
+## Exception for native #264
+
+The maintainer approved (2026-12-01) a third narrow exception to the first
+condition above for patch 0010 only. The opt-in Android Hexagon candidate is
+not a released artifact; the crash is a P1 from
+[#264](https://github.com/leehack/llamadart-native/issues/264), found before
+that candidate ships. The patch is about 16 lines and upstream has no fix.
+
+When a FastRPC cleanup call fails while a Hexagon session is still being
+constructed, pinned llama.cpp aborts the process and the startup error is
+lost. Patch 0010 logs that failure instead and keeps rolling back; a fully
+constructed session keeps upstream's abort. Evidence, the host test and the
+device-qualification note:
+[android_hexagon.md](../../docs/android_hexagon.md#session-startup-rollback).
+This exception does not extend eligibility to other patches.
+
+Remove 0010 when upstream stops aborting during startup rollback.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

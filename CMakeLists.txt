@@ -402,7 +402,7 @@ if (LLAMADART_BUILD_TESTS)
     if (NOT CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
         set(hexagon_dir ggml/src/ggml-hexagon)
         set(hexagon_host_source ${hexagon_dir}/ggml-hexagon.cpp)
-        set(hexagon_upstream third_party/llama.cpp/${hexagon_dir})
+        set(hexagon_upstream ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/${hexagon_dir})
         if (hexagon_host_source IN_LIST LLAMADART_LLAMA_CPP_PATCHED_SOURCES)
             set(hexagon_host_source "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/${hexagon_host_source}")
         else()
@@ -410,18 +410,19 @@ if (LLAMADART_BUILD_TESTS)
         endif()
         add_executable(llamadart_hexagon_startup_test
             tests/hexagon_startup_test.cpp
-            "${hexagon_host_source}"
             "${hexagon_upstream}/htp-fusion.cpp"
             "${hexagon_upstream}/htp-kparams.cpp"
             "${hexagon_upstream}/htp-lower.cpp"
             "${hexagon_upstream}/htp-opnode.cpp"
             "${hexagon_upstream}/htp-repack.cpp")
         target_compile_features(llamadart_hexagon_startup_test PRIVATE cxx_std_17)
+        target_compile_definitions(llamadart_hexagon_startup_test PRIVATE
+            "LLAMADART_HEXAGON_HOST_SOURCE=\"${hexagon_host_source}\"")
         target_include_directories(llamadart_hexagon_startup_test PRIVATE
             tests/fixtures/hexagon_fastrpc src third_party/llama.cpp/include
             third_party/llama.cpp/ggml/src "${hexagon_upstream}")
         target_link_libraries(llamadart_hexagon_startup_test PRIVATE llamadart_lib)
-        foreach(scenario IN ITEMS cleanup-ok cleanup-fail group-rollback)
+        foreach(scenario IN ITEMS cleanup-ok cleanup-fail group-rollback constructed-abort)
             add_test(NAME llamadart_hexagon_startup_${scenario}
                 COMMAND llamadart_hexagon_startup_test ${scenario})
             set_tests_properties(llamadart_hexagon_startup_${scenario} PROPERTIES TIMEOUT 30)
