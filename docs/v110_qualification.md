@@ -208,8 +208,11 @@ receipts also name archive/module/model/projector hashes and device/OS/driver.
 7. **Model packs**: text, vision, embedding, speculative (MTP, DFlash, DFlash2,
    LiliCorr, DSpark where a pair exists, n-gram by name), the admitted TTS
    families (Qwen3-TTS, LFM3-Audio, Soprano, Chatterbox, Pocket) with the new
-   speed default, ASR stream, CPU-FA and ON_DEVICE state controls
-   ([#187](https://github.com/leehack/llamadart-native/issues/187)).
+   speed default, ASR stream and ON_DEVICE state controls. The
+   [CPU Flash Attention record](native187_cpu_fa_v_accumulation.md) covers the
+   Nemotron model on macOS arm64 and synthetic probes on macOS arm64 and
+   Rosetta x86_64. Its ledger lists the native x86_64, device and Dart runs
+   outside that evidence.
 8. **Release**: nonpublishing preparation, publication and consumer
    adoption each need separate approval. No manual workflow/device/GPU/model
    run, release, tag or consumer pin is authorized by the pull request.

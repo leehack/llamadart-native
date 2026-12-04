@@ -92,6 +92,7 @@ export validation, ABI handoff and opt-in EmbeddingGemma-2 model qualification.
 See `docs/native192_arm_fp16_f16_route.md` for the F16 matmul and flash-attention
 route carried as patches 0008 and 0009 on ARM FP16 modules, its numerics and
 remaining gates.
+See `docs/native187_cpu_fa_v_accumulation.md` for the CPU Flash Attention F16 V regression and qualification.
 See `docs/v060_1_wrapper_rebuild.md` for the `v0.6.0-1` header additions and
 what each export returns after a caught exception.
 See `docs/v060_2_wrapper_rebuild.md` for the carried llama.cpp patches of

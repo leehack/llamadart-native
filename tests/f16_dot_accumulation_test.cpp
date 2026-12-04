@@ -534,8 +534,7 @@ void attention_case(ggml_backend_t backend, bool flash, int queries_count) {
   graph.compute();
   std::vector<float> actual(static_cast<size_t>(width) * queries_count);
   ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
-  // Compatibility rows accumulate V in F16 on one CPU path. Preserve the
-  // existing bound; this tiny graph is not the Nemotron3 CPU-FA model gate.
+  // This graph covers K.Q scoring, including rounding on the patched F16 route.
   const double tolerance = flash ? 4e-3 : 1e-3;
   for (size_t j = 0; j < actual.size(); ++j) {
     if (!check_result(actual[j], expected[j % width], tolerance,
@@ -543,6 +542,117 @@ void attention_case(ggml_backend_t backend, bool flash, int queries_count) {
       break;
     }
   }
+}
+
+enum class FlashValuePattern { uniform, late_score, absorption, cancelling_keys };
+
+struct FlashValueCase {
+  const char *name;
+  int key_width;
+  int value_width;
+  int keys_count;
+  int queries_count;
+  int threads;
+  float value;
+  FlashValuePattern pattern = FlashValuePattern::uniform;
+  ggml_type value_type = GGML_TYPE_F16;
+  bool flash = true;
+};
+
+void flash_v_accumulation_cases(ggml_backend_t backend, ggml_backend_set_n_threads_t set_threads) {
+  using Pattern = FlashValuePattern;
+  const FlashValueCase cases[] = {
+      {"fa-v-overflow-pos", 128, 128, 4096, 1, 1, 32.0f},
+      {"fa-v-overflow-neg", 128, 128, 4096, 1, 1, -32.0f},
+      // Four queries keep the small prefill batch on the one-chunk path.
+      {"fa-v-stall-small-batch", 128, 128, 8192, 4, 4, 16.0f},
+      {"fa-v-overflow-rescale-nan", 64, 64, 4097, 1, 1, 32.0f, Pattern::late_score},
+      {"fa-v-overflow-split-kv", 128, 128, 8192, 1, 4, 64.0f},
+      {"fa-v-precision-absorption", 64, 64, 2048, 1, 1, 0.5f, Pattern::absorption},
+      {"fa-v-dv-tail-1", 64, 1, 512, 1, 1, 256.0f},
+      {"fa-v-dv-tail-7", 64, 7, 512, 1, 1, 256.0f},
+      {"fa-v-dv-tail-9", 64, 9, 512, 1, 1, 256.0f},
+      {"fa-v-dv-tail-15", 64, 15, 512, 1, 1, 256.0f},
+      {"fa-v-dv-tail-17", 64, 17, 512, 1, 1, 256.0f},
+      {"fa-v-dv-tail-131", 64, 131, 512, 1, 1, 256.0f},
+      {"fa-v-combined-0005-0009", 256, 131, 4096, 1, 1, 32.0f, Pattern::cancelling_keys},
+      {"fa-v-ctrl-f32v", 128, 128, 4096, 1, 1, 32.0f, Pattern::uniform, GGML_TYPE_F32},
+      {"fa-v-ctrl-fa-off", 64, 64, 4097, 1, 1, 32.0f, Pattern::late_score, GGML_TYPE_F16, false},
+      {"fa-v-ctrl-tiled", 128, 128, 4096, 64, 4, 32.0f},
+  };
+  for (const auto &test : cases) {
+    set_threads(backend, test.threads);
+    Graph graph(backend);
+    const int dk = test.key_width;
+    const int dv = test.value_width;
+    const int nkv = test.keys_count;
+    const int nq = test.queries_count;
+    auto *q = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F32, dk, nq);
+    auto *k = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, dk, nkv);
+    auto *v = ggml_new_tensor_2d(graph.ctx, test.value_type, test.flash ? dv : nkv, test.flash ? nkv : dv);
+    ggml_tensor *out;
+    if (test.flash) {
+      out = ggml_flash_attn_ext(graph.ctx, q, k, v, nullptr, 1.0f, 0.0f, 0.0f);
+    } else {
+      auto *scores = ggml_mul_mat(graph.ctx, k, q);
+      out = ggml_mul_mat(graph.ctx, v, ggml_soft_max(graph.ctx, scores));
+    }
+    graph.allocate(out);
+
+    std::vector<float> queries(static_cast<size_t>(dk) * nq, 0.0f);
+    std::vector<ggml_fp16_t> keys(static_cast<size_t>(dk) * nkv, ggml_fp32_to_fp16(0.0f));
+    std::vector<float> values(static_cast<size_t>(dv) * nkv, test.value);
+    std::vector<double> expected(dv, test.value);
+    switch (test.pattern) {
+      case Pattern::uniform:
+        break;
+      case Pattern::late_score:
+        // The late score rescales the prefix sum by exp(-100), zero in F16.
+        queries[0] = 1.0f;
+        keys[static_cast<size_t>(nkv - 1) * dk] = ggml_fp32_to_fp16(100.0f);
+        for (int d = 0; d < dv; ++d) {
+          values[test.flash ? static_cast<size_t>(nkv - 1) * dv + d
+                            : static_cast<size_t>(d + 1) * nkv - 1] = 1.5f;
+        }
+        std::fill(expected.begin(), expected.end(), 1.5);
+        break;
+      case Pattern::absorption:
+        std::fill_n(values.begin(), dv, 2048.0f);
+        std::fill(expected.begin(), expected.end(), (2048.0 + (nkv - 1) * test.value) / nkv);
+        break;
+      case Pattern::cancelling_keys:
+        // K.Q overflows in F16 before cancellation on the 0009 route.
+        std::fill(queries.begin(), queries.end(), 128.0f);
+        for (int d = 0; d < dv; ++d) {
+          expected[d] = test.value + (d % 7) * 0.25f;
+        }
+        for (int r = 0; r < nkv; ++r) {
+          auto row = keys.begin() + static_cast<size_t>(r) * dk;
+          std::fill_n(row, dk / 2, ggml_fp32_to_fp16(128.0f));
+          std::fill_n(row + dk / 2, dk / 2, ggml_fp32_to_fp16(-128.0f));
+          std::copy(expected.begin(), expected.end(), values.begin() + static_cast<size_t>(r) * dv);
+        }
+        break;
+    }
+    ggml_backend_tensor_set(q, queries.data(), 0, queries.size() * sizeof(float));
+    ggml_backend_tensor_set(k, keys.data(), 0, keys.size() * sizeof(ggml_fp16_t));
+    if (test.value_type == GGML_TYPE_F16) {
+      std::vector<ggml_fp16_t> half_values(values.size());
+      ggml_fp32_to_fp16_row(values.data(), half_values.data(), values.size());
+      ggml_backend_tensor_set(v, half_values.data(), 0, half_values.size() * sizeof(ggml_fp16_t));
+    } else {
+      ggml_backend_tensor_set(v, values.data(), 0, values.size() * sizeof(float));
+    }
+    graph.compute();
+    std::vector<float> actual(static_cast<size_t>(dv) * nq);
+    ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
+    for (size_t i = 0; i < actual.size(); ++i) {
+      if (!check_result(actual[i], expected[i % dv], 1e-4, test.name, dv, nq)) {
+        break;
+      }
+    }
+  }
+  set_threads(backend, 1);
 }
 
 #if LLAMADART_GGML_HAS_PREC_ACC
@@ -855,9 +965,12 @@ int main(int argc, char **argv) {
     flash_route_case(backend);
   }
 #endif
-  for (int queries_count : residual ? std::vector<int>{} : std::vector<int>{1, 8}) {
-    attention_case(backend, false, queries_count);
-    attention_case(backend, true, queries_count);
+  if (!residual) {
+    for (int queries_count : {1, 8}) {
+      attention_case(backend, false, queries_count);
+      attention_case(backend, true, queries_count);
+    }
+    flash_v_accumulation_cases(backend, set_threads);
   }
   ggml_backend_free(backend);
   if (residual_pool) pool_free(residual_pool);
