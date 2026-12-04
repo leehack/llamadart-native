@@ -96,6 +96,9 @@ elsewhere on upstream v1. New graph rows:
 | `route-src1-f32`, `route-src1-bf16` | 256.0625 (256 on the F16 trait) |
 | `conv-route`, `ggml_conv_2d_direct`, F16 kernel, 4 threads | 128.03125 in every element |
 | `flash-route`, keys +65504 and −65504, DK 1024, query 2^-26 (rounds to 0 in F16), V (1, −1), scale 1 | 0 on the F16 route, `tanh(0.9995)` otherwise, tolerance 0.1 |
+| `route-ext-unhinted`, `route-ext-src1-f32`, 1 and 16 columns: `route-unhinted` and `route-src1-f32` through `ggml_mul_mat_ext` with per-row scale 2^(r % 4 − 1) | the unscaled result times the row's scale |
+| `route-bf16-query`, 1 and 16 columns, F16 ones times a BF16 query of 2^-26 | 2^-18 (0 on the F16 trait): 0008 leaves BF16 queries on upstream's widening |
+| `flash-route-bias`: `flash-route` with an F16 zero mask and an indexed bias of 1 on the first key | `tanh(0.5)` on the F16 route, `tanh(1.4995)` otherwise, tolerance 0.01 |
 
 The test passes in graph and `--residual` modes on macOS arm64 (conversion-path
 build, and the shipped `macos-arm64-full` preset with FMLAL) and on Linux arm64
@@ -113,6 +116,18 @@ Mutations, each rebuilt on macOS arm64 (conversion-path build):
 | Remove 0008 from the series | `route-unhinted` and the F16 oracle rows fail; `check-apple` fails on the built library |
 | Remove 0009 from the series | `flash-route` fails; `check-apple` fails on the built library |
 
+The v1.1.1 rows (`route-ext-*`, `route-bf16-query`, `flash-route-bias`) were
+checked against these mutations of the patched v1.1.1 sources (macOS arm64,
+conversion-path build):
+
+| Mutation | Result |
+| --- | --- |
+| 0008 also routes BF16 queries to F16 | `route-bf16-query` fails, 1 and 16 columns (0 against 2^-18) |
+| 0008 disabled | `route-ext-unhinted` fails with `route-unhinted` and the F16 oracle rows |
+| Packed-input llamafile exit skips `ggml_compute_forward_mul_mat_scale` | `route-ext-unhinted` fails, 16 columns (256 against 128) |
+| 0009 disabled | `flash-route` and `flash-route-bias` fail |
+| One-chunk flash attention ignores the indexed bias | `flash-route-bias` fails (0 against `tanh(0.5)`) |
+
 ## Gates
 
 Each of these needs the PR head:
@@ -129,5 +144,8 @@ Each of these needs the PR head:
   trajectories). CPU greedy ids are identical to `v0.9.0` on caiman, S24 and
   A53; caiman Vulkan EQUAL 32/32 (C1 passes); S24 and A53 show only the Vulkan
   defects already in `v0.9.0`.
-- The M4 Max figures are local runs on a shared host; N1 is t2a; V2, c4a and
-  Android throughput are not measured.
+- The M4 Max figures are local runs on a shared host; N1 is t2a. The v1.1.0
+  candidate was measured on c4a (V2) against `v0.9.0` at 0.953–1.032, lowest
+  in auto-layout tg128 FA off ([v1.1.0 qualification](v110_qualification.md),
+  gate 3). Published v1.1.1 bytes have not been measured on t2a, c4a or c3, and
+  Android throughput is not measured.

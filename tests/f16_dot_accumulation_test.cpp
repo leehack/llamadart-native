@@ -669,25 +669,65 @@ void check_all(const std::vector<float> &actual, double expected, const char *na
 // F16 ones times a query of 1 + 2^-12, which only an F16 route rounds away: 256
 // when the query is rounded to F16, 256.0625 when it stays F32. A src1
 // precision request of F32 or BF16 keeps it F32 on upstream's route (patch
-// 0008 honors it); the F16 trait ignores the request.
-void route_case(ggml_backend_t backend, int cols, ggml_prec hint, const char *name) {
+// 0008 honors it); the F16 trait ignores the request. `scaled` builds the
+// matmul with ggml_mul_mat_ext and a per-row scale of 2^(r % 4 - 1), which
+// every exit of upstream's matmul applies after the product, on either route.
+void route_case(ggml_backend_t backend, int cols, ggml_prec hint, const char *name,
+                bool scaled = false) {
+  constexpr int rows = 64;
   Graph graph(backend);
-  auto *w = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, 256, 64);
+  auto *w = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, 256, rows);
   auto *q = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F32, 256, cols);
-  auto *out = ggml_mul_mat(graph.ctx, w, q);
+  auto *scale = scaled ? ggml_new_tensor_1d(graph.ctx, GGML_TYPE_F32, rows) : nullptr;
+  auto *out = scaled ? ggml_mul_mat_ext(graph.ctx, w, q, scale, nullptr) : ggml_mul_mat(graph.ctx, w, q);
   if (hint != GGML_PREC_UNDEFINED) {
     require(ggml_prec_set_src(out, hint, 1), "src1 precision request unavailable");
   }
   graph.allocate(out);
-  std::vector<ggml_fp16_t> weights(256 * 64, ggml_fp32_to_fp16(1.0f));
+  std::vector<ggml_fp16_t> weights(256 * rows, ggml_fp32_to_fp16(1.0f));
   std::vector<float> queries(static_cast<size_t>(256) * cols, route_query);
+  std::vector<float> scales(rows);
+  for (int r = 0; r < rows; ++r) {
+    scales[r] = scaled ? std::ldexp(1.0f, r % 4 - 1) : 1.0f;
+  }
   ggml_backend_tensor_set(w, weights.data(), 0, weights.size() * sizeof(ggml_fp16_t));
   ggml_backend_tensor_set(q, queries.data(), 0, queries.size() * sizeof(float));
+  if (scaled) {
+    ggml_backend_tensor_set(scale, scales.data(), 0, scales.size() * sizeof(float));
+  }
+  graph.compute();
+  std::vector<float> actual(static_cast<size_t>(rows) * cols);
+  ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
+  const bool f32_input = hint == GGML_PREC_UNDEFINED ? !f16_route : f32_query;
+  const double product = f32_input ? 256.0625 : 256.0;
+  for (int c = 0; c < cols; ++c) {
+    for (int r = 0; r < rows; ++r) {
+      if (!check_result(actual[static_cast<size_t>(c) * rows + r], product * scales[r], 0.0,
+                        name, 256, cols)) {
+        return;
+      }
+    }
+  }
+}
+
+// F16 ones times a BF16 query of 2^-26, which BF16 holds exactly and F16 rounds
+// to zero. Patch 0008 routes only F32 queries to F16, so this keeps upstream's
+// BF16 widening to the F16 trait's query type: 2^-18 when that is F32.
+void bf16_query_case(ggml_backend_t backend, int cols) {
+  constexpr float query = 0x1p-26f;
+  Graph graph(backend);
+  auto *w = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, 256, 64);
+  auto *q = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_BF16, 256, cols);
+  auto *out = ggml_mul_mat(graph.ctx, w, q);
+  graph.allocate(out);
+  std::vector<ggml_fp16_t> weights(256 * 64, ggml_fp32_to_fp16(1.0f));
+  std::vector<ggml_bf16_t> queries(static_cast<size_t>(256) * cols, ggml_fp32_to_bf16(query));
+  ggml_backend_tensor_set(w, weights.data(), 0, weights.size() * sizeof(ggml_fp16_t));
+  ggml_backend_tensor_set(q, queries.data(), 0, queries.size() * sizeof(ggml_bf16_t));
   graph.compute();
   std::vector<float> actual(static_cast<size_t>(64) * cols);
   ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
-  const bool f32_input = hint == GGML_PREC_UNDEFINED ? !f16_route : f32_query;
-  check_all(actual, f32_input ? 256.0625 : 256.0, name, cols);
+  check_all(actual, f32_query ? 256.0 * query : 0.0, "route-bf16-query", cols);
 }
 
 // The conv patches reach the matmul as a tensor without an op, whose src1 is the
@@ -716,18 +756,38 @@ void conv_route_case(ggml_backend_t backend, ggml_backend_set_n_threads_t set_th
 // and an output of 0. Kept in F32, keys +65504 and -65504 over DK = 1024 score
 // +-0.9995 and the output is tanh of that. The two outcomes are far apart,
 // unlike a rounding of the query by one F16 ulp.
-void flash_route_case(ggml_backend_t backend) {
+//
+// `biased` adds an indexed bias of 1 to the first key's score (bins 2 and 0 of
+// {0, -4, 1}), which upstream adds after the K.Q product on either route:
+// tanh(0.5) when the query is rounded to F16, tanh(0.9995 + 0.5) when it is not.
+void flash_route_case(ggml_backend_t backend, bool biased = false) {
   constexpr int width = 1024;
   constexpr int value_width = 64;
   constexpr float query = 0x1p-26f;
   constexpr float key = 65504.0f;
+  constexpr float bias_bins[] = {0.0f, -4.0f, 1.0f};
+  constexpr int32_t key_bins[] = {2, 0};
   Graph graph(backend);
   auto *q = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F32, width, 1);
   auto *k = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, width, 2);
   auto *v = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, value_width, 2);
-  auto *out = ggml_flash_attn_ext(graph.ctx, q, k, v, nullptr, 1.0f, 0.0f, 0.0f);
+  auto *mask = biased ? ggml_new_tensor_2d(graph.ctx, GGML_TYPE_F16, 2, 1) : nullptr;
+  auto *out = ggml_flash_attn_ext(graph.ctx, q, k, v, mask, 1.0f, 0.0f, 0.0f);
+  ggml_tensor *bias = nullptr;
+  ggml_tensor *bins = nullptr;
+  if (biased) {
+    bias = ggml_new_tensor_3d(graph.ctx, GGML_TYPE_F32, 3, 1, 1);
+    bins = ggml_new_tensor_2d(graph.ctx, GGML_TYPE_I32, 2, 1);
+    ggml_flash_attn_ext_set_bias(out, bias, bins);
+  }
   require_f32(out);
   graph.allocate(out);
+  if (biased) {
+    const ggml_fp16_t zeros[2] = {ggml_fp32_to_fp16(0.0f), ggml_fp32_to_fp16(0.0f)};
+    ggml_backend_tensor_set(mask, zeros, 0, sizeof(zeros));
+    ggml_backend_tensor_set(bias, bias_bins, 0, sizeof(bias_bins));
+    ggml_backend_tensor_set(bins, key_bins, 0, sizeof(key_bins));
+  }
   std::vector<float> queries(width, query);
   std::vector<ggml_fp16_t> keys(2 * width), values(2 * value_width);
   for (int i = 0; i < width; ++i) {
@@ -744,9 +804,12 @@ void flash_route_case(ggml_backend_t backend) {
   graph.compute();
   std::vector<float> actual(value_width);
   ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
-  const double expected = f16_route ? 0.0 : std::tanh(static_cast<double>(width) * key * query);
+  const double half_gap = (f16_route ? 0.0 : static_cast<double>(width) * key * query) +
+                          (biased ? bias_bins[key_bins[0]] / 2.0 : 0.0);
+  const double expected = std::tanh(half_gap);
   for (float value : actual) {
-    if (!check_result(value, expected, 0.1, "flash-route", width, 1)) {
+    if (!check_result(value, expected, biased ? 0.01 : 0.1,
+                      biased ? "flash-route-bias" : "flash-route", width, 1)) {
       break;
     }
   }
@@ -960,9 +1023,13 @@ int main(int argc, char **argv) {
       route_case(backend, cols, GGML_PREC_UNDEFINED, "route-unhinted");
       route_case(backend, cols, GGML_PREC_F32, "route-src1-f32");
       route_case(backend, cols, GGML_PREC_BF16, "route-src1-bf16");
+      route_case(backend, cols, GGML_PREC_UNDEFINED, "route-ext-unhinted", true);
+      route_case(backend, cols, GGML_PREC_F32, "route-ext-src1-f32", true);
+      bf16_query_case(backend, cols);
     }
     conv_route_case(backend, set_threads);
     flash_route_case(backend);
+    flash_route_case(backend, true);
   }
 #endif
   if (!residual) {
