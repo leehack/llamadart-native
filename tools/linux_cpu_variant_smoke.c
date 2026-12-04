@@ -1,8 +1,9 @@
 // Loads a Linux bundle's CPU backends the way llamadart's auto mode does
 // (ggml_backend_load_all_from_path), checks which libggml-cpu module ggml
-// selected, and runs an F16 x F32 matmul on it. Under qemu-aarch64 -cpu, an
-// instruction the emulated CPU lacks raises SIGILL, so a passing run shows that
-// every variant loads and scores on that CPU and the selected one computes.
+// selected, and runs F16 matmul and flash attention on it. Under
+// qemu-aarch64 -cpu, an instruction the emulated CPU lacks raises SIGILL, so a
+// passing run shows that every variant loads and scores on that CPU and the
+// selected one computes.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <math.h>
@@ -190,6 +191,91 @@ static int run_finite_dot_cases(ggml_backend_dev_t device) {
   return status;
 }
 
+static int run_flash_attn_f16_v_case(ggml_backend_dev_t device) {
+  enum { DK = 64, DV = 71, KV = 512 };
+  ggml_backend_t backend = ggml_backend_dev_init(device, NULL);
+  if (backend == NULL) {
+    fprintf(stderr, "ggml_backend_dev_init failed\n");
+    return 1;
+  }
+  ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(device);
+  ggml_backend_set_n_threads_t set_threads =
+      (ggml_backend_set_n_threads_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
+  if (set_threads == NULL) {
+    fprintf(stderr, "CPU thread setter unavailable\n");
+    ggml_backend_free(backend);
+    return 1;
+  }
+  set_threads(backend, 1);
+  struct ggml_init_params params = {
+      .mem_size = 4 * ggml_tensor_overhead() + ggml_graph_overhead(),
+      .mem_buffer = NULL,
+      .no_alloc = true,
+  };
+  struct ggml_context *ctx = ggml_init(params);
+  if (ctx == NULL) {
+    fprintf(stderr, "Flash Attention context allocation failed\n");
+    ggml_backend_free(backend);
+    return 1;
+  }
+  struct ggml_tensor *q = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, DK, 1);
+  struct ggml_tensor *k = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, DK, KV);
+  struct ggml_tensor *v = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, DV, KV);
+  struct ggml_tensor *out = ggml_flash_attn_ext(ctx, q, k, v, NULL, 1.0f, 0.0f, 0.0f);
+  struct ggml_cgraph *graph = ggml_new_graph(ctx);
+  ggml_build_forward_expand(graph, out);
+  ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+  if (buffer == NULL) {
+    fprintf(stderr, "Flash Attention tensor buffer allocation failed\n");
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    return 1;
+  }
+
+  static const float queries[DK];
+  static const ggml_fp16_t keys[DK * KV];
+  static ggml_fp16_t values[DV * KV];
+  ggml_backend_tensor_set(q, queries, 0, sizeof(queries));
+  ggml_backend_tensor_set(k, keys, 0, sizeof(keys));
+  int status = 0;
+  for (int absorption = 0; absorption <= 1; ++absorption) {
+    // Uniform scores expose overflow before normalization, or absorption of
+    // 0.5 when added repeatedly to 2048 in F16.
+    const char *name = absorption ? "absorption" : "overflow";
+    const float first = absorption ? 2048.0f : 256.0f;
+    const float rest = absorption ? 0.5f : 256.0f;
+    const float expected = (first + (KV - 1) * rest) / KV;
+    const ggml_fp16_t first_half = ggml_fp32_to_fp16(first);
+    const ggml_fp16_t rest_half = ggml_fp32_to_fp16(rest);
+    for (int i = 0; i < DV * KV; ++i) {
+      values[i] = i < DV ? first_half : rest_half;
+    }
+    ggml_backend_tensor_set(v, values, 0, sizeof(values));
+    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+      fprintf(stderr, "Flash Attention F16 V %s graph computation failed\n", name);
+      status = 1;
+      continue;
+    }
+    float actual[DV];
+    ggml_backend_tensor_get(out, actual, 0, sizeof(actual));
+    for (int d = 0; d < DV; ++d) {
+      if (!isfinite(actual[d]) || fabsf(actual[d] - expected) > 1e-3f) {
+        fprintf(stderr, "Flash Attention F16 V %s col %d expected %.9g got %.9g\n",
+                name, d, expected, actual[d]);
+        status = 1;
+        break;
+      }
+    }
+  }
+  ggml_backend_buffer_free(buffer);
+  ggml_free(ctx);
+  ggml_backend_free(backend);
+  if (status == 0) {
+    printf("Flash Attention F16 V: overflow and absorption controls passed\n");
+  }
+  return status;
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     fprintf(stderr, "Usage: %s <bundle-dir> <expected libggml-cpu module filename>\n", argv[0]);
@@ -210,5 +296,8 @@ int main(int argc, char **argv) {
     return 1;
   }
   int status = run_f16_matmul(device);
-  return status != 0 ? status : run_finite_dot_cases(device);
+  if (status == 0) {
+    status = run_finite_dot_cases(device);
+  }
+  return status != 0 ? status : run_flash_attn_f16_v_case(device);
 }
