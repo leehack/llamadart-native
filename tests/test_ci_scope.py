@@ -10,8 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from ci_scope import (
-    apple_xcframework_required, changed_paths, native_required, pinned_llama_cpp,
-    upstream_rows, validate_results,
+    NON_APPLE, NON_APPLE_PREFIXES, apple_native_required, apple_xcframework_required,
+    changed_paths, native_required, pinned_llama_cpp, upstream_rows, validate_results,
 )
 sys.path.insert(0, str(ROOT / 'scripts'))
 from verify_release_provenance import workflow_job
@@ -20,6 +20,7 @@ JOBS = ('android-arm64-isa', 'android-vulkan-shaders', 'kleidiai-dispatch-emulat
         'windows-arm64-kleidiai', 'windows-arm64-vulkan', 'windows-x64-runtime-closure',
         'linux-artifact-contract', 'openvino-sidecar-contract',
         'wrapper-contract', 'msvc-mtmd-link-contract', 'macos-exit-teardown')
+APPLE_JOBS = ('macos-exit-teardown',)
 
 
 class ScopeTests(unittest.TestCase):
@@ -95,16 +96,81 @@ class ScopeTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError): changed_paths('missing-ref')
             finally: os.chdir(previous)
 
+    def test_apple_inputs_and_unknowns_select_the_macos_lane_on_pull_requests(self):
+        for path in ('src/llama_dart_wrapper.cpp', 'src/llama_dart_openvino.cpp',
+                     'tests/exit_teardown_test.cpp', 'tests/openvino_pair_smoke.cpp',
+                     'CMakeLists.txt', 'CMakePresets.json', 'cmake/openvino_tests.cmake',
+                     'third_party/llama.cpp', 'patches/llama.cpp/series.json',
+                     'tools/build.py', 'tools/android_hexagon.py', 'tools/openvino_sdk.py',
+                     'tools/windows_runtime.py', 'tools/validate_exports.py',
+                     'tools/apple/metal_floor_check.m', 'tools/ci_scope.py',
+                     'tests/test_ci_scope.py', 'tests/test_apple_xcframework.py',
+                     '.github/workflows/validate_wrapper.yml',
+                     '.github/workflows/native_release.yml',
+                     '.github/workflows/metal_os_floor.yml',
+                     'scripts/publish_prepared_release.py', 'tools/new_tool.py',
+                     'tests/new_test.py', 'new/dependency.lock', 'AGENTS.md'):
+            with self.subTest(path=path):
+                self.assertTrue(apple_native_required(
+                    ['README.md', 'tools/package_linux_artifact.py', path], 'pull_request'))
+        self.assertTrue(apple_native_required([], 'pull_request'))
+
+    def test_android_linux_and_windows_only_inputs_skip_the_macos_lane_on_pull_requests(self):
+        paths = sorted(NON_APPLE) + [
+            '.github/actions/openvino-sidecar-build/action.yml',
+            'tools/docker/linux.Dockerfile',
+            'tools/qualification/windows_consumer/run.ps1',
+        ]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(native_required([path]))
+                self.assertFalse(apple_native_required([path], 'pull_request'))
+                self.assertFalse(apple_native_required(['docs/android_hexagon.md', path], 'pull_request'))
+        self.assertFalse(apple_native_required(paths, 'pull_request'))
+        self.assertFalse(apple_native_required(['docs/release_version_policy.md'], 'pull_request'))
+
+    def test_main_keeps_the_macos_lane_for_every_native_change(self):
+        for event in ('push', 'workflow_dispatch', 'schedule', ''):
+            with self.subTest(event=event):
+                self.assertTrue(apple_native_required(['tools/package_linux_artifact.py'], event))
+                self.assertTrue(apple_native_required([], event))
+                self.assertFalse(apple_native_required(['README.md'], event))
+
+    def test_non_apple_inputs_exist_and_no_apple_build_reads_them(self):
+        self.assertFalse({path for path in NON_APPLE if not (ROOT / path).is_file()})
+        for prefix in NON_APPLE_PREFIXES:
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any(ROOT.glob(prefix + '*')), prefix)
+        cmake = '\n'.join(
+            line for path in [ROOT / 'CMakeLists.txt', *sorted((ROOT / 'cmake').glob('*.cmake'))]
+            for line in path.read_text().splitlines() if not line.lstrip().startswith('#'))
+        build = (ROOT / 'tools/build.py').read_text()
+        imported = set(re.findall(r'^import (\w+)$', build, re.MULTILINE))
+        for path in NON_APPLE:
+            with self.subTest(path=path):
+                self.assertNotIn(Path(path).name, cmake)
+                self.assertNotIn(Path(path).stem, imported)
+
     def test_aggregate_fails_for_missing_failed_cancelled_or_wrongly_skipped_lane(self):
-        for selected in ('true','false'):
-            needs={'changes':{'result':'success','outputs':{'native':selected}}}
-            needs.update({job:{'result':'success' if selected=='true' else 'skipped'} for job in JOBS})
+        for native, apple in (('true', 'true'), ('true', 'false'), ('false', 'false')):
+            needs={'changes':{'result':'success','outputs':{'native':native,'apple':apple}}}
+            for job in JOBS:
+                selected = apple if job in APPLE_JOBS else native
+                needs[job]={'result':'success' if selected=='true' else 'skipped'}
             self.assertTrue(validate_results(needs))
             for job in ('changes',*JOBS):
-                for bad in ('failure','cancelled','skipped' if job=='changes' or selected=='true' else 'success'):
-                    changed=json.loads(json.dumps(needs));changed[job]['result']=bad
-                    self.assertFalse(validate_results(changed))
+                expected = needs[job]['result']
+                for bad in ('failure','cancelled','skipped' if expected=='success' else 'success'):
+                    with self.subTest(native=native, apple=apple, job=job, bad=bad):
+                        changed=json.loads(json.dumps(needs));changed[job]['result']=bad
+                        self.assertFalse(validate_results(changed))
             missing=dict(needs);missing.pop(JOBS[0]);self.assertFalse(validate_results(missing))
+        inconsistent={'changes':{'result':'success','outputs':{'native':'false','apple':'true'}}}
+        inconsistent.update({job:{'result':'success' if job in APPLE_JOBS else 'skipped'} for job in JOBS})
+        self.assertFalse(validate_results(inconsistent))
+        no_apple={'changes':{'result':'success','outputs':{'native':'true'}}}
+        no_apple.update({job:{'result':'success'} for job in JOBS})
+        self.assertFalse(validate_results(no_apple))
         self.assertFalse(validate_results({'changes':{'result':'success','outputs':{}}}))
 
     def test_actual_workflow_routes_every_compiler_and_aggregate(self):
@@ -112,7 +178,8 @@ class ScopeTests(unittest.TestCase):
         for job in JOBS:
             body=workflow_job(workflow,job)
             self.assertIn('needs: changes',body)
-            self.assertIn("if: needs.changes.outputs.native == 'true'",body)
+            output = 'apple' if job in APPLE_JOBS else 'native'
+            self.assertIn(f"if: needs.changes.outputs.{output} == 'true'",body)
         aggregate=workflow_job(workflow,'wrapper-validation')
         self.assertIn('if: always()',aggregate)
         self.assertIn('tools/ci_scope.py --check-results',aggregate)
@@ -123,6 +190,8 @@ class ScopeTests(unittest.TestCase):
         self.assertIn('tools/ci_scope.py',changes)
         self.assertIn('upstreams: ${{ steps.scope.outputs.upstreams }}',changes)
         self.assertIn('pinned: ${{ steps.scope.outputs.pinned }}',changes)
+        self.assertIn('apple: ${{ steps.scope.outputs.apple }}',changes)
+        self.assertIn('EVENT_NAME: ${{ github.event_name }}',changes)
         for filename in ('validate_wrapper.yml','validate_release_provenance.yml'):
             content=(ROOT/'.github/workflows'/filename).read_text()
             triggers=content.split('permissions:')[0]

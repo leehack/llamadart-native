@@ -120,6 +120,10 @@ packaged pair checks and Intel NPU qualification.
   "not acquired by Runner" is a hosted-runner allocation failure, so
   `gh run rerun <run id> --failed`; do not file it as a test hang. A hung test
   fails its job with `***Timeout` and the test name (`ctest --timeout 300`).
+- Hosted macOS runners are scarce, so a pull request that changes only
+  Android, Linux or Windows inputs skips `macos-exit-teardown`. Add new
+  platform-only tooling to `NON_APPLE` in `tools/ci_scope.py`; never list a
+  compiled source or anything `tools/build.py` imports there.
 
 ## Change Boundaries
 
