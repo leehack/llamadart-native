@@ -92,5 +92,8 @@ pipe, write-only, not a GGUF, empty, size mismatch, inactive owner) without a
 model. `llamadart_model_fd_model` loads the generated test model in both load
 modes from a descriptor at a non-zero offset, closes the descriptor, and
 compares the logits with a path load; it also checks that the descriptor and
-offset survive success and failure and that owner release frees the model. On
-Windows the contract test asserts `UNSUPPORTED`.
+offset survive success and failure, that duplicated descriptors close, and that
+owner release frees loaded models and rejects a model whose load is in flight.
+`llamadart_model_fd_teardown` checks that process teardown cancels an in-flight
+load without re-entering the caller's progress callback. The Windows contract
+test covers `UNSUPPORTED` and a null output pointer.

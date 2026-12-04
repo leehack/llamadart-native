@@ -636,8 +636,7 @@ enum llama_dart_model_fd_status {
     LLAMA_DART_MODEL_FD_STATUS_INVALID_ARGUMENT = 1,
     // The platform has no descriptor loader (Windows). Never a success.
     LLAMA_DART_MODEL_FD_STATUS_UNSUPPORTED = 2,
-    // fd is negative, not open, not readable, not a seekable regular file, or
-    // cannot be duplicated.
+    // fd is negative, not open, not readable, or not a seekable regular file.
     LLAMA_DART_MODEL_FD_STATUS_INVALID_DESCRIPTOR = 3,
     // size is not negative and differs from the descriptor's file size.
     LLAMA_DART_MODEL_FD_STATUS_SIZE_MISMATCH = 4,

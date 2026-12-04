@@ -17,6 +17,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -56,6 +57,11 @@ int test_unsupported() {
   assert(model == nullptr && last_error_contains("not supported"));
   assert(llama_dart_model_load_from_fd(3, -1, cpu_params(), nullptr) ==
          kInvalidArgument);
+  assert(last_error_contains("out_model"));
+  llama_dart_clear_last_error();
+  assert(llama_dart_owner_model_load_from_fd(
+             nullptr, 0, -1, cpu_params(), nullptr) == kInvalidArgument);
+  assert(last_error_contains("out_model"));
   assert(llama_dart_exit_tracked_count() == 0);
   return 0;
 }
@@ -82,6 +88,29 @@ std::string temp_path(const char *name) {
 bool is_open(int fd) { return fcntl(fd, F_GETFD) != -1; }
 
 off_t offset_of(int fd) { return lseek(fd, 0, SEEK_CUR); }
+
+int count_fds_for_file(const struct stat &target) {
+#if defined(__linux__)
+  DIR *dir = opendir("/proc/self/fd");
+#else
+  DIR *dir = opendir("/dev/fd");
+#endif
+  assert(dir != nullptr);
+  const int scan_fd = dirfd(dir);
+  int count = 0;
+  while (const dirent *entry = readdir(dir)) {
+    char *end = nullptr;
+    const long fd = std::strtol(entry->d_name, &end, 10);
+    if (end == entry->d_name || *end != '\0' || fd == scan_fd) continue;
+    struct stat info;
+    if (fstat(static_cast<int>(fd), &info) == 0 &&
+        info.st_dev == target.st_dev && info.st_ino == target.st_ino) {
+      ++count;
+    }
+  }
+  assert(closedir(dir) == 0);
+  return count;
+}
 
 int open_read_only(const char *path) {
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -114,6 +143,8 @@ struct scratch_file {
 void expect_refused(int fd, int64_t size, int32_t status, const char *cause) {
   llama_model *model = reinterpret_cast<llama_model *>(0x1);
   const off_t before = fd >= 0 && is_open(fd) ? offset_of(fd) : -1;
+  struct stat info;
+  const bool regular = fd >= 0 && fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
   assert(llama_dart_model_load_from_fd(fd, size, cpu_params(), &model) ==
          status);
   assert(model == nullptr);
@@ -121,6 +152,9 @@ void expect_refused(int fd, int64_t size, int32_t status, const char *cause) {
   assert(llama_dart_exit_tracked_count() == 0);
   if (fd >= 0 && before != -1) {
     assert(is_open(fd) && offset_of(fd) == before);
+  }
+  if (regular) {
+    assert(count_fds_for_file(info) == 1);
   }
 }
 
@@ -131,6 +165,11 @@ int test_contract() {
   assert(llama_dart_model_load_from_fd(0, -1, cpu_params(), nullptr) ==
          kInvalidArgument);
   assert(last_error_contains("out_model"));
+  llama_dart_clear_last_error();
+  assert(llama_dart_owner_model_load_from_fd(
+             nullptr, 0, -1, cpu_params(), nullptr) == kInvalidArgument);
+  assert(last_error_contains("out_model"));
+  assert(llama_dart_exit_tracked_count() == 0);
 
   expect_refused(-1, -1, kInvalidDescriptor, "descriptor");
   scratch_file closed("closed", "x");
@@ -164,14 +203,23 @@ int test_contract() {
   scratch_file empty("empty", "");
   expect_refused(empty.fd, -1, kLoadFailed, "GGUF");
 
+  struct stat info;
+  assert(fstat(not_gguf.fd, &info) == 0);
   assert(llama_dart_model_load_from_fd(not_gguf.fd, -1, cpu_params(), &model) ==
          kLoadFailed);
+  assert(count_fds_for_file(info) == 1);
   llama_dart_clear_last_error();
   assert(llama_dart_last_error() == nullptr);
   void *pending = llama_dart_owner_create();
+  assert(pending != nullptr);
+  assert(llama_dart_owner_model_load_from_fd(
+             pending, not_gguf.fd, -1, cpu_params(), nullptr) == kInvalidArgument);
+  assert(last_error_contains("out_model"));
+  assert(count_fds_for_file(info) == 1);
   assert(llama_dart_owner_model_load_from_fd(pending, not_gguf.fd, -1,
                                              cpu_params(), &model) == kError);
   assert(model == nullptr && last_error_contains("not active"));
+  assert(count_fds_for_file(info) == 1);
   llama_dart_owner_abandon(pending);
   return 0;
 }
@@ -207,6 +255,7 @@ void expect_same_as_path_load(const char *path, llama_model *from_fd,
 bool refuse_load(float, void *) { return false; }
 
 struct load_gate {
+  std::atomic<int> calls{0};
   std::mutex mutex;
   std::condition_variable changed;
   bool inside = false;
@@ -215,6 +264,7 @@ struct load_gate {
 
 bool hold_load(float, void *data) {
   auto &gate = *static_cast<load_gate *>(data);
+  gate.calls.fetch_add(1);
   std::unique_lock<std::mutex> lock(gate.mutex);
   gate.inside = true;
   gate.changed.notify_all();
@@ -231,6 +281,8 @@ int test_teardown_waits(const char *path) {
   params.progress_callback = hold_load;
   params.progress_callback_user_data = &gate;
   const int fd = open_read_only(path);
+  struct stat info;
+  assert(fstat(fd, &info) == 0);
   std::thread loader([&] {
     llama_model *model = nullptr;
     llama_dart_model_load_from_fd(fd, -1, params, &model);
@@ -258,7 +310,72 @@ int test_teardown_waits(const char *path) {
   }
   teardown.join();
   assert(torn_down.load() && llama_dart_exit_tracked_count() == 0);
+  assert(gate.calls.load() == 1);
+  assert(count_fds_for_file(info) == 1);
+  close(fd);
+  assert(count_fds_for_file(info) == 0);
   std::_Exit(0);
+}
+
+void expect_owner_close_during_load(const char *path, const struct stat &info) {
+  void *owner = llama_dart_owner_create();
+  assert(owner != nullptr && llama_dart_owner_activate(owner));
+  const int fd = open_read_only(path);
+  assert(lseek(fd, 100, SEEK_SET) == 100);
+  assert(count_fds_for_file(info) == 1);
+
+  load_gate gate;
+  llama_model_params params = cpu_params();
+  params.progress_callback = hold_load;
+  params.progress_callback_user_data = &gate;
+  int32_t status = kError;
+  auto *model = reinterpret_cast<llama_model *>(0x1);
+  std::string error;
+  std::thread loader([&] {
+    status = llama_dart_owner_model_load_from_fd(
+        owner, fd, info.st_size, params, &model);
+    if (const char *cause = llama_dart_last_error()) {
+      error = cause;
+    }
+  });
+  {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    assert(gate.changed.wait_for(lock, std::chrono::seconds(10),
+                                 [&] { return gate.inside; }));
+  }
+
+  std::atomic<bool> close_finished{false};
+  std::thread closer([&] {
+    llama_dart_owner_release(owner);
+    close_finished = true;
+  });
+  // Rejected tracking proves release reached the closing transition.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (llama_dart_owner_track(owner, &gate, [](void *) {},
+                               LLAMA_DART_EXIT_STAGE_SESSION) != 0) {
+    llama_dart_owner_untrack(owner, &gate);
+    assert(std::chrono::steady_clock::now() < deadline);
+    std::this_thread::yield();
+  }
+  assert(llama_dart_owner_count() == 1);
+  assert(!close_finished.load());
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.proceed = true;
+    gate.changed.notify_all();
+  }
+  loader.join();
+  closer.join();
+
+  assert(status == kLoadFailed);
+  assert(model == nullptr && error.find("owner closed") != std::string::npos);
+  assert(llama_dart_exit_tracked_count() == 0);
+  assert(llama_dart_owner_count() == 0);
+  assert(is_open(fd) && offset_of(fd) == 100);
+  assert(count_fds_for_file(info) == 1);
+  close(fd);
+  assert(count_fds_for_file(info) == 0);
 }
 
 int test_model(const char *path) {
@@ -277,10 +394,12 @@ int test_model(const char *path) {
     assert(model != nullptr && llama_dart_exit_tracked_count() == 1);
     // The caller keeps its descriptor: still open, same offset.
     assert(is_open(fd) && offset_of(fd) == 100);
+    assert(count_fds_for_file(info) == 1);
 
     // The model needs no descriptor after the call: a mapped model stays
     // valid with the caller's descriptor closed.
     close(fd);
+    assert(count_fds_for_file(info) == 0);
     expect_same_as_path_load(path, model, mode);
     llama_dart_exit_free(model);
     assert(llama_dart_exit_tracked_count() == 0);
@@ -296,24 +415,32 @@ int test_model(const char *path) {
                                          &cancelled) == kLoadFailed);
     assert(cancelled == nullptr && llama_dart_exit_tracked_count() == 0);
     assert(is_open(cancel_fd) && offset_of(cancel_fd) == 0);
+    assert(count_fds_for_file(info) == 1);
     close(cancel_fd);
+    assert(count_fds_for_file(info) == 0);
   }
 
   const int fd = open_read_only(path);
   llama_model *first = nullptr;
   llama_model *second = nullptr;
   assert(llama_dart_model_load_from_fd(fd, -1, cpu_params(), &first) == kSuccess);
+  assert(count_fds_for_file(info) == 1);
   assert(llama_dart_model_load_from_fd(fd, size, cpu_params(), &second) ==
          kSuccess);
+  assert(count_fds_for_file(info) == 1);
   llama_model *refused = reinterpret_cast<llama_model *>(0x1);
   assert(llama_dart_model_load_from_fd(fd, size + 1, cpu_params(), &refused) ==
          kSizeMismatch);
   assert(refused == nullptr && is_open(fd));
+  assert(count_fds_for_file(info) == 1);
   llama_dart_exit_free(first);
   assert(is_open(fd));
   close(fd);
+  assert(count_fds_for_file(info) == 0);
   llama_dart_exit_free(second);
   assert(llama_dart_exit_tracked_count() == 0);
+
+  expect_owner_close_during_load(path, info);
 
   void *owner = llama_dart_owner_create();
   assert(owner != nullptr && llama_dart_owner_activate(owner));
@@ -323,10 +450,12 @@ int test_model(const char *path) {
                                              cpu_params(), &owned) == kSuccess);
   assert(owned != nullptr && llama_dart_exit_tracked_count() == 1);
   assert(is_open(owned_fd));
+  assert(count_fds_for_file(info) == 1);
   llama_dart_owner_release(owner);
   assert(llama_dart_exit_tracked_count() == 0);
   assert(is_open(owned_fd));
   close(owned_fd);
+  assert(count_fds_for_file(info) == 0);
   return 0;
 }
 
