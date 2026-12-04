@@ -728,7 +728,8 @@ if (LLAMADART_BUILD_TESTS)
     add_executable(llamadart_threadpool_test tests/threadpool_test.cpp)
     target_compile_features(llamadart_threadpool_test PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_threadpool_test PRIVATE
-        LLAMADART_TESTING=1)
+        LLAMADART_TESTING=1
+        LLAMADART_TEST_OPENMP=$<BOOL:${GGML_OPENMP_ENABLED}>)
     target_link_libraries(llamadart_threadpool_test PRIVATE
         llamadart_lib Threads::Threads)
     target_include_directories(llamadart_threadpool_test PRIVATE src)
@@ -866,13 +867,31 @@ if (LLAMADART_BUILD_TESTS)
                 FIXTURES_SETUP llamadart_exit_teardown_model)
         endif()
         foreach(scenario attach-equal attach-unequal disposable contract owner
-                teardown untrack)
+                teardown untrack device-list)
             add_test(NAME llamadart_threadpool_${scenario}
                 COMMAND llamadart_threadpool_test ${scenario}
                     "${exit_teardown_model}")
             set_tests_properties(llamadart_threadpool_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 120)
         endforeach()
+        if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GGML_OPENMP_ENABLED
+                AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            execute_process(
+                COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=liblsan.so
+                OUTPUT_VARIABLE llamadart_lsan
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+            if (EXISTS "${llamadart_lsan}")
+                # Standalone LSan intercepts allocations in the same OpenMP build.
+                add_test(NAME llamadart_threadpool_lsan
+                    COMMAND "${CMAKE_COMMAND}" -E env
+                        "LD_PRELOAD=${llamadart_lsan}"
+                        "LSAN_OPTIONS=exitcode=23:print_suppressions=0"
+                        "$<TARGET_FILE:llamadart_threadpool_test>" attach-unequal
+                        "${exit_teardown_model}")
+                set_tests_properties(llamadart_threadpool_lsan PROPERTIES
+                    FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 120)
+            endif()
+        endif()
         add_test(NAME llamadart_model_fd_model
             COMMAND llamadart_model_fd_test "${exit_teardown_model}")
         set_tests_properties(llamadart_model_fd_model PROPERTIES

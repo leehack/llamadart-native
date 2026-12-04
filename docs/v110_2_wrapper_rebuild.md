@@ -35,6 +35,13 @@ int32_t  llama_dart_context_attach_threadpool(struct llama_context * ctx,
 - `-1` leaves `ctx` unchanged and sets `llama_dart_last_error`: `ctx` is
   `NULL` or not tracked, `poll` is above 100, a pool cannot be created, or
   teardown has started. A second call for an attached context returns `1`.
+- A return of `1` confirms the pools are attached to the context. For CPU-only
+  loads, pass `{NULL}` as the model's device list. Explicitly listing a CPU
+  device gives the scheduler another CPU backend ahead of the built-in one.
+  Compute can select that backend and bypass the pools even when attach succeeds.
+- With `GGML_OPENMP=ON`, as in the Linux release presets, attach still returns
+  `1`. The pools hold metadata and create no pthread workers. OpenMP manages
+  the compute team and ignores `poll`.
 - The call is a guarded call in flight: teardown waits for it and later calls
   block after teardown. The pools are created and registered within it, so
   teardown cannot run between the allocation and the registration.
@@ -69,6 +76,10 @@ baseline after `llama_dart_exit_free`, owner release and teardown. It covers
 the draft sharing rule and the free order through a test-only observer that
 reports `llama_free` and the pool release in order, and the error cases. The
 address-sanitizer build runs it with the other exit teardown tests.
+The `device-list` scenario covers both an empty device list and an explicit CPU
+device. Linux CI also verifies the loaded backend reports OpenMP, checks
+bounded worker counts through repeated decodes, and runs LeakSanitizer on
+attachment and disposal of unequal pools.
 
 Device gate (Android arm64, candidate bundle built from this branch, probe
 through `llama_dart_init_from_model` and `llama_dart_context_attach_threadpool`,
