@@ -70,6 +70,7 @@ NOTICE_HEADER = (
     "On 2026-12-01, the maintainer approved SDK use in hosted CI and redistribution of the generated DSP skeletons.\n"
     "SDK approval: https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721\n"
     "On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in v1.1.0-6.\n"
+    "On 2026-12-04, the maintainer approved publication of the Hexagon sidecar in v1.1.1 through the prepared release.\n"
 ).encode()
 
 

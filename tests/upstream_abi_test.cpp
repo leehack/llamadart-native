@@ -12,15 +12,15 @@
 #error "ABI canaries require active assertions"
 #endif
 
-// v1.1.0 adds mtmd_helper_gen_audio_inp::speed on top of v1.0.0's context layout.
+// v1.1.1 keeps the v1.1.0 struct layouts and changes the RPC protocol.
 #if LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE && LLAMADART_MTMD_AUDIO_HAS_SPEED
-#define LLAMADART_ABI_V110 1
+#define LLAMADART_ABI_V111 1
 #else
-#define LLAMADART_ABI_V110 0
+#define LLAMADART_ABI_V111 0
 #endif
 
-#if LLAMADART_ABI_V110
-#define LLAMADART_ABI_SOURCE "171527522610996f5f0acf12334e185156ca8f44"
+#if LLAMADART_ABI_V111
+#define LLAMADART_ABI_SOURCE "1579b02545274244eb159d204218d8dfab37baf0"
 #elif LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE
 #define LLAMADART_ABI_SOURCE "b1b770d90d94cad9e9ea5b993bdbc383a522fb28"
 #else
@@ -40,8 +40,8 @@ bool admits(const char *identity) {
   const auto end = value.find(';', at + key.size());
   if (end == std::string::npos) return false;
   const auto source = value.substr(at + key.size(), end - at - key.size());
-#if LLAMADART_ABI_V110
-  return source == "171527522610996f5f0acf12334e185156ca8f44";
+#if LLAMADART_ABI_V111
+  return source == LLAMADART_ABI_SOURCE;
 #elif LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE
   return source == "b1b770d90d94cad9e9ea5b993bdbc383a522fb28";
 #else
@@ -68,7 +68,8 @@ int main() {
       "llamadart-native-build/1;llama.cpp=" LLAMADART_ABI_SOURCE ";llama.cpp=unknown;"}) {
     assert(!admitted_defaults(identity, spy));
   }
-#if LLAMADART_ABI_V110
+#if LLAMADART_ABI_V111
+  assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=171527522610996f5f0acf12334e185156ca8f44;", spy));
   assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=b1b770d90d94cad9e9ea5b993bdbc383a522fb28;", spy));
 #elif LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE
   assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=cd959bae99ff4bed22bef2604f45241c09bbb8c8;", spy));
@@ -105,7 +106,7 @@ int main() {
   static_assert(offsetof(llama_batch, token) == 8 && offsetof(llama_batch, embd) == 16 &&
                 offsetof(llama_batch, pos) == 24 && offsetof(llama_batch, n_seq_id) == 32 &&
                 offsetof(llama_batch, seq_id) == 40 && offsetof(llama_batch, logits) == 48);
-#if LLAMADART_ABI_V110
+#if LLAMADART_ABI_V111
   static_assert(sizeof(mtmd_helper_gen_audio_inp) == 96);
   static_assert(alignof(mtmd_helper_gen_audio_inp) == 8);
   static_assert(offsetof(mtmd_helper_gen_audio_inp, speaker_ref) == 32);
@@ -131,8 +132,8 @@ int main() {
   static_assert(sizeof(ggml_backend_dev_caps) == 6);
   static_assert(offsetof(ggml_backend_dev_caps, fast_async_host_input) == 5);
   static_assert(GGML_OP_COUNT == 101);
-  static_assert(RPC_PROTO_MAJOR_VERSION == 10 && RPC_PROTO_MINOR_VERSION == 0 &&
-                RPC_PROTO_PATCH_VERSION == 2);
+  static_assert(RPC_PROTO_MAJOR_VERSION == 11 && RPC_PROTO_MINOR_VERSION == 0 &&
+                RPC_PROTO_PATCH_VERSION == 0);
   assert(mtmd_helper_gen_audio_inp_default().temp == -1.0f);
   assert(mtmd_helper_gen_audio_inp_default().speed == 1.0f);
 #elif LLAMADART_MTMD_AUDIO_HAS_TEMP
@@ -156,7 +157,7 @@ int main() {
   static_assert(offsetof(llama_context_params, abort_callback) == 128);
   static_assert(offsetof(llama_context_params, samplers) == 152);
   static_assert(offsetof(llama_context_params, ctx_other) == 168);
-#if !LLAMADART_ABI_V110
+#if !LLAMADART_ABI_V111
   static_assert(GGML_OP_COUNT == 99);
 #endif
 #else

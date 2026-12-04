@@ -4,16 +4,17 @@ On 2026-12-01, the maintainer approved use of Qualcomm Hexagon SDK Community
 Edition 6.7.0.0 in hosted CI and redistribution of the generated DSP skeletons
 in [#260](https://github.com/leehack/llamadart-native/issues/260#issuecomment-7326932721).
 On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in
-v1.1.0-6. Qualcomm hosts the click-through terms in Software Center.
+v1.1.0-6. On 2026-12-04, the maintainer approved including it in the v1.1.1
+prepared release. Qualcomm hosts the click-through terms in Software Center.
 The [Qualcomm catalog](https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.7.0.0)
 links the vendor distribution. The [public SDK repack](https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v6.7.0.0)
 contains third-party notices that refer Qualcomm terms to a separate agreement.
 
 The pinned llama.cpp source uses Snapdragon toolchain images in the public
-[Snapdragon build](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/.github/workflows/build-and-test-snapdragon.yml)
-and [Android build](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/.github/workflows/build-android.yml)
+[Snapdragon build](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/.github/workflows/build-and-test-snapdragon.yml)
+and [Android build](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/.github/workflows/build-android.yml)
 workflows and describes the toolchain in its
-[Snapdragon guide](https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/docs/backend/snapdragon/README.md).
+[Snapdragon guide](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/docs/backend/snapdragon/README.md).
 Upstream describes Hexagon as experimental.
 
 ## Build and layout
@@ -25,6 +26,9 @@ linux/amd64 Snapdragon toolchain image and passes r28c to CMake for Android
 arm64/API 28. The image supplies Hexagon SDK CE 6.7.0.0 and tools 21.0.04.
 
 The helper invokes `tools/build.py android --abi arm64-v8a --backend hexagon`.
+The v1.1.1 HTP build includes the split HMX F16, HMX W8A8 and HVX matmul
+sources and the new depthwise convolution source through upstream CMake. The
+host module and all five skeletons are rebuilt from that checkout.
 Only the primary configure enables HTP. The secondary CPU variants use the
 existing isolated configurations. The opt-in build outputs an independent
 CPU + HTP bundle at `bin/android/arm64-hexagon`. Select the normal Android
