@@ -1953,13 +1953,12 @@ struct llama_dart_model_fd_stream {
 LLAMADART_API int32_t llama_dart_model_load_from_fd(
     int32_t fd, int64_t size, struct llama_model_params params,
     struct llama_model **out_model) {
-  if (out_model == nullptr) {
-    llama_dart_error.set = false;
-    return llama_dart_model_fd_refuse(
-        LLAMA_DART_MODEL_FD_STATUS_INVALID_ARGUMENT, "out_model is NULL");
-  }
-  *out_model = nullptr;
   return llama_dart_barrier<int32_t>(LLAMA_DART_MODEL_FD_STATUS_ERROR, [&] {
+    if (out_model == nullptr) {
+      return llama_dart_model_fd_refuse(
+          LLAMA_DART_MODEL_FD_STATUS_INVALID_ARGUMENT, "out_model is NULL");
+    }
+    *out_model = nullptr;
 #if defined(_WIN32)
     return llama_dart_model_fd_refuse(
         LLAMA_DART_MODEL_FD_STATUS_UNSUPPORTED,
@@ -2050,13 +2049,12 @@ LLAMADART_API int32_t llama_dart_model_load_from_fd(
 LLAMADART_API int32_t llama_dart_owner_model_load_from_fd(
     void *owner, int32_t fd, int64_t size, struct llama_model_params params,
     struct llama_model **out_model) {
-  if (out_model == nullptr) {
-    llama_dart_error.set = false;
-    return llama_dart_model_fd_refuse(
-        LLAMA_DART_MODEL_FD_STATUS_INVALID_ARGUMENT, "out_model is NULL");
-  }
-  *out_model = nullptr;
   return llama_dart_barrier<int32_t>(LLAMA_DART_MODEL_FD_STATUS_ERROR, [&] {
+    if (out_model == nullptr) {
+      return llama_dart_model_fd_refuse(
+          LLAMA_DART_MODEL_FD_STATUS_INVALID_ARGUMENT, "out_model is NULL");
+    }
+    *out_model = nullptr;
     llama_dart_exit_creating_call call(owner);
     return llama_dart_model_load_from_fd(fd, size, params, out_model);
   });
