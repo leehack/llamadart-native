@@ -93,7 +93,7 @@ bool openvino_in_sidecar(const fs::path & directory, const fs::path & core) {
             ++state.base_count;
             state.ok &= fs::canonical(path.parent_path(), error) == state.core;
         }
-        if (name == "libopenvino.so.2641") {
+        if (name == "libopenvino.so.2650") {
             ++state.runtime_count;
         }
         if (name.rfind("libopenvino", 0) == 0) {
@@ -256,7 +256,7 @@ int main(int argc, char ** argv) {
         const char * soname = scenario == "foreign-opencl" ? "libOpenCL.so.1" : "libtbb.so.12";
         CHECK(preload(foreign / soname));
         if (scenario != "foreign-opencl" && scenario != "foreign-tbb") {
-            soname = "libopenvino.so.2641";
+            soname = "libopenvino.so.2650";
             CHECK(preload(foreign / soname));
         }
         const bool after_load = scenario == "foreign-runtime-after-load";
@@ -277,7 +277,7 @@ int main(int argc, char ** argv) {
 #if defined(LLAMADART_TESTING)
         llama_dart_openvino_test_skip_origin_checks(after_load ? 1 : 0);
 #endif
-        const char * detail = after_load ? "runtime binding: libopenvino.so.2641" : "global runtime symbol: get_openvino_version";
+        const char * detail = after_load ? "runtime binding: libopenvino.so.2650" : "global runtime symbol: get_openvino_version";
         CHECK(refusal(LLAMA_DART_OPENVINO_FOREIGN_RUNTIME, detail));
         CHECK(loaded_library("libllamadart-openvino.so") == after_load);
         CHECK(!marker_exists());
@@ -312,7 +312,7 @@ int main(int argc, char ** argv) {
     }
     if (scenario == "own-runtime-preloaded") {
         CHECK(preload(fs::path(directory) / "libtbb.so.12"));
-        CHECK(preload(fs::path(directory) / "libopenvino.so.2641"));
+        CHECK(preload(fs::path(directory) / "libopenvino.so.2650"));
     }
     CHECK(expect(probe(), result, LLAMA_DART_OPENVINO_OK, ""));
     CHECK(expect(open(), result, LLAMA_DART_OPENVINO_OK, ""));

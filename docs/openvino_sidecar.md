@@ -16,6 +16,12 @@ Apache-2.0. The bundle targets the release Linux x64 glibc 2.38 floor.
 
 ## Redistribution and release dependencies
 
+The v1.1.1 candidate uses Intel’s Ubuntu 24.04 x64 SDK
+`2026.5.0.23836.73088206582` and ships its runtime as `libopenvino.so.2650`.
+The archive retains the NPU plugin, compiler loader, VM runtime, oneTBB and
+OpenCL loader. The Intel runtime is checked for build
+`2026.5.0-23836-f36b4c17f38-releases/2026/5`.
+
 The maintainer approved shipping the Intel SDK's `libtbb.so.12` (oneTBB) under
 Apache-2.0 with its notices, copied verbatim with the SDK licensing tree.
 This rests on oneTBB's open-source license, not the Intel EULA or `redist.txt`,

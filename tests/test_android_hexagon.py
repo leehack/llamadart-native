@@ -248,6 +248,11 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         notices = (extracted / hexagon.NOTICES).read_bytes()
         self.assertIn(b"On 2026-12-01, the maintainer approved SDK use in hosted CI", notices)
         self.assertIn(
+            b"On 2026-12-04, the maintainer approved publication of the Hexagon sidecar in v1.1.1"
+            b" through the prepared release.",
+            notices,
+        )
+        self.assertIn(
             b"On 2026-12-02, the maintainer approved publication of the Hexagon sidecar in v1.1.0-6.",
             notices,
         )

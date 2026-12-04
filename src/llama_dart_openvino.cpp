@@ -45,7 +45,7 @@ using namespace llamadart_openvino;
 
 constexpr const char * device_setting = "GGML_OPENVINO_DEVICE";
 constexpr const char * cache_setting = "GGML_OPENVINO_CACHE_DIR";
-constexpr const char * runtime_name = "libopenvino.so.2641";
+constexpr const char * runtime_name = "libopenvino.so.2650";
 constexpr const char * runtime_sonames[] = {runtime_name, "libtbb.so.12", "libOpenCL.so.1"};
 constexpr const char * shared_files[] = {
     module_name, runtime_sonames[0], runtime_sonames[1], runtime_sonames[2], "plugins.xml",
@@ -380,7 +380,7 @@ int32_t run(const llama_dart_openvino_request & request, llama_dart_openvino_inf
             return result(info, LLAMA_DART_OPENVINO_FOREIGN_RUNTIME, problem.c_str());
         }
         if (!address_matches(runtime_anchor(), runtime_name, sidecar)) {
-            return result(info, LLAMA_DART_OPENVINO_FOREIGN_RUNTIME, "runtime binding: libopenvino.so.2641");
+            return result(info, LLAMA_DART_OPENVINO_FOREIGN_RUNTIME, "runtime binding: libopenvino.so.2650");
         }
         if (ggml_anchor() != reinterpret_cast<const void *>(&ggml_time_us)) {
             return result(info, LLAMA_DART_OPENVINO_FOREIGN_RUNTIME, "ggml-base instance");
