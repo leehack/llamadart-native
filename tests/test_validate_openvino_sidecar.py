@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_package_openvino_sidecar import OpenVINOPackageTest
+from package_openvino_sidecar import SDK_LIBS
 from validate_openvino_sidecar import (
     MODULE, OWNER_EXPORTS, RUNTIME, RUNTIME_NEEDED, validate, validate_pair,
 )
@@ -19,7 +20,7 @@ class OpenVINOValidatorTest(unittest.TestCase):
         self.sdk, self.payload = fixture.sdk, fixture.payload
         runtime = self.payload / RUNTIME
         plugin = b"\0" + b"libopenvino_intel_npu_plugin.so" + b"\0"
-        for path in (runtime, self.sdk / "runtime/lib/intel64/libopenvino.so.2026.4.1"):
+        for path in (runtime, self.sdk / SDK_LIBS[RUNTIME]):
             path.write_bytes(path.read_bytes() + plugin)
         from package_openvino_sidecar import manifest, notice_text
         (self.payload / "licenses/NOTICE.md").write_text(notice_text(self.payload))

@@ -1,0 +1,41 @@
+# v1.1.1 Android arm64 source and ISA audit
+
+Compare llama.cpp v1.1.1 (`1579b02545274244eb159d204218d8dfab37baf0`)
+with v1.1.0 (`171527522610996f5f0acf12334e185156ca8f44`). The complete
+unpatched source pair is:
+
+| Tree | SHA-256 |
+| --- | --- |
+| `ggml/src` | `551bc4bbfb58b9c587a2e573179709b2a52cb7a4b665db5687e7d7987e441c5a` |
+| KleidiAI v1.32.0 `kai` | `fd5b9ca98d07b81671eca377c258da74e72173f92f3cab0acdf6c17ab870bd9d` |
+
+## ARM-reachable changes
+
+- CPU CMake, the KleidiAI integration (feature probes, tables and selectors)
+  and ARM sources other than `arch/arm/repack.cpp` are byte-identical.
+- [llama.cpp #29256](https://github.com/ggml-org/llama.cpp/pull/29256)
+  adds Q6_K × Q8_K GEMV for the eight-column repack route. The helper
+  definitions are guarded by `__ARM_FEATURE_SVE`. The GEMV entry compiles the
+  new block only with AArch64, SVE and DOTPROD enabled, and its `svcntb()`
+  switch handles 128- and 256-bit vectors. Other lengths fall through to the
+  existing NEON route. The non-SVE Android module never compiles those
+  intrinsics.
+- Shared CPU code adds BF16 conversion, matmul scale application, regular
+  operator kernels and internal-op dispatch. The tiled support change stays
+  in its existing quantized-type switch. The architecture-specific changes
+  in `ggml-cpu-impl.h` and `llamafile/sgemm.cpp` are in the s390 route.
+  None extends the set of KleidiAI callers or the allowed instruction ranges.
+
+## Built control
+
+The production `android_armv8.2_2` variant was built on macOS arm64 with Android
+NDK 28.2.13676358, API 28 and `armv8.2-a+dotprod+fp16`. The validator first
+refused the compiled module's unaudited source pair. With only that pair
+admitted, it checked 272,015 instructions and found 3,130 SVE/SME instructions
+inside the same 22 exact audited functions. Module SHA-256
+`2259a944db75536438cd9d71fe3c11d43eeede6d2e2a0b21b7264164c625d486`.
+
+The hosted compiled selectors, Windows ARM64, non-SVE emulation, Android
+release disassembly and real Android device execution are separate controls.
+Run the Q6_K path on SVE128 and SVE256 hardware before claiming numerical or
+performance qualification for those new kernels.

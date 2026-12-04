@@ -71,6 +71,7 @@ device gate of the `v1.1.0-2` rebuild.
 See `docs/v090_qualification.md` for the v0.9.0 candidate and consumer ABI
 delta, and `docs/v090_android_isa_qualification.md` for its source pair and
 ggml SVE256 repack paths.
+See `docs/v111_qualification.md` for the v1.1.1 source, ABI, carry audit and sidecar gates.
 See `docs/v080_1_wrapper_rebuild.md` for the `v0.8.0-1` Metal kernel patch and
 the OS floor check `metal_os_floor.yml`, which runs on `macos-15`, `macos-26`
 and the oldest iOS simulator because ggml compiles Metal source on the user's
