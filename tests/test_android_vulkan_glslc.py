@@ -39,6 +39,7 @@ class AndroidVulkanGlslcTest(unittest.TestCase):
 
     def test_android_vulkan_builds_reject_integer_dot_support(self) -> None:
         log = "configure-build.log"
+        coopmat = f"grep -Fx -- '-- GL_KHR_cooperative_matrix supported by glslc' {log}"
         grep = f"grep -Fx -- '-- GL_EXT_integer_dot_product not supported by glslc' {log}"
 
         validation_step = step_running(
@@ -47,6 +48,7 @@ class AndroidVulkanGlslcTest(unittest.TestCase):
         )
         self.assertNotIn("if", step_keys(validation_step))
         self.assertIn(f"          python3 - <<'PY' 2>&1 | tee {log}", validation_step.splitlines())
+        self.assertIn(f"          {coopmat}", validation_step.splitlines())
         self.assertIn(f"          {grep}", validation_step.splitlines())
 
         release_step = step_running(
@@ -59,9 +61,24 @@ class AndroidVulkanGlslcTest(unittest.TestCase):
             " --backend ${{ matrix.backend }}"
             f" 2>&1 | tee {log}\n"
             '          if [ "${{ matrix.backend }}" = "vulkan" ]; then\n'
+            f"            {coopmat}\n"
             f"            {grep}\n"
             "          fi\n",
             release_step,
+        )
+
+    def test_hexagon_pr_vulkan_core_rejects_integer_dot_support(self) -> None:
+        log = "configure-vulkan.log"
+        candidate = job_block("android_hexagon_candidate.yml", "candidate")
+        build_step = step_running(candidate, "tools/build.py android --abi arm64-v8a --backend vulkan")
+        lines = build_step.splitlines()
+        self.assertIn(f"          grep -Fx -- '-- GL_KHR_cooperative_matrix supported by glslc' {log}", lines)
+        self.assertIn(f"          grep -Fx -- '-- GL_EXT_integer_dot_product not supported by glslc' {log}", lines)
+
+        pair_step = step_running(candidate, "--package-hexagon-sidecar")
+        self.assertIn(
+            '          python3 tools/validate_android_artifacts.py --readelf "$readelf" bin/android/arm64',
+            pair_step.splitlines(),
         )
 
 

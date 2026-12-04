@@ -15,6 +15,7 @@ PINNED_JOBS = {
         "android-vulkan-shaders",
     ),
     "validate_linux_release_rows.yml": ("build-linux",),
+    "android_hexagon_candidate.yml": ("candidate",),
 }
 
 

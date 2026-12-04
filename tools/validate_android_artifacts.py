@@ -11,6 +11,11 @@ import android_hexagon
 import build
 import llama_cpp_patches
 
+# Pipeline names ggml-vulkan compiles only with GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT:
+# one from the integer-dot mat-vec shaders and one from the integer-dot mul_mmq shaders.
+# The cooperative-matrix build still ships matmul_q4_0_q8_1, so Q2_K is the MMQ marker.
+FORBIDDEN_ANDROID_VULKAN_SHADERS = ("mul_mat_vec_q4_0_q8_1_f32", "matmul_q2_k_q8_1")
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -162,14 +167,14 @@ def validate_directory(args: argparse.Namespace) -> None:
             if symbol in defined:
                 print(f"{symbol}: defined by {name}")
     for library in libraries:
-        if (
-            library.name == "libggml-vulkan.so"
-            and b"mul_mat_vec_q4_0_q8_1_f32" in library.read_bytes()
-        ):
-            errors.append(
-                f"{library.name}: contains an integer-dot shader (mul_mat_vec_q4_0_q8_1_f32). "
-                "Use the Android release glslc to avoid incorrect results on Qualcomm Adreno."
-            )
+        if library.name == "libggml-vulkan.so":
+            contents = library.read_bytes()
+            for shader in FORBIDDEN_ANDROID_VULKAN_SHADERS:
+                if shader.encode() in contents:
+                    errors.append(
+                        f"{library.name}: contains an integer-dot shader ({shader}). "
+                        "Use the Android release glslc to avoid incorrect results on Qualcomm Adreno."
+                    )
         alignments = read_load_alignments(args.readelf, library)
         if not alignments:
             errors.append(f"{library.name}: no LOAD program headers found")
