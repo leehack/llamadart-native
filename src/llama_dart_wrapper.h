@@ -710,6 +710,13 @@ LLAMADART_API uint32_t llama_dart_threadpool_api_version(void);
 // pools of its own with the same poll, freed after the draft context.
 // A second call for the same context changes nothing and returns 1.
 //
+// For CPU-only models, pass an empty llama_model_params.devices list ({NULL}).
+// Listing the CPU device creates another CPU backend ahead of the context's
+// built-in one. Attach still returns 1, but compute can select the other
+// backend and bypass the attached pools.
+// With GGML_OPENMP=ON, attach still returns 1. The pools hold metadata,
+// compute uses the OpenMP runtime's workers, and poll has no effect.
+//
 // A call in flight; blocks after teardown. Returns 1 when pools are attached,
 // 0 when the CPU backend exports no ggml_threadpool_new or ggml_threadpool_free
 // (ctx is unchanged), and -1 after a failure, which leaves ctx unchanged:

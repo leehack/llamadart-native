@@ -134,11 +134,27 @@ std::vector<int32_t> take_events() {
   return events;
 }
 
+bool cpu_backend_uses_openmp() {
+  const auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  assert(cpu != nullptr);
+  const auto reg = ggml_backend_dev_backend_reg(cpu);
+  const auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features"));
+  assert(get_features != nullptr);
+  for (auto feature = get_features(reg); feature->name != nullptr; ++feature) {
+    if (std::strcmp(feature->name, "OPENMP") == 0) {
+      return std::strcmp(feature->value, "1") == 0;
+    }
+  }
+  return false;
+}
+
 void init_backends() {
 #if defined(LLAMADART_TEST_CPU_BACKEND)
   assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
 #endif
   llama_backend_init();
+  assert(cpu_backend_uses_openmp() == (LLAMADART_TEST_OPENMP != 0));
   llama_dart_test_set_threadpool_observer(record_event);
 }
 
@@ -166,10 +182,10 @@ struct fixture {
   std::vector<llama_token> tokens;
 };
 
-fixture load(const char *path, int32_t n_threads, int32_t n_threads_batch) {
-  init_backends();
+fixture load(const char *path, int32_t n_threads, int32_t n_threads_batch,
+             llama_model_params params = cpu_model_params()) {
   fixture loaded;
-  loaded.model = llama_dart_model_load_from_file(path, cpu_model_params());
+  loaded.model = llama_dart_model_load_from_file(path, params);
   assert(loaded.model != nullptr);
   loaded.context = llama_dart_init_from_model(
       loaded.model, context_params(n_threads, n_threads_batch));
@@ -241,6 +257,22 @@ thread_set decode_drafted(fixture &loaded, llama_dart_speculative *speculative,
 
 constexpr int32_t kDecodes = 60;
 
+bool settles_to_at_most(size_t count) {
+  for (int i = 0; i < 500; ++i) {
+    if (live_threads().size() <= count) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+void check_openmp_decodes(fixture &loaded, size_t limit) {
+  decode(loaded);
+  ASSERT_EXACT_THREADS(settles_to_at_most(limit));
+  const size_t warmed = live_threads().size();
+  for (int32_t i = 0; i < kDecodes; ++i) decode(loaded);
+  ASSERT_EXACT_THREADS(settles_to_at_most(warmed));
+}
+
 // The threads of ctx are exactly the pool workers, they stay the same through
 // decodes, and llama_dart_exit_free removes them after the context.
 int test_attach(const char *path, int32_t n_threads, int32_t n_threads_batch,
@@ -254,18 +286,29 @@ int test_attach(const char *path, int32_t n_threads, int32_t n_threads_batch,
 
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
   const thread_set attached = live_threads();
-  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + workers);
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size());
+    check_openmp_decodes(
+        loaded, attached.size() + std::max(n_threads, n_threads_batch) - 1);
+    const size_t before_reattach = live_threads().size();
+    assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+    ASSERT_EXACT_THREADS(live_threads().size() == before_reattach);
+  } else {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + workers);
 
-  const thread_set seen = decode_sampled(loaded, kDecodes);
-  ASSERT_EXACT_THREADS(without(seen, attached).empty());
-  ASSERT_EXACT_THREADS(settles_to(attached));
+    const thread_set seen = decode_sampled(loaded, kDecodes);
+    ASSERT_EXACT_THREADS(without(seen, attached).empty());
+    ASSERT_EXACT_THREADS(settles_to(attached));
 
-  assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
-  ASSERT_EXACT_THREADS(settles_to(attached));
+    assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+    ASSERT_EXACT_THREADS(settles_to(attached));
+  }
 
   llama_dart_exit_free(loaded.context);
   assert(take_events() == (std::vector<int32_t>{1, 2}));
-  assert(workers_gone(without(attached, loaded_threads)));
+  if (!LLAMADART_TEST_OPENMP) {
+    assert(workers_gone(without(attached, loaded_threads)));
+  }
   llama_dart_exit_free(loaded.model);
   assert(llama_dart_exit_tracked_count() == 0);
   return 0;
@@ -276,9 +319,13 @@ int test_attach(const char *path, int32_t n_threads, int32_t n_threads_batch,
 int test_baseline_disposable(const char *path) {
   fixture loaded = load(path, 4, 4);
   const thread_set before = live_threads();
-  const thread_set seen = decode_sampled(loaded, kDecodes);
-  assert(!without(seen, before).empty());
-  assert(workers_gone(without(seen, before)));
+  if (LLAMADART_TEST_OPENMP) {
+    check_openmp_decodes(loaded, before.size() + 3);
+  } else {
+    const thread_set seen = decode_sampled(loaded, kDecodes);
+    assert(!without(seen, before).empty());
+    assert(workers_gone(without(seen, before)));
+  }
   llama_dart_exit_free(loaded.context);
   llama_dart_exit_free(loaded.model);
   return 0;
@@ -305,15 +352,25 @@ int test_contract(const char *path) {
   llama_free(untracked);
 
   assert(llama_dart_context_attach_threadpool(loaded.context, 0) == 1);
-  ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(live_threads().size() == before.size());
+  } else {
+    ASSERT_EXACT_THREADS(live_threads().size() == before.size() + 3);
+  }
   const thread_set attached = live_threads();
   assert(llama_dart_context_attach_threadpool(loaded.context, 100) == 1);
-  ASSERT_EXACT_THREADS(settles_to(attached));
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(live_threads().size() == attached.size());
+  } else {
+    ASSERT_EXACT_THREADS(settles_to(attached));
+  }
 
   take_events();
   llama_dart_exit_free(loaded.context);
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == -1);
-  assert(workers_gone(without(attached, before)));
+  if (!LLAMADART_TEST_OPENMP) {
+    assert(workers_gone(without(attached, before)));
+  }
   llama_dart_exit_free(loaded.model);
   return 0;
 }
@@ -338,33 +395,51 @@ int test_untrack(const char *path) {
                                                  context_params(4, 4))
               : loaded.context;
     assert(context != nullptr);
+    const size_t before_attach = live_threads().size();
     assert(llama_dart_context_attach_threadpool(context, 50) == 1);
     const thread_set attached = live_threads();
-    ASSERT_EXACT_THREADS(attached.size() == before.size() + 3);
+    if (LLAMADART_TEST_OPENMP) {
+      ASSERT_EXACT_THREADS(attached.size() == before_attach);
+    } else {
+      ASSERT_EXACT_THREADS(attached.size() == before.size() + 3);
+    }
 
     take_events();
     assert(owned ? llama_dart_owner_untrack(owner, context)
                  : llama_dart_exit_untrack(context));
     assert(take_events() == (std::vector<int32_t>{2}));
-    assert(workers_gone(without(attached, before)));
+    if (!LLAMADART_TEST_OPENMP) {
+      assert(workers_gone(without(attached, before)));
+    }
     assert(llama_dart_context_attach_threadpool(context, 50) == -1);
 
     // The decode without pools started workers of its own; a joined one may
     // stay listed, and would count as a pool worker below.
     decode(loaded, context);
     llama_free(context);
-    ASSERT_EXACT_THREADS(settles_to(before));
+    const size_t post_decode = live_threads().size();
+    if (LLAMADART_TEST_OPENMP) {
+      ASSERT_EXACT_THREADS(settles_to_at_most(before.size() + 3));
+    } else {
+      ASSERT_EXACT_THREADS(settles_to(before));
+    }
 
     llama_context *next =
         llama_dart_init_from_model(model, context_params(4, 4));
     assert(next != nullptr);
     assert(llama_dart_context_attach_threadpool(next, 50) == 1);
     const thread_set next_attached = live_threads();
-    ASSERT_EXACT_THREADS(next_attached.size() == before.size() + 3);
+    if (LLAMADART_TEST_OPENMP) {
+      ASSERT_EXACT_THREADS(next_attached.size() == post_decode);
+    } else {
+      ASSERT_EXACT_THREADS(next_attached.size() == before.size() + 3);
+    }
     take_events();
     llama_dart_exit_free(next);
     assert(take_events() == (std::vector<int32_t>{1, 2}));
-    assert(workers_gone(without(next_attached, before)));
+    if (!LLAMADART_TEST_OPENMP) {
+      assert(workers_gone(without(next_attached, before)));
+    }
   }
 
   llama_dart_owner_release(owner);
@@ -373,7 +448,6 @@ int test_untrack(const char *path) {
 }
 
 int test_owner(const char *path) {
-  init_backends();
   void *owner = llama_dart_owner_create();
   assert(owner != nullptr && llama_dart_owner_activate(owner));
   llama_model *model =
@@ -385,11 +459,17 @@ int test_owner(const char *path) {
   const thread_set loaded_threads = live_threads();
   assert(llama_dart_context_attach_threadpool(context, 50) == 1);
   const thread_set attached = live_threads();
-  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 2);
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size());
+  } else {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 2);
+  }
   take_events();
   llama_dart_owner_release(owner);
   assert(take_events() == (std::vector<int32_t>{1, 2}));
-  assert(workers_gone(without(attached, loaded_threads)));
+  if (!LLAMADART_TEST_OPENMP) {
+    assert(workers_gone(without(attached, loaded_threads)));
+  }
   assert(llama_dart_exit_tracked_count() == 0);
   return 0;
 }
@@ -399,11 +479,17 @@ int test_teardown(const char *path) {
   const thread_set loaded_threads = live_threads();
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
   const thread_set attached = live_threads();
-  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3 + 1);
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size());
+  } else {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3 + 1);
+  }
   take_events();
   llama_dart_exit_teardown();
   assert(take_events() == (std::vector<int32_t>{1, 2}));
-  assert(workers_gone(without(attached, loaded_threads)));
+  if (!LLAMADART_TEST_OPENMP) {
+    assert(workers_gone(without(attached, loaded_threads)));
+  }
   assert(llama_dart_exit_tracked_count() == 0);
   return 0;
 }
@@ -437,39 +523,118 @@ int test_speculative(const char *path, const char *mtp_path, bool equal) {
   const thread_set loaded_threads = live_threads();
   assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
   const thread_set attached = live_threads();
-  ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3);
+  if (LLAMADART_TEST_OPENMP) {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size());
+  } else {
+    ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3);
+  }
 
   take_events();
   auto *speculative = init_draft(loaded, draft_model, equal ? 4 : 2);
   const thread_set with_draft = live_threads();
-  if (equal) {
-    ASSERT_EXACT_THREADS(with_draft == attached);
+  size_t openmp_limit = 0;
+  if (LLAMADART_TEST_OPENMP) {
+    openmp_limit = loaded_threads.size() + 3;
+    ASSERT_EXACT_THREADS(settles_to_at_most(openmp_limit));
+    check_openmp_decodes(loaded, openmp_limit);
+    // Compare two batches that end on the same draft team size.
+    decode_drafted(loaded, speculative, 1);
+    ASSERT_EXACT_THREADS(settles_to_at_most(openmp_limit));
+    const size_t warmed = live_threads().size();
+    decode_drafted(loaded, speculative, kDecodes);
+    ASSERT_EXACT_THREADS(settles_to_at_most(warmed));
   } else {
-    ASSERT_EXACT_THREADS(with_draft.size() == attached.size() + 1);
-  }
+    if (equal) {
+      ASSERT_EXACT_THREADS(with_draft == attached);
+    } else {
+      ASSERT_EXACT_THREADS(with_draft.size() == attached.size() + 1);
+    }
 
-  ASSERT_EXACT_THREADS(without(decode_sampled(loaded, kDecodes), with_draft).empty());
-  ASSERT_EXACT_THREADS(
-      without(decode_drafted(loaded, speculative, kDecodes), with_draft)
-          .empty());
-  ASSERT_EXACT_THREADS(settles_to(with_draft));
+    ASSERT_EXACT_THREADS(without(decode_sampled(loaded, kDecodes), with_draft).empty());
+    ASSERT_EXACT_THREADS(
+        without(decode_drafted(loaded, speculative, kDecodes), with_draft)
+            .empty());
+    ASSERT_EXACT_THREADS(settles_to(with_draft));
+  }
 
   llama_dart_speculative_free(speculative);
   if (equal) {
     assert(take_events() == (std::vector<int32_t>{1}));
-    ASSERT_EXACT_THREADS(settles_to(attached));
+    if (!LLAMADART_TEST_OPENMP) {
+      ASSERT_EXACT_THREADS(settles_to(attached));
+    }
   } else {
     assert(take_events() == (std::vector<int32_t>{1, 2}));
-    assert(workers_gone(without(with_draft, attached)));
+    if (!LLAMADART_TEST_OPENMP) {
+      assert(workers_gone(without(with_draft, attached)));
+    }
   }
 
   // The target's own pools outlive the draft's.
-  ASSERT_EXACT_THREADS(without(decode_sampled(loaded, 3), attached).empty());
-  ASSERT_EXACT_THREADS(settles_to(attached));
+  if (LLAMADART_TEST_OPENMP) {
+    check_openmp_decodes(loaded, openmp_limit);
+  } else {
+    ASSERT_EXACT_THREADS(without(decode_sampled(loaded, 3), attached).empty());
+    ASSERT_EXACT_THREADS(settles_to(attached));
+  }
   llama_dart_exit_free(loaded.context);
-  assert(workers_gone(without(attached, loaded_threads)));
+  assert(take_events() == (std::vector<int32_t>{1, 2}));
+  if (!LLAMADART_TEST_OPENMP) {
+    assert(workers_gone(without(attached, loaded_threads)));
+  }
   llama_dart_exit_free(draft_model);
   llama_dart_exit_free(loaded.model);
+  return 0;
+}
+
+int test_device_list(const char *path) {
+  const auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  assert(cpu != nullptr);
+  ggml_backend_dev_t cpu_devices[] = {cpu, nullptr};
+  for (const bool listed_cpu : {false, true}) {
+    auto params = cpu_model_params();
+    params.split_mode = LLAMA_SPLIT_MODE_LAYER;
+    if (listed_cpu) params.devices = cpu_devices;
+
+    std::string log;
+    ggml_log_callback previous_log;
+    void *previous_data;
+    llama_log_get(&previous_log, &previous_data);
+    llama_log_set([](ggml_log_level, const char *line, void *data) {
+      static_cast<std::string *>(data)->append(line);
+    }, &log);
+    fixture loaded = load(path, 4, 4, params);
+    llama_log_set(previous_log, previous_data);
+    assert(log.find("llama_model_loader: loaded meta data") != std::string::npos);
+    assert((log.find("using device CPU") != std::string::npos) == listed_cpu);
+
+    const thread_set loaded_threads = live_threads();
+    assert(llama_dart_context_attach_threadpool(loaded.context, 50) == 1);
+    const thread_set attached = live_threads();
+    if (LLAMADART_TEST_OPENMP) {
+      ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size());
+      check_openmp_decodes(loaded, attached.size() + 3);
+    } else {
+      ASSERT_EXACT_THREADS(attached.size() == loaded_threads.size() + 3);
+      const auto extra = without(decode_sampled(loaded, kDecodes), attached);
+      if (listed_cpu) {
+        ASSERT_EXACT_THREADS(!extra.empty());
+        ASSERT_EXACT_THREADS(workers_gone(extra));
+      } else {
+        ASSERT_EXACT_THREADS(extra.empty());
+        ASSERT_EXACT_THREADS(settles_to(attached));
+      }
+    }
+
+    take_events();
+    llama_dart_exit_free(loaded.context);
+    assert(take_events() == (std::vector<int32_t>{1, 2}));
+    if (!LLAMADART_TEST_OPENMP) {
+      assert(workers_gone(without(attached, loaded_threads)));
+    }
+    llama_dart_exit_free(loaded.model);
+    assert(llama_dart_exit_tracked_count() == 0);
+  }
   return 0;
 }
 
@@ -477,12 +642,14 @@ int test_speculative(const char *path, const char *mtp_path, bool equal) {
 
 int main(int argc, char **argv) {
   assert(argc == 3 || argc == 4);
+  init_backends();
   const std::string scenario = argv[1];
   const char *path = argv[2];
   const char *mtp_path = argc == 4 ? argv[3] : nullptr;
   if (scenario == "attach-equal") return test_attach(path, 4, 4, 3);
   if (scenario == "attach-unequal") return test_attach(path, 4, 2, 3 + 1);
   if (scenario == "disposable") return test_baseline_disposable(path);
+  if (scenario == "device-list") return test_device_list(path);
   if (scenario == "contract") return test_contract(path);
   if (scenario == "owner") return test_owner(path);
   if (scenario == "teardown") return test_teardown(path);

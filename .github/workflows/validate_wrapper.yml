@@ -589,6 +589,18 @@ jobs:
           llamadart_asr_stream_smoke
       - name: Run wrapper contract tests
         run: ctest --test-dir build/wrapper-contract --output-on-failure
+      - name: Run OpenMP threadpool contract tests
+        run: |
+          cmake -S . -B build/threadpool-openmp -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DGGML_NATIVE=OFF -DGGML_OPENMP=ON -DLLAMADART_BUILD_TESTS=ON
+          grep -q '^GGML_OPENMP_ENABLED:INTERNAL=ON$' build/threadpool-openmp/CMakeCache.txt
+          cmake --build build/threadpool-openmp --target llamadart_threadpool_test ggml-cpu
+          cp build/wrapper-contract/exit_teardown_test{_model,_vocabulary_model,_mtp_model}.gguf \
+            build/threadpool-openmp/
+          ctest --test-dir build/threadpool-openmp -N -R llamadart_threadpool_lsan \
+            | grep -q llamadart_threadpool_lsan
+          ctest --test-dir build/threadpool-openmp -R '^llamadart_threadpool_' \
+            -FA '.*' --output-on-failure
       - name: Check that the build identity is reproducible and follows its inputs
         env:
           PINNED: ${{ matrix.upstream == needs.changes.outputs.pinned }}
