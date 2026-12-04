@@ -63,7 +63,7 @@
     {
       "file": "0010-hexagon-startup-rollback.patch",
       "tracking": "https://github.com/leehack/llamadart-native/issues/264",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2499-L2588",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2503-L2592",
       "android_markers": [
         {"library": "libggml-hexagon.so", "text": "startup rollback: dspqueue_close failed"}
       ]

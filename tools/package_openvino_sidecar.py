@@ -13,16 +13,16 @@ import tarfile
 
 from check_glibc_floor import GLIBC_FLOOR
 from mutate_embedded_identity import read_identity
-from openvino_sdk import SHA256, VERSION, sha256
+from openvino_sdk import RELEASE, SHA256, VERSION, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "libllamadart-openvino.so"
-RUNTIME = "libopenvino.so.2641"
+RUNTIME = "libopenvino.so.2650"
 MANIFEST = "llamadart-sidecar.json"
 ICD_LICENSE = "licenses/OpenCL-ICD-Loader-LICENSE"
 NOTICE = "licenses/NOTICE.md"
 SDK_LIBS = {
-    RUNTIME: "runtime/lib/intel64/libopenvino.so.2026.4.1",
+    RUNTIME: f"runtime/lib/intel64/libopenvino.so.{RELEASE}",
     "libopenvino_intel_npu_plugin.so": "runtime/lib/intel64/libopenvino_intel_npu_plugin.so",
     "libopenvino_intel_npu_compiler_loader.so": "runtime/lib/intel64/libopenvino_intel_npu_compiler_loader.so",
     "libopenvino_intel_npu_vm_runtime.so": "runtime/lib/intel64/libopenvino_intel_npu_vm_runtime.so",

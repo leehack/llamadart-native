@@ -208,11 +208,11 @@ def case_command(args: argparse.Namespace, name: str, scratch: Path,
         xml.write_text(text)
         return call("refusal", 16, "plugin list: plugins.xml"), canary_dir
     if name == "plugin-directory":
-        injected = sidecar / "openvino-2026.4.1"
+        injected = sidecar / "openvino-2026.5.0"
         injected.mkdir()
         (injected / "plugins.xml").write_text('<ie><plugins><plugin name="CPU" location="libopenvino_intel_cpu_plugin.so"/></plugins></ie>')
         link_or_copy(canary, injected / CPU_PLUGIN)
-        return call("refusal", 16, "plugin directory: openvino-2026.4.1"), canary_dir
+        return call("refusal", 16, "plugin directory: openvino-2026.5.0"), canary_dir
 
     if name in {"sidecar-missing", "plugins-missing"}:
         missing = "libtbb.so.12" if name == "sidecar-missing" else "plugins.xml"
