@@ -67,6 +67,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_sampler_init_reasoning_budget_multi",
     "llama_dart_tokenize",
     "llama_dart_token_to_piece",
+    "llama_dart_model_get_eog_tokens",
     "llama_dart_memory_clear",
     "llama_dart_state_save_file",
     "llama_dart_state_load_file",

@@ -676,6 +676,15 @@ if (LLAMADART_BUILD_TESTS)
     )
     add_test(NAME llamadart_barrier_test COMMAND llamadart_barrier_test)
 
+    add_executable(llamadart_vocab_eog_test tests/vocab_eog_test.cpp)
+    target_compile_features(llamadart_vocab_eog_test PRIVATE cxx_std_17)
+    target_include_directories(llamadart_vocab_eog_test PRIVATE
+        src
+        third_party/llama.cpp/include
+        third_party/llama.cpp/ggml/include
+    )
+    add_test(NAME llamadart_vocab_eog_test COMMAND llamadart_vocab_eog_test)
+
     add_executable(llamadart_vulkan_device_info_test
         tests/vulkan_device_info_test.cpp)
     target_compile_features(llamadart_vulkan_device_info_test PRIVATE cxx_std_17)
@@ -824,6 +833,20 @@ if (LLAMADART_BUILD_TESTS)
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_exit_teardown_barrier-dry-wait PROPERTIES
         FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+    set(exit_teardown_eog_model
+        "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_eog_model.gguf")
+    add_test(NAME llamadart_exit_teardown_make-eog-model
+        COMMAND llamadart_exit_teardown_test make-eog-model
+            "${exit_teardown_eog_model}")
+    set_tests_properties(llamadart_exit_teardown_make-eog-model
+        PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_eog_model)
+    foreach(scenario model-eog-tokens model-eog-teardown-wait model-eog-barrier)
+        add_test(NAME llamadart_exit_teardown_${scenario}
+            COMMAND llamadart_exit_teardown_test ${scenario}
+                "${exit_teardown_eog_model}")
+        set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+            FIXTURES_REQUIRED llamadart_exit_teardown_eog_model TIMEOUT 30)
+    endforeach()
     if (LLAMADART_HAS_REASONING_BUDGET_MULTI)
         add_test(NAME llamadart_exit_teardown_reasoning-budget
             COMMAND llamadart_exit_teardown_test reasoning-budget
@@ -1091,6 +1114,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test llamadart_file_sha256_test
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
+            llamadart_vocab_eog_test
             llamadart_fit_api_test llamadart_device_memory_test)
         if (MSVC)
             target_compile_options(${test_target} PRIVATE /UNDEBUG)

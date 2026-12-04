@@ -6,6 +6,7 @@
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_tts_test_hooks.h"
+#include "llama_dart_vocab_test_hooks.h"
 #include "llama_dart_wrapper.h"
 
 #include "grammar_top_k_fixture.h"
@@ -3228,6 +3229,133 @@ int test_barrier_grammar(const char *path) {
   return 0;
 }
 
+// Besides </s>, llama.cpp counts these pieces as end of generation.
+const llama_token kImEndToken = 240;
+const llama_token kEndOfTextToken = 250;
+constexpr std::initializer_list<vocabulary_piece_override> kEogPieces = {
+    {kImEndToken, "<|im_end|>", LLAMA_TOKEN_TYPE_CONTROL},
+    {kEndOfTextToken, "<|endoftext|>", LLAMA_TOKEN_TYPE_CONTROL},
+};
+
+llama_model *load_vocabulary(const char *path, bool tracked) {
+  llama_backend_init();
+  auto params = llama_model_default_params();
+  params.vocab_only = true;
+  llama_model *model = tracked ? llama_dart_model_load_from_file(path, params)
+                               : llama_model_load_from_file(path, params);
+  assert(model != nullptr);
+  return model;
+}
+
+// The guarded read returns what the unguarded per-token loop finds.
+int test_model_eog_tokens(const char *path) {
+  llama_model *model = load_vocabulary(path, true);
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+  std::vector<llama_token> expected;
+  for (llama_token token = 0; token < n_vocab; ++token) {
+    if (llama_vocab_is_eog(vocab, token)) {
+      expected.push_back(token);
+    }
+  }
+  assert((expected == std::vector<llama_token>{2, kImEndToken,
+                                               kEndOfTextToken}));
+  const int32_t count = static_cast<int32_t>(expected.size());
+
+  int32_t vocab_size = -5;
+  assert(llama_dart_model_get_eog_tokens(model, &vocab_size, nullptr, 0) ==
+         count);
+  assert(vocab_size == n_vocab);
+  assert(llama_dart_last_error() == nullptr);
+
+  const llama_token guard = -7;
+  for (int32_t capacity : {1, count, count + 2}) {
+    std::vector<llama_token> buffer(capacity + 2, guard);
+    vocab_size = -5;
+    assert(llama_dart_model_get_eog_tokens(model, &vocab_size, buffer.data(),
+                                           capacity) == count);
+    assert(vocab_size == n_vocab);
+    const int32_t copied = std::min(capacity, count);
+    assert(std::equal(expected.begin(), expected.begin() + copied,
+                      buffer.begin()));
+    assert(std::all_of(buffer.begin() + copied, buffer.end(),
+                       [&](llama_token token) { return token == guard; }));
+  }
+  assert(llama_dart_model_get_eog_tokens(model, nullptr, nullptr, 0) == count);
+
+  llama_token token = guard;
+  vocab_size = -5;
+  assert(llama_dart_model_get_eog_tokens(nullptr, &vocab_size, &token, 1) ==
+         -1);
+  assert(llama_dart_model_get_eog_tokens(model, &vocab_size, &token, -1) ==
+         -1);
+  assert(llama_dart_model_get_eog_tokens(model, &vocab_size, nullptr, 1) ==
+         -1);
+  assert(vocab_size == -5 && token == guard);
+  assert(llama_dart_last_error() == nullptr);
+
+  assert(calls_in_flight_ended());
+  return 0;
+}
+
+std::atomic<bool> g_eog_scan_resumed{false};
+
+void free_eog_model(void *object) {
+  if (!g_eog_scan_resumed.load()) {
+    fprintf(stderr, "teardown freed the model during the EOG scan\n");
+    _Exit(EXIT_FAILURE);
+  }
+  llama_model_free(static_cast<llama_model *>(object));
+  record("eog-model");
+}
+
+// Teardown begins inside the scan and waits for it past the settle time
+// before freeing the model. The call ends after teardown, so it never
+// returns; the teardown thread ends the process.
+void start_teardown_from_eog_scan() {
+  llama_dart_exit_set_wait_ms(2000);
+  std::thread([] {
+    llama_dart_exit_teardown();
+    const std::vector<std::string> freed = recorded();
+    assert(freed == std::vector<std::string>{"eog-model"});
+    std::_Exit(0);
+  }).detach();
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  g_eog_scan_resumed = true;
+}
+
+int test_model_eog_teardown_wait(const char *path) {
+  llama_model *model = load_vocabulary(path, false);
+  assert(llama_dart_exit_track(model, free_eog_model,
+                               LLAMA_DART_EXIT_STAGE_MODEL));
+  llama_dart_test_set_model_eog_tokens_hook(start_teardown_from_eog_scan);
+  llama_dart_model_get_eog_tokens(model, nullptr, nullptr, 0);
+  assert(false);
+  return 1;
+}
+
+void throw_from_eog_scan() { throw std::runtime_error("eog scan failed"); }
+
+// An exception inside the scan is caught and reported, and the model stays
+// usable for the next read.
+int test_model_eog_barrier(const char *path) {
+  llama_model *model = load_vocabulary(path, true);
+  llama_token token = -7;
+  int32_t vocab_size = -5;
+  llama_dart_test_set_model_eog_tokens_hook(throw_from_eog_scan);
+  assert(llama_dart_model_get_eog_tokens(model, &vocab_size, &token, 1) ==
+         kExceptionStatus);
+  assert(llama_dart_last_error() != nullptr);
+  assert(strstr(llama_dart_last_error(), "eog scan failed") != nullptr);
+  llama_dart_test_set_model_eog_tokens_hook(nullptr);
+  assert(llama_dart_model_get_eog_tokens(model, &vocab_size, &token, 1) == 3);
+  assert(token == 2 && vocab_size == llama_vocab_n_tokens(
+                                         llama_model_get_vocab(model)));
+  assert(llama_dart_last_error() == nullptr);
+  assert(calls_in_flight_ended());
+  return 0;
+}
+
 std::atomic<int> g_eval_failure{0};
 
 // A graph evaluation callback that throws on request, as a backend does when
@@ -4209,6 +4337,18 @@ int main(int argc, char **argv) {
     }
     if (scenario == "barrier-dry-wait") {
       return test_dry_teardown_waits(first);
+    }
+    if (scenario == "make-eog-model") {
+      return make_model(first, false, true, false, false, kEogPieces);
+    }
+    if (scenario == "model-eog-tokens") {
+      return test_model_eog_tokens(first);
+    }
+    if (scenario == "model-eog-teardown-wait") {
+      return test_model_eog_teardown_wait(first);
+    }
+    if (scenario == "model-eog-barrier") {
+      return test_model_eog_barrier(first);
     }
     if (scenario == "model-barrier") {
       return test_model_barrier(first);
