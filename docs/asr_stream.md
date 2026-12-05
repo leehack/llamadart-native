@@ -35,9 +35,9 @@ contract (`llama_dart_wrapper.h`, "What teardown waits for"):
 So the session owns the decode and the greedy sampling, and a `step` is one
 bounded unit of work: at most one step of audio from the queue to the model
 (320 ms, or one 960 ms chunk), one upstream step, and when that returns rows,
-one `llama_decode` and one sample. It is a single call in flight, which bounds
+one decode and one sample. It is a single call in flight, which bounds
 teardown and cancel latency. On `TOKEN_DELAY` (Voxtral Realtime), the first
-producing step decodes the 39-row prefix in one `llama_decode` (~0.69 s on an
+producing step decodes the 39-row prefix in one batch (~0.69 s on an
 M4 Max CPU); on a ~3x slower CPU that single prefill can approach or exceed the
 2 s teardown wait (splitting that prefix decode is deferred).
 
