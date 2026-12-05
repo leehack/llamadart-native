@@ -851,8 +851,19 @@ static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
   };
   std::vector<llama_token> drafted;
 
+  static unsigned internal_accepts = 0;
+  internal_accepts = 0;
+  llama_dart_test_speculative_set_internal_accept_hook(
+      [] { ++internal_accepts; });
+  const std::vector<llama_token> no_match = {1, 3, 4, 5};
+  auto *speculative = session({}, false, no_match);
+  assert(ngram_draft(speculative, no_match, drafted) == 0);
+  assert(drafted.empty() && !speculative->has_last_draft);
+  assert(internal_accepts == 0);
+  llama_dart_speculative_free(speculative);
+
   auto prompt = kDraftPrompt;
-  auto *speculative = session({}, true, prompt);
+  speculative = session({}, true, prompt);
   assert(ngram_draft(speculative, prompt, drafted) == 4);
   assert((drafted == std::vector<llama_token>{43, 44, 45, 46}));
   llama_dart_speculative_free(speculative);
@@ -877,6 +888,8 @@ static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
   speculative = session({}, true, prompt);
   assert(ngram_draft(speculative, prompt, drafted) == 0);
   assert(!speculative->has_last_draft);
+  assert(internal_accepts == 1);
+  llama_dart_test_speculative_set_internal_accept_hook(nullptr);
   // The key comes round again, now followed by an unsuppressed token, but the
   // zero acceptance recorded for it leaves nothing to draft.
   auto unsuppressed = kDraftPrompt;
@@ -914,6 +927,35 @@ static void test_draft_bias(const char *eog_model_path) {
   std::puts("draft-simple and n-gram draft biases passed");
 }
 
+static void test_draft_bias_short_vocab(const char *target_path,
+                                        const char *draft_path) {
+  llama_backend_init();
+  auto *model = load_cpu_model(target_path);
+  auto *draft_model = load_cpu_model(draft_path);
+  const auto vocab_size = [](const llama_model *m) {
+    return llama_vocab_n_tokens(llama_model_get_vocab(m));
+  };
+  const llama_token target_only_token = vocab_size(draft_model);
+  assert(target_only_token < vocab_size(model));
+
+  const auto params = draft_bias_context_params();
+  auto *target = llama_init_from_model(model, params);
+  assert(target != nullptr);
+  llama_dart_speculative_params speculative_params{};
+  speculative_params.type_names = "draft-simple";
+  speculative_params.draft_token_max = 4;
+  const llama_logit_bias bias = {target_only_token, 1000.0f};
+  auto *speculative = llama_dart_speculative_init_ext(
+      model, draft_model, target, params, &speculative_params, &bias, 1, false);
+  assert(speculative != nullptr);
+  assert(speculative->draft_sampler_chain == nullptr);
+  llama_dart_speculative_free(speculative);
+  llama_free(target);
+  llama_model_free(draft_model);
+  llama_model_free(model);
+  llama_backend_free();
+}
+
 static void test_mtp_draft_bias(const char *target_path, const char *mtp_path) {
   llama_backend_init();
   auto *model = load_cpu_model(target_path);
@@ -938,6 +980,13 @@ static void test_mtp_draft_bias(const char *target_path, const char *mtp_path) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 4 && std::strcmp(argv[1], "--draft-bias-short-vocab") == 0) {
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+    assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+    test_draft_bias_short_vocab(argv[2], argv[3]);
+    return 0;
+  }
   if (argc >= 3 && std::strcmp(argv[1], "--draft-bias") == 0) {
 #if defined(LLAMADART_TEST_CPU_BACKEND)
     assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);

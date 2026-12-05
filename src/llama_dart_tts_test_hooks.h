@@ -3,6 +3,7 @@
 #if defined(LLAMADART_TESTING)
 
 #include "llama_dart_wrapper.h"
+#include "mtmd.h"
 
 #include <cstdint>
 
@@ -16,7 +17,16 @@
 #define LLAMADART_API LLAMADART_TTS_TEST_HOOK_API
 #endif
 
+struct llama_dart_tts_test_projector {
+  mtmd_gen_audio_type type;
+  bool multilingual;
+};
+
 extern "C" {
+
+// The calling thread borrows the projector facts until cleared with nullptr.
+LLAMADART_API mtmd_context *llama_dart_test_tts_set_projector(
+    llama_dart_tts_test_projector *projector);
 
 // Exercises the real llama_dart_tts_finish_streamed_output with an injected
 // flush status and optional cancellation during flush, then probes both read

@@ -134,10 +134,45 @@ static llama_dart_tts_status llama_dart_tts_mark_cancelled(
   return LLAMA_DART_TTS_STATUS_CANCELLED;
 }
 
+#if defined(LLAMADART_TESTING)
+static thread_local const llama_dart_tts_test_projector *tts_test_projector =
+    nullptr;
+
+extern "C" mtmd_context *llama_dart_test_tts_set_projector(
+    llama_dart_tts_test_projector *projector) {
+  tts_test_projector = projector;
+  return reinterpret_cast<mtmd_context *>(projector);
+}
+
+static bool llama_dart_tts_is_test_projector(const mtmd_context *mtmd) {
+  return tts_test_projector != nullptr &&
+         static_cast<const void *>(tts_test_projector) == mtmd;
+}
+#endif
+
+static mtmd_gen_audio_info
+llama_dart_tts_audio_info(const mtmd_context *mtmd) {
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_tts_is_test_projector(mtmd)) {
+    mtmd_gen_audio_info info{};
+    info.type = tts_test_projector->type;
+    info.sample_rate = 24000;
+    return info;
+  }
+#endif
+  return mtmd_gen_audio_get_info(mtmd);
+}
+
 static llama_dart_tts_model_traits
 llama_dart_tts_traits(const mtmd_context *mtmd,
                       llama_dart_tts_model_type type) {
   llama_dart_tts_model_traits traits;
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_tts_is_test_projector(mtmd)) {
+    traits.multilingual = tts_test_projector->multilingual;
+    return traits;
+  }
+#endif
   traits.speaker_encoder = mtmd_support_audio(mtmd);
 #if LLAMADART_MTMD_HAS_GEN_VOICES
   traits.predefined_voices = mtmd_gen_audio_get_info(mtmd).n_voices > 0;
@@ -3370,7 +3405,7 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     return nullptr;
   }
   const llama_dart_tts_model_type model_type =
-      llama_dart_tts_accepted_model_type(mtmd_gen_audio_get_info(mtmd).type,
+      llama_dart_tts_accepted_model_type(llama_dart_tts_audio_info(mtmd).type,
                                          accepted_model_types);
   const llama_dart_tts_model_traits traits =
       llama_dart_tts_traits(mtmd, model_type);
@@ -3380,7 +3415,11 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     }
     return nullptr;
   }
-  mtmd_helper_gen_audio *generator = mtmd_helper_gen_audio_init(llama, mtmd);
+  mtmd_helper_gen_audio *generator =
+#if defined(LLAMADART_TESTING)
+      llama_dart_tts_is_test_projector(mtmd) ? nullptr :
+#endif
+      mtmd_helper_gen_audio_init(llama, mtmd);
   if (generator == nullptr) {
     if (out_status != nullptr) {
       *out_status = LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR;
@@ -3654,7 +3693,7 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_for_context(
         out_info->struct_size < sizeof(*out_info)) {
       return LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
     }
-    const mtmd_gen_audio_info upstream = mtmd_gen_audio_get_info(mtmd);
+    const mtmd_gen_audio_info upstream = llama_dart_tts_audio_info(mtmd);
     const llama_dart_tts_model_type model_type =
         llama_dart_tts_accepted_model_type(upstream.type, accepted_model_types);
     const llama_dart_tts_model_traits traits =
@@ -4567,6 +4606,14 @@ LLAMADART_API bool llama_dart_speculative_process_batch(
   });
 }
 
+#if defined(LLAMADART_TESTING)
+static thread_local void (*speculative_internal_accept_hook)() = nullptr;
+
+void llama_dart_test_speculative_set_internal_accept_hook(void (*hook)()) {
+  speculative_internal_accept_hook = hook;
+}
+#endif
+
 static int32_t llama_dart_speculative_draft_impl(
     struct llama_dart_speculative *speculative, llama_seq_id seq_id,
     llama_pos n_past, llama_token id_last, const llama_token *prompt,
@@ -4607,6 +4654,11 @@ static int32_t llama_dart_speculative_draft_impl(
   if (count == 0 && limit > 0 && !speculative->draft.empty()) {
     // The draft began with a suppressed token. The caller does not accept a
     // draft of nothing, so accept it here as the target would.
+#if defined(LLAMADART_TESTING)
+    if (speculative_internal_accept_hook != nullptr) {
+      speculative_internal_accept_hook();
+    }
+#endif
     common_speculative_accept(speculative->spec, seq_id, 0);
   }
   speculative->has_last_draft = count > 0;
@@ -5215,12 +5267,19 @@ llama_dart_asr_stream_finish(struct llama_dart_asr_stream *stream) {
 static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
                                          int32_t rows) {
   llama_context *ctx = stream->llama;
-  const float *embd = mtmd_audio_stream_get_output_embd(stream->upstream);
+  const float *embd =
+#if defined(LLAMADART_TESTING)
+      stream->test_input.embeddings != nullptr ? stream->test_input.embeddings :
+#endif
+      mtmd_audio_stream_get_output_embd(stream->upstream);
 #if LLAMADART_HAS_BATCH_EXT
   std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
       llama_batch_ext_init(ctx), llama_batch_ext_free);
   struct batch_ops {
     llama_batch_ext *batch;
+#if defined(LLAMADART_TESTING)
+    bool fail_fill = false;
+#endif
 
     int32_t add_embd(llama_seq_id sequence, llama_embd row) const {
       return llama_batch_ext_add_embd(batch, sequence, row);
@@ -5229,9 +5288,18 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
       return llama_batch_ext_set_pos(batch, idx, pos);
     }
     bool set_output(int32_t idx, bool output) const {
-      return llama_batch_ext_set_output_logits(batch, idx, output);
+      const bool set = llama_batch_ext_set_output_logits(batch, idx, output);
+#if defined(LLAMADART_TESTING)
+      // Leave a decodable batch behind if the caller forgets to discard it.
+      return set && !(fail_fill && output);
+#else
+      return set;
+#endif
     }
   } ops{batch.get()};
+#if defined(LLAMADART_TESTING)
+  ops.fail_fill = stream->test_input.fail_fill;
+#endif
   const size_t n_embd = llama_model_n_embd_inp(llama_get_model(ctx));
   if (batch && !llama_dart_asr_fill_rows(ops, embd, rows, n_embd,
                                        stream->sequence_id, stream->n_past)) {
@@ -5266,6 +5334,20 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
   };
 #endif
 }
+
+#if defined(LLAMADART_TESTING) && LLAMADART_HAS_BATCH_EXT
+int32_t llama_dart_test_asr_decode_rows(
+    llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,
+    const float *embeddings, int32_t rows, bool fail_fill) {
+  llama_dart_asr_stream stream(0, 1);
+  stream.llama = ctx;
+  stream.sequence_id = sequence_id;
+  stream.n_past = n_past;
+  stream.test_input.embeddings = embeddings;
+  stream.test_input.fail_fill = fail_fill;
+  return llama_dart_asr_prepare_decode(&stream, rows)();
+}
+#endif
 
 static llama_dart_asr_stream_status
 llama_dart_asr_step_impl(llama_dart_asr_stream *stream,

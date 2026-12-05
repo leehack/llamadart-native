@@ -29,3 +29,8 @@ struct llama_dart_speculative {
   bool caps_draft_process_outputs = false;
   bool has_last_draft = false;
 };
+
+#if defined(LLAMADART_TESTING)
+extern "C" LLAMADART_API void
+llama_dart_test_speculative_set_internal_accept_hook(void (*hook)());
+#endif

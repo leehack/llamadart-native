@@ -22,6 +22,8 @@ struct llama_dart_asr_test_input {
   int32_t (*push)(void *, const float *, size_t);
   int32_t (*flush)(void *);
   int32_t (*step)(void *);
+  const float *embeddings = nullptr;
+  bool fail_fill = false;
 };
 
 extern "C" {
@@ -31,6 +33,11 @@ LLAMADART_API void
 llama_dart_test_asr_set_hooks(const llama_dart_asr_test_hooks *hooks);
 LLAMADART_API llama_dart_asr_stream *
 llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input);
+#if LLAMADART_HAS_BATCH_EXT
+LLAMADART_API int32_t llama_dart_test_asr_decode_rows(
+    llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,
+    const float *embeddings, int32_t rows, bool fail_fill);
+#endif
 }
 
 #endif

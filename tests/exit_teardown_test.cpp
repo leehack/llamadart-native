@@ -829,7 +829,7 @@ int make_model(
     const char *path, bool is_encoder, bool with_vocabulary = false,
     bool mtp_head = false, bool shared_mtp = false,
     std::initializer_list<vocabulary_piece_override> extra_pieces = {},
-    uint32_t vocab_size = 256) {
+    uint32_t vocab_size = 256, bool with_tts_template = false) {
   const uint32_t context_length = 512;
   const uint32_t embedding_length = shared_mtp && mtp_head ? 64 : 128;
   const uint32_t feed_forward_length = 256;
@@ -844,6 +844,9 @@ int make_model(
   };
   gguf_set_val_str(gguf, "general.architecture", arch.c_str());
   gguf_set_val_str(gguf, "general.name", "llamadart exit teardown test");
+  if (with_tts_template) {
+    gguf_set_val_str(gguf, "tokenizer.chat_template.tts", "{{ messages }}");
+  }
   set_u32("context_length", context_length);
   set_u32("embedding_length", embedding_length);
   set_u32("block_count", block_count);
@@ -1056,6 +1059,55 @@ model_fixture load_model(const char *path, model_options options = {}) {
   return fixture;
 }
 
+#if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
+int test_model_tts_context_info(const char *without_template,
+                                const char *with_template) {
+  const auto check = [](const char *path, uint32_t n_seq_max,
+                        llama_dart_tts_test_projector projector,
+                        llama_dart_tts_model_type type, bool supported) {
+    model_options options;
+    options.cpu_only = true;
+    options.n_seq_max = n_seq_max;
+    const auto fixture = load_model(path, options);
+    auto *mtmd = llama_dart_test_tts_set_projector(&projector);
+    const uint32_t mask = 1u << static_cast<uint32_t>(type);
+    llama_dart_tts_info info{};
+    info.struct_size = sizeof(info);
+    info.capabilities = UINT32_MAX;
+    info.sample_rate = -1;
+    info.channels = -1;
+    const auto status = supported ? LLAMA_DART_TTS_STATUS_OK
+                                  : LLAMA_DART_TTS_STATUS_UNSUPPORTED;
+    assert(llama_dart_tts_get_info_for_context(fixture.context, mtmd, mask,
+                                               &info) == status);
+    assert(info.model_type == type);
+    assert(info.api_version == LLAMA_DART_TTS_API_VERSION);
+    assert((info.capabilities != 0) == supported);
+    assert(info.sample_rate == (supported ? 24000 : 0));
+    assert(info.channels == (supported ? 1 : 0));
+
+    llama_dart_tts_status init_status = LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
+    assert(llama_dart_tts_init_ext(fixture.context, mtmd, mask, &init_status) ==
+           nullptr);
+    // Only pairs that pass the context gate reach the stubbed generator.
+    assert(init_status == (supported ? LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR
+                                     : LLAMA_DART_TTS_STATUS_UNSUPPORTED));
+    llama_dart_test_tts_set_projector(nullptr);
+    llama_dart_exit_free(fixture.context);
+    llama_dart_exit_free(fixture.model);
+  };
+  check(without_template, 1, {MTMD_GEN_AUDIO_TYPE_LFM3A, false},
+        LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO, false);
+  check(with_template, 1, {MTMD_GEN_AUDIO_TYPE_LFM3A, false},
+        LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO, true);
+  check(without_template, 1, {MTMD_GEN_AUDIO_TYPE_CHATTERBOX, true},
+        LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX, false);
+  check(without_template, 2, {MTMD_GEN_AUDIO_TYPE_CHATTERBOX, true},
+        LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX, true);
+  return 0;
+}
+#endif
+
 #if LLAMADART_HAS_BATCH_EXT
 int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
   model_options options;
@@ -1124,30 +1176,21 @@ int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
     assert(llama_dart_decode(ctx, legacy) == 0);
     assert(llama_dart_last_error() == nullptr);
   } else {
-    const std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
-        llama_batch_ext_init(ctx), llama_batch_ext_free);
-    assert(batch != nullptr);
-    struct batch_ops {
-      llama_batch_ext *batch;
-
-      int32_t add_embd(llama_seq_id seq, llama_embd row) const {
-        return llama_batch_ext_add_embd(batch, seq, row);
-      }
-      bool set_pos(int32_t idx, const llama_pos *pos) const {
-        return llama_batch_ext_set_pos(batch, idx, pos);
-      }
-      bool set_output(int32_t idx, bool output) const {
-        return llama_batch_ext_set_output_logits(batch, idx, output);
-      }
-    } ops{batch.get()};
-    assert(llama_dart_asr_fill_rows(ops, embd.data(), rows, width, sequence,
-                                   n_past));
-    assert(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0);
+    assert(llama_dart_test_asr_decode_rows(ctx, sequence, n_past, embd.data(),
+                                          rows, false) == 0);
   }
   const float *actual = llama_get_logits_ith(ctx, -1);
   assert(actual != nullptr);
   assert(std::memcmp(expected.data(), actual, n_vocab * sizeof(float)) == 0);
   assert(llama_memory_seq_pos_max(memory, sequence) == expected_pos);
+  assert(llama_memory_seq_pos_max(memory, 0) == -1);
+
+  if (!null_tokens) {
+    rewind_to_prefix();
+    assert(llama_dart_test_asr_decode_rows(ctx, sequence, n_past, embd.data(),
+                                          rows, true) == -1);
+    assert(llama_memory_seq_pos_max(memory, sequence) == n_past - 1);
+  }
   llama_dart_exit_free(ctx);
   llama_dart_exit_free(fixture.model);
   return 0;
@@ -4485,6 +4528,17 @@ int main(int argc, char **argv) {
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
     }
+    if (scenario == "make-short-vocabulary-model") {
+      return make_model(first, false, true, false, false, {}, 255);
+    }
+#if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
+    if (scenario == "make-tts-template-model") {
+      return make_model(first, false, true, false, false, {}, 256, true);
+    }
+    if (scenario == "model-tts-context-info" && second != nullptr) {
+      return test_model_tts_context_info(first, second);
+    }
+#endif
     if (scenario == "make-grammar-top-k-model") {
       return make_model(first, false, true, false, false,
                         grammar_top_k_pieces, 512);

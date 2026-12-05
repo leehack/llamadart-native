@@ -610,8 +610,10 @@ drive LFM3-Audio and LFM3-Omni speech output. Callers opt in by model type:
 `llama_dart_tts_get_info` and `llama_dart_tts_init` stay Qwen3-only, and
 `llama_dart_tts_get_info_ext` / `llama_dart_tts_init_ext` take a mask that
 names `LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO`. `llama_dart_tts_supported_model_types`
-reports whether the build has it. The wrapper renders `request.text` through the
-model's `tts` chat template with `request.language` and the voice of
+reports whether the build has it. Before `llama_dart_tts_init_ext`, call
+`llama_dart_tts_get_info_for_context` to check the loaded model and projector,
+including whether the model has the required `tts` chat template. The wrapper
+renders `request.text` through that template with `request.language` and the voice of
 `llama_dart_tts_start_with_voice` (`female` or `male`). Speaker references,
 sequence continuation and text/audio interleaving are not exposed. Scope and upstream gaps:
 [docs/lfm3_support.md](docs/lfm3_support.md).
