@@ -851,8 +851,19 @@ static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
   };
   std::vector<llama_token> drafted;
 
+  static unsigned internal_accepts = 0;
+  internal_accepts = 0;
+  llama_dart_test_speculative_set_internal_accept_hook(
+      [] { ++internal_accepts; });
+  const std::vector<llama_token> no_match = {1, 3, 4, 5};
+  auto *speculative = session({}, false, no_match);
+  assert(ngram_draft(speculative, no_match, drafted) == 0);
+  assert(drafted.empty() && !speculative->has_last_draft);
+  assert(internal_accepts == 0);
+  llama_dart_speculative_free(speculative);
+
   auto prompt = kDraftPrompt;
-  auto *speculative = session({}, true, prompt);
+  speculative = session({}, true, prompt);
   assert(ngram_draft(speculative, prompt, drafted) == 4);
   assert((drafted == std::vector<llama_token>{43, 44, 45, 46}));
   llama_dart_speculative_free(speculative);
@@ -877,6 +888,8 @@ static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
   speculative = session({}, true, prompt);
   assert(ngram_draft(speculative, prompt, drafted) == 0);
   assert(!speculative->has_last_draft);
+  assert(internal_accepts == 1);
+  llama_dart_test_speculative_set_internal_accept_hook(nullptr);
   // The key comes round again, now followed by an unsuppressed token, but the
   // zero acceptance recorded for it leaves nothing to draft.
   auto unsuppressed = kDraftPrompt;

@@ -4567,6 +4567,14 @@ LLAMADART_API bool llama_dart_speculative_process_batch(
   });
 }
 
+#if defined(LLAMADART_TESTING)
+static thread_local void (*speculative_internal_accept_hook)() = nullptr;
+
+void llama_dart_test_speculative_set_internal_accept_hook(void (*hook)()) {
+  speculative_internal_accept_hook = hook;
+}
+#endif
+
 static int32_t llama_dart_speculative_draft_impl(
     struct llama_dart_speculative *speculative, llama_seq_id seq_id,
     llama_pos n_past, llama_token id_last, const llama_token *prompt,
@@ -4607,6 +4615,11 @@ static int32_t llama_dart_speculative_draft_impl(
   if (count == 0 && limit > 0 && !speculative->draft.empty()) {
     // The draft began with a suppressed token. The caller does not accept a
     // draft of nothing, so accept it here as the target would.
+#if defined(LLAMADART_TESTING)
+    if (speculative_internal_accept_hook != nullptr) {
+      speculative_internal_accept_hook();
+    }
+#endif
     common_speculative_accept(speculative->spec, seq_id, 0);
   }
   speculative->has_last_draft = count > 0;
