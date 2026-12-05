@@ -108,6 +108,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_tts_last_error",
     "llama_dart_tts_supported_model_types",
     "llama_dart_tts_get_info_ext",
+    "llama_dart_tts_get_info_for_context",
     "llama_dart_tts_init_ext",
     "llama_dart_tts_start_with_voice",
     "llama_dart_tts_start_streaming",

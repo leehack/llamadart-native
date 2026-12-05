@@ -178,8 +178,9 @@ static std::string transcribe(llama_context *context, mtmd_context *mtmd, const 
 int main(int argc, char **argv) {
     const bool use_gpu = argc > 1 && std::strcmp(argv[argc - 1], "--gpu") == 0;
     const int value_argc = argc - (use_gpu ? 1 : 0);
-    if (value_argc != 4) {
-        std::fprintf(stderr, "usage: %s LFM3_AUDIO_MODEL MMPROJ OUTPUT_WAV [--gpu]\n", argv[0]);
+    const bool check_missing_template = value_argc == 6 && std::strcmp(argv[4], "--no-tts-model") == 0;
+    if (value_argc != 4 && !check_missing_template) {
+        std::fprintf(stderr, "usage: %s LFM3_AUDIO_MODEL MMPROJ OUTPUT_WAV [--no-tts-model MODEL] [--gpu]\n", argv[0]);
         return 2;
     }
     if ((llama_dart_tts_supported_model_types() & lfm3_bit) == 0) {
@@ -244,6 +245,51 @@ int main(int argc, char **argv) {
                               LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM)) {
         std::fprintf(stderr, "invalid LFM3-Audio capability metadata\n");
         return 1;
+    }
+    llama_dart_tts_info context_info{};
+    context_info.struct_size = sizeof(context_info);
+    if (llama_dart_tts_get_info_for_context(context.get(), mtmd.get(), qwen3_bit, &context_info) !=
+            LLAMA_DART_TTS_STATUS_UNSUPPORTED ||
+        context_info.model_type != LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN || context_info.capabilities != 0 ||
+        context_info.sample_rate != 0 || context_info.channels != 0) {
+        std::fprintf(stderr, "the context-aware probe accepted LFM3-Audio without its mask bit\n");
+        return 1;
+    }
+    if (llama_dart_tts_get_info_for_context(context.get(), mtmd.get(), lfm3_bit, &context_info) !=
+            LLAMA_DART_TTS_STATUS_OK ||
+        context_info.api_version != info.api_version || context_info.model_type != info.model_type ||
+        context_info.capabilities != info.capabilities || context_info.sample_rate != info.sample_rate ||
+        context_info.channels != info.channels) {
+        std::fprintf(stderr, "the context-aware probe disagreed with LFM3-Audio projector metadata\n");
+        return 1;
+    }
+    if (check_missing_template) {
+        std::unique_ptr<llama_model, decltype(&llama_model_free)> no_tts_model(
+            llama_model_load_from_file(argv[5], model_params), llama_model_free);
+        if (!no_tts_model || llama_model_chat_template(no_tts_model.get(), "tts") != nullptr) {
+            std::fprintf(stderr, "expected a model without a tts template\n");
+            return 1;
+        }
+        std::unique_ptr<llama_context, decltype(&llama_free)> no_tts_context(
+            llama_init_from_model(no_tts_model.get(), context_params), llama_free);
+        if (!no_tts_context) {
+            std::fprintf(stderr, "failed to create a context for the model without a tts template\n");
+            return 1;
+        }
+        if (llama_dart_tts_get_info_for_context(no_tts_context.get(), mtmd.get(), lfm3_bit, &context_info) !=
+                LLAMA_DART_TTS_STATUS_UNSUPPORTED ||
+            context_info.api_version != info.api_version || context_info.model_type != info.model_type ||
+            context_info.capabilities != 0 || context_info.sample_rate != 0 || context_info.channels != 0 ||
+            llama_dart_last_error() != nullptr) {
+            std::fprintf(stderr, "the context-aware probe did not refuse a missing tts template\n");
+            return 1;
+        }
+        std::unique_ptr<llama_dart_tts, decltype(&llama_dart_tts_free)> unsupported(
+            llama_dart_tts_init_ext(no_tts_context.get(), mtmd.get(), lfm3_bit, &status), llama_dart_tts_free);
+        if (unsupported || status != LLAMA_DART_TTS_STATUS_UNSUPPORTED) {
+            std::fprintf(stderr, "init_ext did not refuse a missing tts template\n");
+            return 1;
+        }
     }
     std::unique_ptr<llama_dart_tts, decltype(&llama_dart_tts_free)> tts(
         llama_dart_tts_init_ext(context.get(), mtmd.get(), lfm3_bit, &status), llama_dart_tts_free);

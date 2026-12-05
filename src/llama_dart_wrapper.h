@@ -1390,6 +1390,19 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_ext(
     uint32_t accepted_model_types,
     struct llama_dart_tts_info * out_info);
 
+// Applies init_ext's model-type mask and context checks without creating a
+// session. LFM3_AUDIO requires the model's "tts" template. Chatterbox
+// Multilingual requires n_seq_max >= 2. UNSUPPORTED reports the type as in
+// get_info_ext, with zero capabilities, sample rate and channels.
+// NULL llama, mtmd or out_info, or a too-small out_info->struct_size, returns
+// INVALID_ARGUMENT and leaves out_info untouched. Returns UPSTREAM_ERROR on a
+// caught exception. Blocks after exit teardown.
+LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_for_context(
+    const struct llama_context * llama,
+    const struct mtmd_context * mtmd,
+    uint32_t accepted_model_types,
+    struct llama_dart_tts_info * out_info);
+
 // LFM3_AUDIO also needs the model's "tts" chat template, else UNSUPPORTED.
 LLAMADART_API struct llama_dart_tts * llama_dart_tts_init_ext(
     struct llama_context * llama,

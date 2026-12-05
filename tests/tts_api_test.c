@@ -9,6 +9,42 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void test_context_probe_invalid_arguments(uint32_t accepted_types) {
+    // MSVC's default C mode lacks max_align_t. Neither handle may be dereferenced.
+    union {
+        long long integer;
+        long double floating;
+        void *object;
+        void (*function)(void);
+    } placeholder;
+    const struct llama_context *llama = (const struct llama_context *)&placeholder;
+    const struct mtmd_context *mtmd = (const struct mtmd_context *)&placeholder;
+    struct llama_dart_tts_info info;
+    unsigned char before[sizeof(info)];
+    memset(&info, 0x5a, sizeof(info));
+    info.struct_size = sizeof(info);
+    memcpy(before, &info, sizeof(info));
+
+    assert(llama_dart_tts_get_info_for_context(NULL, mtmd, accepted_types, &info) ==
+           LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT);
+    assert(memcmp(&info, before, sizeof(info)) == 0);
+    assert(llama_dart_last_error() == NULL);
+    assert(llama_dart_tts_get_info_for_context(llama, NULL, accepted_types, &info) ==
+           LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT);
+    assert(memcmp(&info, before, sizeof(info)) == 0);
+    assert(llama_dart_last_error() == NULL);
+    assert(llama_dart_tts_get_info_for_context(llama, mtmd, accepted_types, NULL) ==
+           LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT);
+    assert(llama_dart_last_error() == NULL);
+
+    info.struct_size = sizeof(info) - 1;
+    memcpy(before, &info, sizeof(info));
+    assert(llama_dart_tts_get_info_for_context(llama, mtmd, accepted_types, &info) ==
+           LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT);
+    assert(memcmp(&info, before, sizeof(info)) == 0);
+    assert(llama_dart_last_error() == NULL);
+}
+
 int main(void) {
     assert(llama_dart_tts_api_version() == LLAMA_DART_TTS_API_VERSION);
 
@@ -97,6 +133,7 @@ int main(void) {
     assert(LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM == 8u);
 
     const uint32_t all_types = qwen3 | lfm3 | soprano | chatterbox | pocket;
+    test_context_probe_invalid_arguments(all_types);
     int32_t voice_count = -1;
     assert(llama_dart_tts_get_voice_count(NULL, all_types, &voice_count) == LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT);
     assert(voice_count == -1);

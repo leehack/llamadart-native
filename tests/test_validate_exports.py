@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 128)
-        self.assertEqual(len(required), 128)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 129)
+        self.assertEqual(len(required), 129)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -88,7 +88,7 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 128 required export(s)', diagnostics)
+        self.assertIn('Validated 129 required export(s)', diagnostics)
 
     def test_every_openvino_owner_export_is_required(self):
         for name in ("api_version", "probe", "open"):
@@ -128,6 +128,14 @@ class ValidateExportsTests(unittest.TestCase):
 
     def test_speculative_draft_bias_init_is_required(self):
         symbol = 'llama_dart_speculative_init_ext'
+        self.assertIn(symbol, validate_exports.DEFAULT_REQUIRED_SYMBOLS)
+        result, diagnostics = self.validate_synthetic_exports(
+            s for s in validate_exports.DEFAULT_REQUIRED_SYMBOLS if s != symbol)
+        self.assertEqual(result, 1, diagnostics)
+        self.assertIn(f'  - {symbol}\n', diagnostics)
+
+    def test_context_aware_tts_probe_is_required(self):
+        symbol = 'llama_dart_tts_get_info_for_context'
         self.assertIn(symbol, validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         result, diagnostics = self.validate_synthetic_exports(
             s for s in validate_exports.DEFAULT_REQUIRED_SYMBOLS if s != symbol)

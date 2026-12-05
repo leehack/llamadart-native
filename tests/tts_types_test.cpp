@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 namespace {
 
@@ -268,6 +269,31 @@ void language_is_checked_against_the_capability() {
   assert(llama_dart_tts_language_supported(kLanguage, ""));
 }
 
+void context_requirements_follow_the_generator() {
+  const auto lfm3 = LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO;
+  const auto chatterbox = LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX;
+  llama_dart_tts_model_traits multilingual;
+  multilingual.multilingual = true;
+
+  for (const bool has_template : {false, true}) {
+    for (const uint32_t sequences : {0u, 1u, 2u, 4u}) {
+      const llama_dart_tts_context_requirements context{has_template, sequences};
+      assert(llama_dart_tts_context_supported(lfm3, {}, context) == has_template);
+      assert(llama_dart_tts_context_supported(chatterbox, multilingual, context) ==
+             (sequences >= 2));
+      for (const auto type : {LLAMA_DART_TTS_MODEL_TYPE_QWEN3,
+                              LLAMA_DART_TTS_MODEL_TYPE_SOPRANO, chatterbox,
+                              LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS}) {
+        assert(llama_dart_tts_context_supported(type, {}, context));
+      }
+      assert(!llama_dart_tts_context_supported(LLAMA_DART_TTS_MODEL_TYPE_NONE,
+                                               {}, context));
+      assert(!llama_dart_tts_context_supported(LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN,
+                                               {}, context));
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -282,5 +308,6 @@ int main() {
   capabilities_are_exact_per_model_type();
   a_generator_the_caller_did_not_accept_has_no_capabilities();
   language_is_checked_against_the_capability();
+  context_requirements_follow_the_generator();
   return 0;
 }
