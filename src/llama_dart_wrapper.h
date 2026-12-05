@@ -1501,6 +1501,34 @@ LLAMADART_API struct llama_dart_speculative * llama_dart_speculative_init(
     struct llama_context_params context_params,
     const struct llama_dart_speculative_params * params);
 
+// llama_dart_speculative_init with draft-side logit biases, so that drafts
+// avoid tokens the target is biased against (docs/v111_1_wrapper_rebuild.md).
+// llama_dart_speculative_init is this function with (NULL, 0, false).
+//
+// logit_bias may be NULL only when n_logit_bias is 0. Duplicate tokens add
+// up; -INFINITY dominates a finite bias on the same token. ignore_eos biases
+// every end-of-generation token of the target vocabulary to -INFINITY. Returns
+// NULL without touching target_context for a negative n_logit_bias, a NULL
+// logit_bias with a positive n_logit_bias, a token outside the target
+// vocabulary, a NaN or +INFINITY bias, or biases that add up to +INFINITY.
+//
+// draft-simple, draft-mtp, draft-eagle3, draft-dflash and draft-dspark apply
+// every bias in the draft context's backend sampler. Every strategy also cuts
+// a draft before its first -INFINITY token, which is all that the n-gram
+// strategies, draft-dflash2 and draft-lilicorr apply, as do the others where
+// the draft context takes no backend sampler (LLAMA_SPLIT_MODE_TENSOR). A
+// draft cut to nothing is accepted as zero tokens on return, so
+// llama_dart_speculative_draft returns 0 and needs no accept.
+LLAMADART_API struct llama_dart_speculative * llama_dart_speculative_init_ext(
+    struct llama_model * target_model,
+    struct llama_model * draft_model,
+    struct llama_context * target_context,
+    struct llama_context_params context_params,
+    const struct llama_dart_speculative_params * params,
+    const struct llama_logit_bias * logit_bias,
+    int32_t n_logit_bias,
+    bool ignore_eos);
+
 LLAMADART_API void llama_dart_speculative_free(
     struct llama_dart_speculative * speculative);
 

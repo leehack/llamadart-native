@@ -3356,6 +3356,59 @@ int test_model_eog_barrier(const char *path) {
   return 0;
 }
 
+// A model read after teardown blocks even with invalid arguments, since the
+// call is admitted before they are checked.
+int test_model_eog_after_teardown() {
+  llama_dart_exit_teardown();
+  static std::atomic<bool> returned{false};
+  std::thread([] {
+    llama_dart_model_get_eog_tokens(nullptr, nullptr, nullptr, 0);
+    returned = true;
+  }).detach();
+  sleep_ms(300);
+  assert(!returned.load());
+  std::_Exit(0);
+}
+
+llama_dart_speculative *init_draft_bias_speculative(model_fixture &fixture) {
+  llama_dart_speculative_params params{};
+  params.type_names = "draft-simple";
+  params.draft_token_max = 4;
+  params.draft_min_probability = 0.0f;
+  const llama_logit_bias biases[] = {{7, 1000.0f}, {2, 1000.0f}};
+  auto *speculative = llama_dart_speculative_init_ext(
+      fixture.model, fixture.model, fixture.context,
+      llama_context_default_params(), &params, biases, 2, true);
+  assert(speculative != nullptr);
+  clear_memory(fixture);
+  assert(llama_dart_decode(fixture.context, prompt(fixture)) == 0);
+  assert(llama_dart_speculative_process_batch(speculative, prompt(fixture)));
+  llama_token drafted = LLAMA_TOKEN_NULL;
+  assert(llama_dart_speculative_draft(
+             speculative, 0, static_cast<llama_pos>(fixture.tokens.size()), 6,
+             fixture.tokens.data(), static_cast<int32_t>(fixture.tokens.size()),
+             1, &drafted, 1) == 1);
+  assert(drafted == 7);
+  return speculative;
+}
+
+// The draft context's bias sampler is detached and freed with its session,
+// whether the session is freed or torn down.
+int test_model_speculative_draft_bias(const char *path) {
+  static model_fixture fixture;
+  fixture = load_model(path);
+  llama_dart_speculative *speculative = init_draft_bias_speculative(fixture);
+  llama_dart_speculative_accept(speculative, 0, 1);
+  llama_dart_speculative_free(speculative);
+  assert(llama_dart_exit_tracked_count() == 2);
+
+  init_draft_bias_speculative(fixture);
+  assert(llama_dart_exit_tracked_count() == 3);
+  llama_dart_exit_teardown();
+  assert(llama_dart_exit_tracked_count() == 0);
+  return 0;
+}
+
 std::atomic<int> g_eval_failure{0};
 
 // A graph evaluation callback that throws on request, as a backend does when
@@ -4276,6 +4329,9 @@ int main(int argc, char **argv) {
   if (scenario == "exit-in-flight") {
     return test_exit_in_flight();
   }
+  if (scenario == "eog-after-teardown") {
+    return test_model_eog_after_teardown();
+  }
   if (scenario == "exit-late-calls") {
     return test_exit_late_calls();
   }
@@ -4349,6 +4405,9 @@ int main(int argc, char **argv) {
     }
     if (scenario == "model-eog-barrier") {
       return test_model_eog_barrier(first);
+    }
+    if (scenario == "model-speculative-draft-bias") {
+      return test_model_speculative_draft_bias(first);
     }
     if (scenario == "model-barrier") {
       return test_model_barrier(first);

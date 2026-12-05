@@ -761,7 +761,8 @@ if (LLAMADART_BUILD_TESTS)
     )
     foreach(scenario process-type dispose order repeat in-flight nested settle timeout
             idle-wait own-call blocked exit exit-in-flight late-static
-            free-in-flight free-timeout barrier-free barrier-free-idle)
+            free-in-flight free-timeout barrier-free barrier-free-idle
+            eog-after-teardown)
         add_test(NAME llamadart_exit_teardown_${scenario}
             COMMAND llamadart_exit_teardown_test ${scenario})
     endforeach()
@@ -976,6 +977,17 @@ if (LLAMADART_BUILD_TESTS)
                 PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model)
         endforeach()
+        add_test(NAME llamadart_speculative_draft_bias
+            COMMAND llamadart_speculative_api_test --draft-bias
+                "${exit_teardown_eog_model}")
+        set_tests_properties(llamadart_speculative_draft_bias PROPERTIES
+            FIXTURES_REQUIRED llamadart_exit_teardown_eog_model TIMEOUT 60)
+        add_test(NAME llamadart_exit_teardown_model-speculative-draft-bias
+            COMMAND llamadart_exit_teardown_test model-speculative-draft-bias
+                "${exit_teardown_eog_model}")
+        set_tests_properties(llamadart_exit_teardown_model-speculative-draft-bias
+            PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_eog_model
+            TIMEOUT 60)
         add_test(NAME llamadart_speculative_target_preservation
             COMMAND llamadart_speculative_api_test "${exit_teardown_vocabulary_model}")
         set_tests_properties(llamadart_speculative_target_preservation PROPERTIES
@@ -1003,6 +1015,12 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_owner_mtp_model_test PROPERTIES
                 FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
                 TIMEOUT 30)
+            add_test(NAME llamadart_speculative_mtp_draft_bias
+                COMMAND llamadart_speculative_api_test --draft-bias
+                    "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")
+            set_tests_properties(llamadart_speculative_mtp_draft_bias PROPERTIES
+                FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
+                TIMEOUT 60)
             add_test(NAME llamadart_speculative_mtp_rollback
                 COMMAND llamadart_speculative_api_test
                     "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")

@@ -4,7 +4,9 @@
 #include "speculative.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -274,4 +276,85 @@ inline void llama_dart_apply_speculative_draft_output_limits(
   if (backend_sampling) {
     context_params.n_outputs_max_per_seq = block_outputs;
   }
+}
+
+// Strategies whose draft tokens come from the draft context's logits, which a
+// backend sampler on that context can bias. DFlash2 and LiliCorr read their
+// candidates from h_nextn, and the n-gram strategies have no draft context.
+inline bool llama_dart_speculative_supports_draft_logit_sampler(
+    const std::vector<common_speculative_type> &types) {
+  return std::any_of(types.begin(), types.end(), [](common_speculative_type type) {
+    return type == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE ||
+           type == COMMON_SPECULATIVE_TYPE_DRAFT_MTP ||
+           type == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 ||
+           type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
+           type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
+  });
+}
+
+// Validates caller biases against the target vocabulary and merges them with
+// the suppressed end-of-generation tokens into sorted, unique, nonzero
+// entries, because the backend logit-bias sampler asserts each token is in
+// range and writes duplicate rows racily on a GPU. Duplicates add up, and
+// -INFINITY dominates any finite bias. out_suppressed receives the sorted
+// tokens biased to -INFINITY. Returns false, writing nothing, for a negative
+// count, missing entries, an out-of-range token, a NaN or +INFINITY bias, or
+// finite biases that add up to +INFINITY.
+inline bool llama_dart_normalize_speculative_logit_bias(
+    const llama_logit_bias *entries, int32_t count, int32_t target_vocab_size,
+    const std::vector<llama_token> &eog_tokens,
+    std::vector<llama_logit_bias> &out_merged,
+    std::vector<llama_token> &out_suppressed) {
+  if (count < 0 || (count > 0 && entries == nullptr)) {
+    return false;
+  }
+  std::map<llama_token, float> merged;
+  for (int32_t i = 0; i < count; ++i) {
+    const llama_logit_bias &entry = entries[i];
+    if (entry.token < 0 || entry.token >= target_vocab_size ||
+        std::isnan(entry.bias) || entry.bias == INFINITY) {
+      return false;
+    }
+    auto inserted = merged.emplace(entry.token, entry.bias);
+    if (inserted.second) {
+      continue;
+    }
+    float &bias = inserted.first->second;
+    bias = bias == -INFINITY || entry.bias == -INFINITY ? -INFINITY
+                                                         : bias + entry.bias;
+    if (bias == INFINITY) {
+      return false;
+    }
+  }
+  for (const llama_token token : eog_tokens) {
+    merged[token] = -INFINITY;
+  }
+  out_merged.clear();
+  out_suppressed.clear();
+  for (const auto &entry : merged) {
+    if (entry.second == 0.0f) {
+      continue;
+    }
+    out_merged.push_back({entry.first, entry.second});
+    if (entry.second == -INFINITY) {
+      out_suppressed.push_back(entry.first);
+    }
+  }
+  return true;
+}
+
+// The length of the longest prefix of the first limit draft tokens that
+// contains no suppressed token. suppressed is sorted.
+inline int32_t llama_dart_truncate_suppressed_draft(
+    const std::vector<llama_token> &draft,
+    const std::vector<llama_token> &suppressed, int32_t limit) {
+  const int32_t end =
+      std::min(static_cast<int32_t>(draft.size()), std::max(0, limit));
+  for (int32_t i = 0; i < end; ++i) {
+    if (std::binary_search(suppressed.begin(), suppressed.end(),
+                           draft[static_cast<size_t>(i)])) {
+      return i;
+    }
+  }
+  return end;
 }

@@ -37,9 +37,73 @@ int32_t llama_dart_model_get_eog_tokens(const struct llama_model * model,
 `llamadart_exit_teardown_test` compare it with the per-token loop on a
 generated vocabulary with three end-of-generation tokens, hold teardown on an
 in-flight scan, and catch an exception thrown inside it.
+`eog-after-teardown` checks that a call after teardown blocks even with a
+`NULL` model.
+
+## Draft-side logit biases (#230)
+
+A target that suppresses end-of-generation tokens, or carries other logit
+biases, rejects every draft token the biases rule out, yet the drafter keeps
+proposing them: `common_params_speculative` has no bias, and each upstream
+drafter builds its own sampler. `struct llama_dart_speculative_params` has no
+`struct_size`, so it cannot grow; the biases come through a new entry point.
+
+```c
+struct llama_dart_speculative * llama_dart_speculative_init_ext(
+    struct llama_model * target_model, struct llama_model * draft_model,
+    struct llama_context * target_context,
+    struct llama_context_params context_params,
+    const struct llama_dart_speculative_params * params,
+    const struct llama_logit_bias * logit_bias, int32_t n_logit_bias,
+    bool ignore_eos);
+```
+
+- `llama_dart_speculative_init` is this call with `(NULL, 0, false)` and
+  behaves as before.
+- Biases are validated against the target vocabulary before anything is
+  created: a negative count, `NULL` entries with a positive count, an
+  out-of-range token, a NaN or `+INFINITY` bias, or biases that add up to
+  `+INFINITY` return `NULL` and leave the target untouched. Duplicates add up,
+  `-INFINITY` dominates a finite bias, and `ignore_eos` sets every
+  `llama_vocab_is_eog` token of the target to `-INFINITY`, over any caller
+  bias, as target sampling and the WebGPU bridge's `ignoreEos` do. The merged
+  list is sorted and unique, since `llama_sampler_init_logit_bias` asserts
+  each token is in range and a GPU writes duplicate rows racily.
+- draft-simple, draft-mtp, draft-eagle3, draft-dflash and draft-dspark sample
+  draft tokens from the draft context's logits. The session attaches a backend
+  chain `[logit_bias, top_k(10)]` to the draft context's sequence 0, replacing
+  the top-k chain upstream attaches with `backend_sampling`; tokens past a
+  shorter draft vocabulary are dropped from it. Block drafters get
+  `n_outputs_max_per_seq` for the whole block, as with `backend_sampling`.
+  The session owns the chain: freeing it detaches the chain before
+  `common_speculative_free` (whose drafters detach sequence 0) and frees it
+  after.
+- Every strategy cuts a draft before its first `-INFINITY` token. That is all
+  the n-gram strategies, draft-dflash2 and draft-lilicorr get, since their
+  drafts do not come from logits, and all the others get where the draft
+  context refuses a backend sampler (`LLAMA_SPLIT_MODE_TENSOR`). A draft cut
+  to nothing is accepted as zero tokens inside `llama_dart_speculative_draft`,
+  as a target rejection would be, because the caller accepts nothing after a
+  draft of 0.
+- The target stays authoritative: a draft token that slips through is still
+  verified, including by the non-finite selection guard
+  (`docs/sampler_selection_guard.md`).
+
+`--draft-bias` of `llamadart_speculative_api_test` checks on generated models
+that a `+1000` bias makes a token the draft-simple and MTP draft (with and
+without `backend_sampling`), `-INFINITY` removes the natural draft, and
+`ignore_eos` removes end-of-generation tokens over a caller bias; that invalid
+biases leave the target empty; and that n-gram drafts are cut before
+suppressed tokens, a draft cut to nothing recording zero acceptance. The
+`model-speculative-draft-bias` teardown scenario frees a biased session both
+directly and by teardown; the macOS lanes run it on Metal. Not covered:
+eagle3, dflash and dspark models, and Vulkan or CUDA, which stay a release
+qualification gate.
 
 ## Consumer ABI delta
 
-127 required exports (was 126). A binding resolves
-`llama_dart_model_get_eog_tokens` as optional and keeps its per-token read for
-older runtimes.
+128 required exports (was 126): `llama_dart_model_get_eog_tokens` and
+`llama_dart_speculative_init_ext`. A binding resolves both as optional. Without
+the first it keeps its per-token read; without the second it calls
+`llama_dart_speculative_init`, whose drafts the target still verifies, so only
+draft acceptance suffers.

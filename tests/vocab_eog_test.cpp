@@ -60,6 +60,10 @@ void test_counts_and_order() {
   scan no_size = run(16, eog, 3, true, false);
   assert(no_size.result == 3 && no_size.vocab_size == kUntouched);
 
+  scan last = run(16, {15}, 1);
+  assert(last.result == 1);
+  assert((last.tokens == std::vector<llama_token>{15, kGuard, kGuard}));
+
   scan empty = run(0, eog, 3);
   assert(empty.result == 0 && empty.vocab_size == 0);
   assert(empty.tokens == std::vector<llama_token>(5, kGuard));
