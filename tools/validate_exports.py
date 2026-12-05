@@ -131,6 +131,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_mtmd_eval_callback",
     "llama_dart_mtmd_encode_chunk_cancellable",
     "llama_dart_speculative_init",
+    "llama_dart_speculative_init_ext",
     "llama_dart_speculative_free",
     "llama_dart_speculative_get_draft_context",
     "llama_dart_speculative_need_embd_nextn",

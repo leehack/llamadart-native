@@ -17,6 +17,10 @@ struct llama_dart_speculative {
   llama_context *ctx_dft = nullptr;
   std::shared_ptr<llama_dart_threadpool_set> threadpools;
   common_speculative *spec = nullptr;
+  // Attached to ctx_dft at sequence 0 and owned here, so it is detached
+  // before common_speculative_free and freed after it.
+  llama_sampler *draft_sampler_chain = nullptr;
+  std::vector<llama_token> suppressed_tokens;
   std::vector<uint32_t> target_output_layer_ids;
   std::vector<llama_token> prompt;
   std::vector<llama_token> draft;

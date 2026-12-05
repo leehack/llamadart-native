@@ -4206,7 +4206,9 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
     struct llama_model *target_model, struct llama_model *draft_model,
     struct llama_context *target_context,
     struct llama_context_params context_params,
-    const struct llama_dart_speculative_params *dart_params) {
+    const struct llama_dart_speculative_params *dart_params,
+    const struct llama_logit_bias *logit_bias, int32_t n_logit_bias,
+    bool ignore_eos) {
   llama_dart_exit_creating_call call(nullptr, target_context, draft_model, target_model);
   if (target_context == nullptr) {
     return nullptr;
@@ -4238,6 +4240,37 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
     return nullptr;
   }
 
+  std::vector<llama_logit_bias> draft_biases;
+  std::vector<llama_token> suppressed_tokens;
+  if (n_logit_bias != 0 || ignore_eos) {
+    const llama_vocab *target_vocab =
+        llama_model_get_vocab(llama_get_model(target_context));
+    if (target_vocab == nullptr) {
+      return nullptr;
+    }
+    const int32_t n_vocab = llama_vocab_n_tokens(target_vocab);
+    std::vector<llama_token> eog_tokens;
+    if (ignore_eos) {
+      const auto is_eog = [target_vocab](llama_token token) {
+        return llama_vocab_is_eog(target_vocab, token);
+      };
+      const int32_t eog_count =
+          llama_dart_collect_eog_tokens(n_vocab, is_eog, nullptr, nullptr, 0);
+      if (eog_count < 0) {
+        return nullptr;
+      }
+      eog_tokens.resize(static_cast<size_t>(eog_count));
+      llama_dart_collect_eog_tokens(n_vocab, is_eog, nullptr, eog_tokens.data(),
+                                    eog_count);
+    }
+    if (!llama_dart_normalize_speculative_logit_bias(
+            logit_bias, n_logit_bias, n_vocab, eog_tokens, draft_biases,
+            suppressed_tokens)) {
+      LOG_WRN("%s: invalid draft logit biases\n", __func__);
+      return nullptr;
+    }
+  }
+
   const bool has_mtp =
       llama_dart_type_mask_has(type_mask, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
   if (has_mtp && !llama_dart_mtp_target_is_empty(target_context)) {
@@ -4260,6 +4293,10 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
   };
   std::unique_ptr<llama_dart_speculative, deleter> speculative(
       new llama_dart_speculative());
+  speculative->suppressed_tokens = std::move(suppressed_tokens);
+  bool attach_draft_sampler =
+      !draft_biases.empty() &&
+      llama_dart_speculative_supports_draft_logit_sampler(types);
 
   if (llama_dart_type_mask_has_draft_context(type_mask)) {
     const bool needs_external_draft =
@@ -4275,14 +4312,30 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
       return nullptr;
     }
 
+    if (attach_draft_sampler) {
+      // A draft vocabulary may be shorter than the target's, and the backend
+      // sampler asserts that each token is in range.
+      const int32_t n_vocab_draft = llama_vocab_n_tokens(
+          llama_model_get_vocab(resolved_draft_model));
+      draft_biases.erase(
+          std::remove_if(draft_biases.begin(), draft_biases.end(),
+                         [n_vocab_draft](const llama_logit_bias &entry) {
+                           return entry.token >= n_vocab_draft;
+                         }),
+          draft_biases.end());
+      attach_draft_sampler = !draft_biases.empty();
+    }
     if (has_mtp) {
       context_params.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
     }
     context_params.n_seq_max = 1;
     context_params.n_rs_seq = 0;
+    // A block drafter samples every block output on the backend once a
+    // sampler is attached, which the context rejects past
+    // n_outputs_max_per_seq.
     llama_dart_apply_speculative_draft_output_limits(
         context_params, types, params.draft.n_max,
-        params.draft.backend_sampling);
+        params.draft.backend_sampling || attach_draft_sampler);
     context_params.embeddings = false;
     context_params.ctx_other = target_context;
     llama_dart_disable_draft_moe_cache(context_params);
@@ -4330,6 +4383,23 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
   if (speculative->spec == nullptr) {
     return nullptr;
   }
+  if (attach_draft_sampler && ctx_dft != nullptr) {
+    // Replaces the top-k chain that upstream attaches with backend sampling.
+    // The top-k stage keeps the candidate list that the drafters read.
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> chain(
+        llama_sampler_chain_init(llama_sampler_chain_default_params()),
+        llama_sampler_free);
+    llama_sampler_chain_add(
+        chain.get(), llama_sampler_init_logit_bias(
+                         llama_vocab_n_tokens(llama_model_get_vocab(
+                             llama_get_model(ctx_dft))),
+                         static_cast<int32_t>(draft_biases.size()),
+                         draft_biases.data()));
+    llama_sampler_chain_add(chain.get(), llama_sampler_init_top_k(10));
+    if (llama_set_sampler(ctx_dft, 0, chain.get())) {
+      speculative->draft_sampler_chain = chain.release();
+    }
+  }
 
   speculative->embedding_requirements =
       llama_dart_speculative_embedding_requirements_for(types);
@@ -4348,7 +4418,21 @@ LLAMADART_API struct llama_dart_speculative *llama_dart_speculative_init(
   return llama_dart_barrier<llama_dart_speculative *>(nullptr, [=] {
     return llama_dart_speculative_init_impl(target_model, draft_model,
                                             target_context, context_params,
-                                            dart_params);
+                                            dart_params, nullptr, 0, false);
+  });
+}
+
+LLAMADART_API struct llama_dart_speculative *llama_dart_speculative_init_ext(
+    struct llama_model *target_model, struct llama_model *draft_model,
+    struct llama_context *target_context,
+    struct llama_context_params context_params,
+    const struct llama_dart_speculative_params *dart_params,
+    const struct llama_logit_bias *logit_bias, int32_t n_logit_bias,
+    bool ignore_eos) {
+  return llama_dart_barrier<llama_dart_speculative *>(nullptr, [=] {
+    return llama_dart_speculative_init_impl(
+        target_model, draft_model, target_context, context_params, dart_params,
+        logit_bias, n_logit_bias, ignore_eos);
   });
 }
 
@@ -4364,9 +4448,19 @@ static void llama_dart_speculative_free_object(void *object) {
           object, llama_dart_internal::session_kind::speculative))
     return;
   auto *speculative = static_cast<llama_dart_speculative *>(object);
+  // Upstream drafters detach sequence 0 when freed, so the chain is detached
+  // first and freed only once nothing can reach it.
+  if (speculative->draft_sampler_chain != nullptr &&
+      speculative->ctx_dft != nullptr) {
+    llama_set_sampler(speculative->ctx_dft, 0, nullptr);
+  }
   if (speculative->spec != nullptr) {
     common_speculative_free(speculative->spec);
     speculative->spec = nullptr;
+  }
+  if (speculative->draft_sampler_chain != nullptr) {
+    llama_sampler_free(speculative->draft_sampler_chain);
+    speculative->draft_sampler_chain = nullptr;
   }
   if (speculative->ctx_tgt != nullptr) {
     llama_dart_reset_speculative_target_outputs(
@@ -4478,9 +4572,14 @@ static int32_t llama_dart_speculative_draft_impl(
 
   common_speculative_draft(speculative->spec);
 
-  const int32_t count = std::min<int32_t>(
-      static_cast<int32_t>(speculative->draft.size()),
-      std::min(draft_token_max, out_capacity));
+  const int32_t limit = std::min(draft_token_max, out_capacity);
+  const int32_t count = llama_dart_truncate_suppressed_draft(
+      speculative->draft, speculative->suppressed_tokens, limit);
+  if (count == 0 && limit > 0 && !speculative->draft.empty()) {
+    // The draft began with a suppressed token. The caller does not accept a
+    // draft of nothing, so accept it here as the target would.
+    common_speculative_accept(speculative->spec, seq_id, 0);
+  }
   speculative->has_last_draft = count > 0;
   for (int32_t i = 0; i < count; ++i) {
     out_tokens[i] = speculative->draft[static_cast<size_t>(i)];

@@ -6,10 +6,13 @@
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_wrapper.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 template <typename T, typename = void>
@@ -131,6 +134,98 @@ static void test_draft_context_type_mask() {
     assert(!llama_dart_type_mask_has_draft_context(type_bit(type)));
     assert(llama_dart_count_draft_context_types(type_bit(type)) == 0);
   }
+}
+
+static bool same_biases(const std::vector<llama_logit_bias> &actual,
+                        const std::vector<llama_logit_bias> &expected) {
+  return std::equal(actual.begin(), actual.end(), expected.begin(),
+                    expected.end(),
+                    [](const llama_logit_bias &a, const llama_logit_bias &b) {
+                      return a.token == b.token && a.bias == b.bias;
+                    });
+}
+
+static void test_draft_bias_rejects_invalid_input() {
+  const std::vector<llama_logit_bias> sentinel = {{9, 9.0f}};
+  const std::vector<llama_token> sentinel_suppressed = {9};
+  const auto rejects = [&](const llama_logit_bias *entries, int32_t count) {
+    auto merged = sentinel;
+    auto suppressed = sentinel_suppressed;
+    const bool accepted = llama_dart_normalize_speculative_logit_bias(
+        entries, count, 16, {}, merged, suppressed);
+    return !accepted && same_biases(merged, sentinel) &&
+           suppressed == sentinel_suppressed;
+  };
+  const llama_logit_bias valid = {3, 1.0f};
+  assert(rejects(&valid, -1));
+  assert(rejects(nullptr, 1));
+  for (const llama_logit_bias invalid : {
+           llama_logit_bias{-1, 1.0f}, llama_logit_bias{16, 1.0f},
+           llama_logit_bias{3, NAN}, llama_logit_bias{3, INFINITY}}) {
+    const llama_logit_bias entries[] = {valid, invalid};
+    assert(rejects(entries, 2));
+  }
+  const llama_logit_bias overflow[] = {{3, 3e38f}, {3, 3e38f}};
+  assert(rejects(overflow, 2));
+
+  std::vector<llama_logit_bias> merged;
+  std::vector<llama_token> suppressed;
+  assert(llama_dart_normalize_speculative_logit_bias(nullptr, 0, 16, {}, merged,
+                                                     suppressed));
+  assert(merged.empty() && suppressed.empty());
+}
+
+static void test_draft_bias_merges_and_suppresses() {
+  const llama_logit_bias entries[] = {
+      {7, 1.5f},  {2, 4.0f},   {7, 2.0f},   {5, -INFINITY}, {5, 9.0f},
+      {11, 1.0f}, {11, -1.0f}, {12, -3e38f}, {12, -3e38f},  {15, 2.0f},
+  };
+  std::vector<llama_logit_bias> merged;
+  std::vector<llama_token> suppressed;
+  assert(llama_dart_normalize_speculative_logit_bias(
+      entries, 10, 16, {2, 14}, merged, suppressed));
+  // Duplicates add up, -INFINITY dominates a finite bias on its token, an
+  // end-of-generation token overrides a caller bias, a net-zero entry is
+  // dropped, and the result is sorted and unique.
+  assert(same_biases(merged, {{2, -INFINITY},
+                              {5, -INFINITY},
+                              {7, 3.5f},
+                              {12, -INFINITY},
+                              {14, -INFINITY},
+                              {15, 2.0f}}));
+  assert((suppressed == std::vector<llama_token>{2, 5, 12, 14}));
+}
+
+static void test_draft_logit_sampler_strategies() {
+  for (const auto type :
+       {COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE, COMMON_SPECULATIVE_TYPE_DRAFT_MTP,
+        COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3, COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,
+        COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK}) {
+    assert(llama_dart_speculative_supports_draft_logit_sampler({type}));
+    assert(llama_dart_speculative_supports_draft_logit_sampler(
+        {COMMON_SPECULATIVE_TYPE_NGRAM_MOD, type}));
+  }
+  std::vector<common_speculative_type> others = {
+      COMMON_SPECULATIVE_TYPE_NONE,          COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K,   COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MOD,     COMMON_SPECULATIVE_TYPE_NGRAM_CACHE};
+#if LLAMADART_SPECULATIVE_HAS_DFLASH2
+  others.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2);
+  others.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR);
+#endif
+  for (const auto type : others) {
+    assert(!llama_dart_speculative_supports_draft_logit_sampler({type}));
+  }
+}
+
+static void test_draft_truncation() {
+  constexpr llama_token a = 4, b = 6, eog = 2;
+  const std::vector<llama_token> suppressed = {eog, 9};
+  assert(llama_dart_truncate_suppressed_draft({a, eog, b}, suppressed, 3) == 1);
+  assert(llama_dart_truncate_suppressed_draft({eog, a}, suppressed, 2) == 0);
+  assert(llama_dart_truncate_suppressed_draft({a, b, eog}, suppressed, 2) == 2);
+  assert(llama_dart_truncate_suppressed_draft({a, b}, {}, 5) == 2);
+  assert(llama_dart_truncate_suppressed_draft({a, b}, {}, 0) == 0);
 }
 
 static llama_dart_speculative *make_generic_contract_backend(common_speculative_type type) {
@@ -595,7 +690,266 @@ static void test_mtp_recurrent_rollback_types(const char *target_path,
             "MTP-family qualification)");
 }
 
+static llama_model *load_cpu_model(const char *path, bool load_mtp = false) {
+  auto model_params = llama_model_default_params();
+  static ggml_backend_dev_t devices[] = {nullptr};
+  model_params.devices = devices;
+  model_params.n_gpu_layers = 0;
+  model_params.load_mtp = load_mtp;
+  auto *model = llama_model_load_from_file(path, model_params);
+  assert(model != nullptr);
+  return model;
+}
+
+static llama_context_params draft_bias_context_params() {
+  auto params = llama_context_default_params();
+  params.n_ctx = 256;
+  params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+  params.n_batch = params.n_ubatch = 32;
+  params.n_threads = params.n_threads_batch = 2;
+  return params;
+}
+
+struct draft_bias_case {
+  const char *type_names = "draft-simple";
+  bool backend_sampling = false;
+  std::vector<llama_logit_bias> biases;
+  bool ignore_eos = false;
+};
+
+// Ingests a short prompt into a fresh target and returns the first drafted
+// token, or LLAMA_TOKEN_NULL when the draft is empty.
+static llama_token first_draft(llama_model *model, llama_model *draft_model,
+                               const draft_bias_case &config) {
+  const auto params = draft_bias_context_params();
+  auto *target = llama_init_from_model(model, params);
+  assert(target != nullptr);
+  llama_dart_speculative_params speculative_params{};
+  speculative_params.type_names = config.type_names;
+  speculative_params.draft_token_max = 4;
+  speculative_params.backend_sampling = config.backend_sampling;
+  auto *speculative = llama_dart_speculative_init_ext(
+      model, draft_model, target, params, &speculative_params,
+      config.biases.data(), static_cast<int32_t>(config.biases.size()),
+      config.ignore_eos);
+  assert(speculative != nullptr);
+
+  std::vector<llama_token> prompt = {1, 3, 4, 5};
+  auto batch = llama_batch_init(static_cast<int32_t>(prompt.size()), 0, 1);
+  batch.n_tokens = static_cast<int32_t>(prompt.size());
+  for (int32_t i = 0; i < batch.n_tokens; ++i) {
+    batch.token[i] = prompt[static_cast<size_t>(i)];
+    batch.pos[i] = i;
+    batch.n_seq_id[i] = 1;
+    batch.seq_id[i][0] = 0;
+    batch.logits[i] = true;
+  }
+  assert(llama_decode(target, batch) == 0);
+  assert(llama_dart_speculative_process_batch(speculative, batch));
+  llama_batch_free(batch);
+  assert(llama_dart_speculative_begin(speculative, 0, prompt.data(),
+                                      static_cast<int32_t>(prompt.size())));
+  llama_token drafted = LLAMA_TOKEN_NULL;
+  const int32_t count = llama_dart_speculative_draft(
+      speculative, 0, static_cast<llama_pos>(prompt.size()), 6, prompt.data(),
+      static_cast<int32_t>(prompt.size()), 1, &drafted, 1);
+  assert(count == 0 || count == 1);
+  if (count == 1) {
+    llama_dart_speculative_accept(speculative, 0, 0);
+  }
+  llama_dart_speculative_free(speculative);
+  llama_free(target);
+  return count == 1 ? drafted : LLAMA_TOKEN_NULL;
+}
+
+// Biases reach the logits that a draft model's drafter samples: a strong
+// bias makes a token the draft, -INFINITY removes the natural one, and
+// ignore_eos removes end-of-generation tokens even against a caller bias.
+static void expect_draft_logit_bias(llama_model *model, llama_model *draft_model,
+                                    draft_bias_case config,
+                                    const std::vector<llama_token> &eog) {
+  const auto with = [&](std::vector<llama_logit_bias> biases, bool ignore_eos) {
+    config.biases = std::move(biases);
+    config.ignore_eos = ignore_eos;
+    return first_draft(model, draft_model, config);
+  };
+  const llama_token natural = with({}, false);
+  assert(natural != LLAMA_TOKEN_NULL);
+  assert(std::find(eog.begin(), eog.end(), natural) == eog.end());
+
+  const llama_token favored = natural == 7 ? 8 : 7;
+  assert(with({{favored, 1000.0f}}, false) == favored);
+
+  const llama_token replacement = with({{natural, -INFINITY}}, false);
+  assert(replacement != LLAMA_TOKEN_NULL && replacement != natural);
+
+  for (const llama_token token : eog) {
+    assert(with({{token, 1000.0f}}, false) == token);
+    const llama_token suppressed = with({{token, 1000.0f}}, true);
+    assert(suppressed != LLAMA_TOKEN_NULL);
+    assert(std::find(eog.begin(), eog.end(), suppressed) == eog.end());
+  }
+}
+
+// An invalid bias is refused before the target or the draft is touched.
+static void test_draft_bias_refuses_invalid_init(llama_model *model) {
+  const auto params = draft_bias_context_params();
+  auto *target = llama_init_from_model(model, params);
+  assert(target != nullptr);
+  llama_dart_speculative_params speculative_params{};
+  speculative_params.type_names = "draft-simple";
+  const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
+  const llama_logit_bias out_of_range = {n_vocab, 1.0f};
+  const llama_logit_bias positive_infinity = {3, INFINITY};
+  for (const auto &arguments :
+       {std::make_pair(&out_of_range, 1), std::make_pair(&positive_infinity, 1),
+        std::make_pair(&out_of_range, -1),
+        std::make_pair(static_cast<const llama_logit_bias *>(nullptr), 1)}) {
+    assert(llama_dart_speculative_init_ext(model, model, target, params,
+                                           &speculative_params, arguments.first,
+                                           arguments.second, true) == nullptr);
+    assert(llama_dart_last_error() == nullptr);
+    assert(llama_dart_mtp_target_is_empty(target));
+  }
+  llama_free(target);
+}
+
+static int32_t ngram_draft(llama_dart_speculative *speculative,
+                           const std::vector<llama_token> &prompt,
+                           std::vector<llama_token> &out) {
+  out.assign(4, LLAMA_TOKEN_NULL);
+  const int32_t count = llama_dart_speculative_draft(
+      speculative, 0, static_cast<llama_pos>(prompt.size()), 42, prompt.data(),
+      static_cast<int32_t>(prompt.size()), 4, out.data(), 4);
+  assert(count >= 0);
+  out.resize(static_cast<size_t>(count));
+  return count;
+}
+
+// An n-gram draft copies prompt tokens, so suppression cuts it before the
+// first suppressed token. A draft cut to nothing is accepted as zero tokens,
+// which makes ngram-map-k stop drafting from that key.
+static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
+  const auto params = draft_bias_context_params();
+  auto *target = llama_init_from_model(model, params);
+  assert(target != nullptr);
+  llama_dart_speculative_params speculative_params{};
+  speculative_params.type_names = "ngram-map-k";
+  speculative_params.ngram_size_n = 1;
+  speculative_params.ngram_size_m = 4;
+  speculative_params.ngram_min_hits = 1;
+  const auto session = [&](std::vector<llama_logit_bias> biases,
+                           bool ignore_eos,
+                           const std::vector<llama_token> &prompt) {
+    auto *speculative = llama_dart_speculative_init_ext(
+        model, nullptr, target, params, &speculative_params, biases.data(),
+        static_cast<int32_t>(biases.size()), ignore_eos);
+    assert(speculative != nullptr);
+    assert(llama_dart_speculative_begin(speculative, 0, prompt.data(),
+                                        static_cast<int32_t>(prompt.size())));
+    return speculative;
+  };
+  std::vector<llama_token> drafted;
+
+  auto prompt = kDraftPrompt;
+  auto *speculative = session({}, true, prompt);
+  assert(ngram_draft(speculative, prompt, drafted) == 4);
+  assert((drafted == std::vector<llama_token>{43, 44, 45, 46}));
+  llama_dart_speculative_free(speculative);
+
+  speculative = session({{45, -INFINITY}, {43, 2.0f}}, false, prompt);
+  assert(ngram_draft(speculative, prompt, drafted) == 2);
+  assert((drafted == std::vector<llama_token>{43, 44}));
+  llama_dart_speculative_free(speculative);
+
+  prompt[8] = eog;
+  speculative = session({}, false, prompt);
+  assert(ngram_draft(speculative, prompt, drafted) == 4);
+  assert((drafted == std::vector<llama_token>{43, eog, 45, 46}));
+  llama_dart_speculative_free(speculative);
+  speculative = session({}, true, prompt);
+  assert(ngram_draft(speculative, prompt, drafted) == 1);
+  assert((drafted == std::vector<llama_token>{43}));
+  llama_dart_speculative_free(speculative);
+
+  prompt = kDraftPrompt;
+  prompt[7] = eog;
+  speculative = session({}, true, prompt);
+  assert(ngram_draft(speculative, prompt, drafted) == 0);
+  assert(!speculative->has_last_draft);
+  // The key comes round again, now followed by an unsuppressed token, but the
+  // zero acceptance recorded for it leaves nothing to draft.
+  auto unsuppressed = kDraftPrompt;
+  unsuppressed[7] = 50;
+  unsuppressed.insert(unsuppressed.end(), {43, 42});
+  assert(ngram_draft(speculative, unsuppressed, drafted) == 0);
+  llama_dart_speculative_free(speculative);
+  speculative = session({}, true, kDraftPrompt);
+  assert(ngram_draft(speculative, kDraftPrompt, drafted) == 4);
+  assert(ngram_draft(speculative, unsuppressed, drafted) == 4);
+  assert((drafted == std::vector<llama_token>{50, 44, 45, 46}));
+  llama_dart_speculative_free(speculative);
+
+  llama_free(target);
+}
+
+static void test_draft_bias(const char *eog_model_path) {
+  llama_backend_init();
+  auto *model = load_cpu_model(eog_model_path);
+  const auto *vocab = llama_model_get_vocab(model);
+  std::vector<llama_token> eog;
+  for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
+    if (llama_vocab_is_eog(vocab, token)) eog.push_back(token);
+  }
+  assert(eog.size() > 1);
+  test_draft_bias_refuses_invalid_init(model);
+  draft_bias_case config;
+  for (const bool backend_sampling : {false, true}) {
+    config.backend_sampling = backend_sampling;
+    expect_draft_logit_bias(model, model, config, eog);
+  }
+  test_ngram_draft_suppression(model, eog.back());
+  llama_model_free(model);
+  llama_backend_free();
+  std::puts("draft-simple and n-gram draft biases passed");
+}
+
+static void test_mtp_draft_bias(const char *target_path, const char *mtp_path) {
+  llama_backend_init();
+  auto *model = load_cpu_model(target_path);
+  auto *draft_model = load_cpu_model(mtp_path, true);
+  const auto *vocab = llama_model_get_vocab(model);
+  std::vector<llama_token> eog;
+  for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
+    if (llama_vocab_is_eog(vocab, token)) eog.push_back(token);
+  }
+  assert(!eog.empty());
+  draft_bias_case config;
+  config.type_names = "draft-mtp";
+  // With backend sampling the bias chain replaces the one upstream attaches.
+  for (const bool backend_sampling : {false, true}) {
+    config.backend_sampling = backend_sampling;
+    expect_draft_logit_bias(model, draft_model, config, eog);
+  }
+  llama_model_free(draft_model);
+  llama_model_free(model);
+  llama_backend_free();
+  std::puts("MTP draft biases passed");
+}
+
 int main(int argc, char **argv) {
+  if (argc >= 3 && std::strcmp(argv[1], "--draft-bias") == 0) {
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+    assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+    if (argc == 3) {
+      test_draft_bias(argv[2]);
+    } else {
+      assert(argc == 4);
+      test_mtp_draft_bias(argv[2], argv[3]);
+    }
+    return 0;
+  }
   if (argc == 4 && std::strcmp(argv[1], "--rollback-types") == 0) {
     test_mtp_recurrent_rollback_types(argv[2], argv[3]);
     return 0;
@@ -648,6 +1002,10 @@ int main(int argc, char **argv) {
                              3, true, 4, 4);
 #endif
   test_draft_context_type_mask();
+  test_draft_bias_rejects_invalid_input();
+  test_draft_bias_merges_and_suppresses();
+  test_draft_logit_sampler_strategies();
+  test_draft_truncation();
   test_generic_accept_requires_draft();
   test_generic_draft_clamps_and_failed_draft();
   test_generic_repeated_accept_and_sequence_validation();
