@@ -78,6 +78,11 @@ builds the post-v0.4.0, v0.4.1, v0.5.0 or v0.6.0 rows described here.
 packaging, common build files, submodules, workflow changes and unknown/new paths
 select all native lanes. Git rename detection is disabled for classification so
 both source deletion and destination addition count; missing diffs fail closed.
+On pull requests, `macos-exit-teardown` also skips when every native path is in
+the explicit Android, Linux and Windows list `NON_APPLE` of `tools/ci_scope.py`
+(platform-only tooling, workflows and Python tests that no Apple build reads).
+Compiled sources, `tools/build.py` and its imports, and unknown paths select it,
+and pushes to `main` run it for every native change.
 Both validation workflows report on every PR/main push. Release provenance and
 Python suites still run for tooling-only changes. The wrapper aggregate requires
 every selected job to succeed and only accepts skipped lanes when explicitly
