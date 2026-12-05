@@ -72,6 +72,16 @@ the Windows consumer on prepared bytes, affected-family model parity, Intel NPU
 and Hexagon device testing. Intel NPU and Android Hexagon remain experimental.
 Record the model files, native bytes and device identities for each run.
 
+The Android Vulkan integer-dot guard from
+[#244](https://github.com/leehack/llamadart-native/issues/244) still applies:
+v1.1.1 disables Qualcomm subgroup arithmetic but not integer dot product, and
+[ggml-org/llama.cpp#30821](https://github.com/ggml-org/llama.cpp/pull/30821)
+is still open. Android Vulkan builds use Ubuntu 24.04 `glslc` 2023.8, which
+must report `GL_KHR_cooperative_matrix` and not `GL_EXT_integer_dot_product`;
+`tools/validate_android_artifacts.py` rejects a `libggml-vulkan.so` that
+contains integer-dot pipelines. The release, wrapper and Hexagon PR lanes all
+run both checks.
+
 After independent review and merge, prepare the release with
 `publish_release=false` and `smoke_policy=required` so the run includes the
 OpenVINO and Hexagon pair jobs. Qualify those exact bytes before invoking the
