@@ -134,10 +134,45 @@ static llama_dart_tts_status llama_dart_tts_mark_cancelled(
   return LLAMA_DART_TTS_STATUS_CANCELLED;
 }
 
+#if defined(LLAMADART_TESTING)
+static thread_local const llama_dart_tts_test_projector *tts_test_projector =
+    nullptr;
+
+extern "C" mtmd_context *llama_dart_test_tts_set_projector(
+    llama_dart_tts_test_projector *projector) {
+  tts_test_projector = projector;
+  return reinterpret_cast<mtmd_context *>(projector);
+}
+
+static bool llama_dart_tts_is_test_projector(const mtmd_context *mtmd) {
+  return tts_test_projector != nullptr &&
+         static_cast<const void *>(tts_test_projector) == mtmd;
+}
+#endif
+
+static mtmd_gen_audio_info
+llama_dart_tts_audio_info(const mtmd_context *mtmd) {
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_tts_is_test_projector(mtmd)) {
+    mtmd_gen_audio_info info{};
+    info.type = tts_test_projector->type;
+    info.sample_rate = 24000;
+    return info;
+  }
+#endif
+  return mtmd_gen_audio_get_info(mtmd);
+}
+
 static llama_dart_tts_model_traits
 llama_dart_tts_traits(const mtmd_context *mtmd,
                       llama_dart_tts_model_type type) {
   llama_dart_tts_model_traits traits;
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_tts_is_test_projector(mtmd)) {
+    traits.multilingual = tts_test_projector->multilingual;
+    return traits;
+  }
+#endif
   traits.speaker_encoder = mtmd_support_audio(mtmd);
 #if LLAMADART_MTMD_HAS_GEN_VOICES
   traits.predefined_voices = mtmd_gen_audio_get_info(mtmd).n_voices > 0;
@@ -3370,7 +3405,7 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     return nullptr;
   }
   const llama_dart_tts_model_type model_type =
-      llama_dart_tts_accepted_model_type(mtmd_gen_audio_get_info(mtmd).type,
+      llama_dart_tts_accepted_model_type(llama_dart_tts_audio_info(mtmd).type,
                                          accepted_model_types);
   const llama_dart_tts_model_traits traits =
       llama_dart_tts_traits(mtmd, model_type);
@@ -3380,7 +3415,11 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     }
     return nullptr;
   }
-  mtmd_helper_gen_audio *generator = mtmd_helper_gen_audio_init(llama, mtmd);
+  mtmd_helper_gen_audio *generator =
+#if defined(LLAMADART_TESTING)
+      llama_dart_tts_is_test_projector(mtmd) ? nullptr :
+#endif
+      mtmd_helper_gen_audio_init(llama, mtmd);
   if (generator == nullptr) {
     if (out_status != nullptr) {
       *out_status = LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR;
@@ -3654,7 +3693,7 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_for_context(
         out_info->struct_size < sizeof(*out_info)) {
       return LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
     }
-    const mtmd_gen_audio_info upstream = mtmd_gen_audio_get_info(mtmd);
+    const mtmd_gen_audio_info upstream = llama_dart_tts_audio_info(mtmd);
     const llama_dart_tts_model_type model_type =
         llama_dart_tts_accepted_model_type(upstream.type, accepted_model_types);
     const llama_dart_tts_model_traits traits =

@@ -588,6 +588,7 @@ if (LLAMADART_BUILD_TESTS)
         src
         third_party/llama.cpp/include
         third_party/llama.cpp/ggml/include
+        third_party/llama.cpp/tools/mtmd
     )
     add_test(NAME llamadart_tts_stream_test COMMAND llamadart_tts_stream_test)
 
@@ -753,6 +754,9 @@ if (LLAMADART_BUILD_TESTS)
         LLAMADART_TESTING=1
         LLAMADART_HAS_REASONING_BUDGET_MULTI=$<BOOL:${LLAMADART_HAS_REASONING_BUDGET_MULTI}>
         LLAMADART_HAS_BATCH_EXT=$<BOOL:${LLAMADART_HAS_BATCH_EXT}>
+        LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
+        LLAMADART_MTMD_HAS_CHATTERBOX=$<BOOL:${LLAMADART_MTMD_HAS_CHATTERBOX}>
+        LLAMADART_MTMD_HAS_GEN_VOICES=$<BOOL:${LLAMADART_MTMD_HAS_GEN_VOICES}>
         LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>
         LLAMADART_SPECULATIVE_HAS_BATCH_STATE=$<BOOL:${LLAMADART_SPECULATIVE_HAS_BATCH_STATE}>
         LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>)
@@ -1004,6 +1008,20 @@ if (LLAMADART_BUILD_TESTS)
         set_tests_properties(llamadart_speculative_draft_bias_short_vocab PROPERTIES
             FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_speculative_short_vocabulary_model"
             TIMEOUT 30)
+        if (LLAMADART_MTMD_HAS_LFM3A_GEN AND LLAMADART_MTMD_HAS_CHATTERBOX
+                AND LLAMADART_MTMD_HAS_GEN_VOICES)
+            set(tts_template_model "${CMAKE_CURRENT_BINARY_DIR}/tts_template_model.gguf")
+            add_test(NAME llamadart_exit_teardown_make-tts-template-model
+                COMMAND llamadart_exit_teardown_test make-tts-template-model "${tts_template_model}")
+            set_tests_properties(llamadart_exit_teardown_make-tts-template-model
+                PROPERTIES FIXTURES_SETUP llamadart_tts_template_model)
+            add_test(NAME llamadart_exit_teardown_model-tts-context-info
+                COMMAND llamadart_exit_teardown_test model-tts-context-info
+                    "${exit_teardown_vocabulary_model}" "${tts_template_model}")
+            set_tests_properties(llamadart_exit_teardown_model-tts-context-info PROPERTIES
+                FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_tts_template_model"
+                TIMEOUT 30)
+        endif()
         add_test(NAME llamadart_speculative_draft_bias
             COMMAND llamadart_speculative_api_test --draft-bias
                 "${exit_teardown_eog_model}")
