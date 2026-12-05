@@ -5,14 +5,18 @@
 #include "llama_dart_wrapper.h"
 
 #include <assert.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static void test_context_probe_invalid_arguments(uint32_t accepted_types) {
-    // Every call is invalid before the wrapper may dereference either handle.
-    max_align_t placeholder;
+    // MSVC's default C mode lacks max_align_t. Neither handle may be dereferenced.
+    union {
+        long long integer;
+        long double floating;
+        void *object;
+        void (*function)(void);
+    } placeholder;
     const struct llama_context *llama = (const struct llama_context *)&placeholder;
     const struct mtmd_context *mtmd = (const struct mtmd_context *)&placeholder;
     struct llama_dart_tts_info info;
