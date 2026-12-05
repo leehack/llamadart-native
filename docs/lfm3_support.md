@@ -52,10 +52,10 @@ The generator differs from Qwen3-TTS in ways an allowlist entry cannot cover:
 - `request.language` is not validated. The wrapper renders it into the `tts`
   template as given, so a code the model was not trained on still produces
   audio; check it against the model card.
-- `llama_dart_tts_get_info_ext` sees the projector only, so it reports
-  LFM3-Audio `OK` for a projector paired with a text model that has no `tts`
-  chat template. `llama_dart_tts_init_ext` checks that template and returns
-  `UNSUPPORTED`; treat it as authoritative.
+- `llama_dart_tts_get_info_for_context` checks for the model's `tts` chat
+  template and returns `UNSUPPORTED` when it is missing, as
+  `llama_dart_tts_init_ext` does. `llama_dart_tts_get_info_ext` sees only the
+  projector and can return `OK` for the same pair.
 - Each frame is decoded to PCM inside its step, so a cancel lands within one
   frame and there is no long final decode.
 
@@ -64,6 +64,8 @@ The generator differs from Qwen3-TTS in ways an allowlist entry cannot cover:
 at `02355c1a`, `LFM3-Audio-2B-Q4_K_M.gguf` (sha256 `9a773289…5be2`) and
 `mmproj-LFM3-Audio-2B-Q8_0.gguf` (`2b6648b1…e365`) pass on macOS arm64 CPU and
 Metal, and ASR transcribes the speech back to its text.
+Pass `--no-tts-model MODEL` with a GGUF that lacks a `tts` template to also
+check that the context-aware probe and init both refuse the mismatched pair.
 
 ## Not exposed
 

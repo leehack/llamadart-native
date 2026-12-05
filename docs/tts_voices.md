@@ -68,9 +68,10 @@ as upstream allows.
 
 Chatterbox Multilingual runs classifier-free guidance on a second sequence.
 The task owns it like its own sequence: it is cleared at start, on completion,
-error, cancel, reset and free. `llama_dart_tts_init_ext` refuses a context
-with `n_seq_max < 2`, and a `sequence_id` not below `n_seq_max / 2` is
-`INVALID_ARGUMENT`, before the context is touched. A unified KV cache is not
+error, cancel, reset and free. `llama_dart_tts_get_info_for_context` and
+`llama_dart_tts_init_ext` both refuse a context with `n_seq_max < 2`.
+A `sequence_id` not below `n_seq_max / 2` is `INVALID_ARGUMENT` before the
+context is touched. A unified KV cache is not
 needed; without one, each sequence holds `n_ctx / n_seq_max` positions. The
 wrapper tells Multilingual from Turbo as the bundled helper does at v0.9.0, by
 the `a.gen.t3.text_pos_emb` table. Upstream

@@ -3370,6 +3370,23 @@ int test_model_eog_after_teardown() {
   std::_Exit(0);
 }
 
+int test_tts_context_info_after_teardown() {
+  llama_dart_exit_teardown();
+  static std::atomic<bool> started{false};
+  static std::atomic<bool> returned{false};
+  std::thread([] {
+    started = true;
+    llama_dart_tts_get_info_for_context(nullptr, nullptr, 0, nullptr);
+    returned = true;
+  }).detach();
+  while (!started.load()) {
+    std::this_thread::yield();
+  }
+  sleep_ms(300);
+  assert(!returned.load());
+  std::_Exit(0);
+}
+
 llama_dart_speculative *init_draft_bias_speculative(model_fixture &fixture) {
   llama_dart_speculative_params params{};
   params.type_names = "draft-simple";
@@ -4331,6 +4348,9 @@ int main(int argc, char **argv) {
   }
   if (scenario == "eog-after-teardown") {
     return test_model_eog_after_teardown();
+  }
+  if (scenario == "tts-context-info-after-teardown") {
+    return test_tts_context_info_after_teardown();
   }
   if (scenario == "exit-late-calls") {
     return test_exit_late_calls();

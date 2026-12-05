@@ -100,10 +100,22 @@ directly and by teardown; the macOS lanes run it on Metal. Not covered:
 eagle3, dflash and dspark models, and Vulkan or CUDA, which stay a release
 qualification gate.
 
+## Context-aware TTS capability probe (#150)
+
+`llama_dart_tts_get_info_for_context` shares the wrapper's initialization
+checks for the accepted type mask, the LFM3-Audio `tts` template and the two
+sequences Chatterbox Multilingual needs for classifier-free guidance. The
+probe reports `UNSUPPORTED` with zero capabilities, sample rate and channels
+when the pair fails these checks. It reads the model and projector behind the
+exception barrier and exit-teardown guard.
+
 ## Consumer ABI delta
 
-128 required exports (was 126): `llama_dart_model_get_eog_tokens` and
-`llama_dart_speculative_init_ext`. A binding resolves both as optional. Without
-the first it keeps its per-token read; without the second it calls
-`llama_dart_speculative_init`, whose drafts the target still verifies, so only
-draft acceptance suffers.
+129 required exports (was 126). Bindings resolve the additions as optional:
+
+- Without `llama_dart_model_get_eog_tokens`, keep the per-token read.
+- Without `llama_dart_speculative_init_ext`, use `llama_dart_speculative_init`.
+  The target still verifies its drafts.
+- Without `llama_dart_tts_get_info_for_context`, use the projector-only
+  `llama_dart_tts_get_info_ext` and keep the consumer's context checks. The
+  TTS API version stays at 1.

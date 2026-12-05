@@ -161,6 +161,17 @@ static uint32_t llama_dart_tts_capabilities(
                                            llama_dart_tts_traits(mtmd, type));
 }
 
+static bool llama_dart_tts_supports_context(
+    const llama_context *llama, llama_dart_tts_model_type model_type,
+    const llama_dart_tts_model_traits &traits) {
+  const llama_dart_tts_context_requirements context{
+      model_type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO &&
+          llama_model_chat_template(llama_get_model(llama), "tts") != nullptr,
+      traits.multilingual ? llama_n_seq_max(llama) : 0u,
+  };
+  return llama_dart_tts_context_supported(model_type, traits, context);
+}
+
 static int32_t llama_dart_tts_voice_count(const mtmd_context *mtmd,
                                           llama_dart_tts_model_type type,
                                           uint32_t capabilities) {
@@ -3355,25 +3366,16 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
   if (out_status != nullptr) {
     *out_status = LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
   }
+  if (llama == nullptr || mtmd == nullptr) {
+    return nullptr;
+  }
   const llama_dart_tts_model_type model_type =
-      mtmd == nullptr ? LLAMA_DART_TTS_MODEL_TYPE_NONE
-                      : llama_dart_tts_accepted_model_type(
-                            mtmd_gen_audio_get_info(mtmd).type,
-                            accepted_model_types);
+      llama_dart_tts_accepted_model_type(mtmd_gen_audio_get_info(mtmd).type,
+                                         accepted_model_types);
   const llama_dart_tts_model_traits traits =
-      mtmd == nullptr ? llama_dart_tts_model_traits{}
-                      : llama_dart_tts_traits(mtmd, model_type);
-  const bool supported =
-      model_type != LLAMA_DART_TTS_MODEL_TYPE_NONE &&
-      model_type != LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN &&
-      (model_type != LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO ||
-       (llama != nullptr &&
-        llama_model_chat_template(llama_get_model(llama), "tts") != nullptr)) &&
-      (!traits.multilingual ||
-       (llama != nullptr &&
-        llama_dart_tts_cfg_sequence(llama_n_seq_max(llama), 0) >= 0));
-  if (llama == nullptr || mtmd == nullptr || !supported) {
-    if (out_status != nullptr && llama != nullptr && mtmd != nullptr) {
+      llama_dart_tts_traits(mtmd, model_type);
+  if (!llama_dart_tts_supports_context(llama, model_type, traits)) {
+    if (out_status != nullptr) {
       *out_status = LLAMA_DART_TTS_STATUS_UNSUPPORTED;
     }
     return nullptr;
@@ -3640,6 +3642,33 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_ext(
     struct llama_dart_tts_info *out_info) {
   return llama_dart_barrier(LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR, [=] {
     return llama_dart_tts_get_info_impl(mtmd, accepted_model_types, out_info);
+  });
+}
+
+LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_for_context(
+    const struct llama_context *llama, const struct mtmd_context *mtmd,
+    uint32_t accepted_model_types, struct llama_dart_tts_info *out_info) {
+  return llama_dart_barrier(LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR, [=] {
+    llama_dart_exit_call call;
+    if (llama == nullptr || mtmd == nullptr || out_info == nullptr ||
+        out_info->struct_size < sizeof(*out_info)) {
+      return LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
+    }
+    const mtmd_gen_audio_info upstream = mtmd_gen_audio_get_info(mtmd);
+    const llama_dart_tts_model_type model_type =
+        llama_dart_tts_accepted_model_type(upstream.type, accepted_model_types);
+    const llama_dart_tts_model_traits traits =
+        llama_dart_tts_traits(mtmd, model_type);
+    const bool supported =
+        llama_dart_tts_supports_context(llama, model_type, traits);
+    out_info->api_version = LLAMA_DART_TTS_API_VERSION;
+    out_info->model_type = model_type;
+    out_info->capabilities =
+        supported ? llama_dart_tts_model_capabilities(model_type, traits) : 0;
+    out_info->sample_rate = supported ? upstream.sample_rate : 0;
+    out_info->channels = supported ? 1 : 0;
+    return supported ? LLAMA_DART_TTS_STATUS_OK
+                     : LLAMA_DART_TTS_STATUS_UNSUPPORTED;
   });
 }
 

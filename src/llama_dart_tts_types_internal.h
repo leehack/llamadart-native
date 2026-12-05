@@ -196,6 +196,30 @@ static inline int32_t llama_dart_tts_cfg_sequence(uint32_t n_seq_max,
   return static_cast<int32_t>(half + seq_id);
 }
 
+struct llama_dart_tts_context_requirements {
+  bool has_tts_template = false;
+  uint32_t context_n_seq_max = 0;
+};
+
+static inline bool llama_dart_tts_context_supported(
+    llama_dart_tts_model_type model_type,
+    const llama_dart_tts_model_traits &traits,
+    const llama_dart_tts_context_requirements &context) {
+  if (model_type == LLAMA_DART_TTS_MODEL_TYPE_NONE ||
+      model_type == LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN) {
+    return false;
+  }
+  if (model_type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO &&
+      !context.has_tts_template) {
+    return false;
+  }
+  if (traits.multilingual &&
+      llama_dart_tts_cfg_sequence(context.context_n_seq_max, 0) < 0) {
+    return false;
+  }
+  return true;
+}
+
 // Only Qwen3-TTS has a code predictor. Soprano's projector accepts GEN_WAV
 // alone and fails a GEN_CODE call.
 static inline bool
