@@ -4485,6 +4485,9 @@ int main(int argc, char **argv) {
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
     }
+    if (scenario == "make-short-vocabulary-model") {
+      return make_model(first, false, true, false, false, {}, 255);
+    }
     if (scenario == "make-grammar-top-k-model") {
       return make_model(first, false, true, false, false,
                         grammar_top_k_pieces, 512);

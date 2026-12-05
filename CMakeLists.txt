@@ -991,6 +991,19 @@ if (LLAMADART_BUILD_TESTS)
                 PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model)
         endforeach()
+        set(short_vocabulary_model
+            "${CMAKE_CURRENT_BINARY_DIR}/speculative_short_vocabulary_model.gguf")
+        add_test(NAME llamadart_exit_teardown_make-short-vocabulary-model
+            COMMAND llamadart_exit_teardown_test make-short-vocabulary-model
+                "${short_vocabulary_model}")
+        set_tests_properties(llamadart_exit_teardown_make-short-vocabulary-model
+            PROPERTIES FIXTURES_SETUP llamadart_speculative_short_vocabulary_model)
+        add_test(NAME llamadart_speculative_draft_bias_short_vocab
+            COMMAND llamadart_speculative_api_test --draft-bias-short-vocab
+                "${exit_teardown_vocabulary_model}" "${short_vocabulary_model}")
+        set_tests_properties(llamadart_speculative_draft_bias_short_vocab PROPERTIES
+            FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_speculative_short_vocabulary_model"
+            TIMEOUT 30)
         add_test(NAME llamadart_speculative_draft_bias
             COMMAND llamadart_speculative_api_test --draft-bias
                 "${exit_teardown_eog_model}")
