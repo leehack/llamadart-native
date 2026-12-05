@@ -19,13 +19,68 @@ TOOLING = frozenset({
     'tests/fixtures/historical_release_metadata.json',
 })
 
+# Native inputs that only Android, Linux or Windows lanes build, package or
+# run. Compiled sources, tools/build.py and its imports, and any path not
+# listed here select the macOS lane.
+NON_APPLE = frozenset({
+    '.github/workflows/android_hexagon_candidate.yml',
+    '.github/workflows/validate_linux_release_rows.yml',
+    '.github/workflows/windows_consumer_qualification.yml',
+    'tools/android_ndk_install_diagnostics.py', 'tools/apt_retry.sh',
+    'tools/build_android_hexagon_candidate.sh', 'tools/check_glibc_floor.py',
+    'tools/check_linux_arm64_cpu_variants.sh', 'tools/ci_ubuntu_apt.py',
+    'tools/docker_build_linux.sh', 'tools/install_cuda_redist.py',
+    'tools/linux_cpu_variant_smoke.c', 'tools/linux_dlopen_smoke.c',
+    'tools/package_linux_artifact.py', 'tools/package_openvino_sidecar.py',
+    'tools/package_windows_runtime.py', 'tools/prioritize_ubuntu_archive.py',
+    'tools/smoke_linux_bundle.py', 'tools/split_windows_cuda_sidecar.py',
+    'tools/validate_android_artifacts.py', 'tools/validate_android_cpu_isa.py',
+    'tools/validate_linux_arm64_cpu_isa.py', 'tools/validate_linux_artifact.py',
+    'tools/validate_openvino_sidecar.py', 'tools/validate_windows_bundle.py',
+    'tools/windows_load_smoke.c',
+    'tests/package_linux_artifact_test.py', 'tests/validate_linux_artifact_test.py',
+    'tests/test_android_cpu_isa.py', 'tests/test_android_hexagon.py',
+    'tests/test_android_ndk_install_diagnostics.py',
+    'tests/test_android_opencl_options.py', 'tests/test_android_vulkan_glslc.py',
+    'tests/test_check_glibc_floor.py', 'tests/test_ci_ubuntu_apt.py',
+    'tests/test_install_cuda_redist.py', 'tests/test_kleidiai_windows.py',
+    'tests/test_linux_arm64_cpu_variants.py', 'tests/test_linux_backends.py',
+    'tests/test_linux_release_rows.py', 'tests/test_linux_static_destructors.py',
+    'tests/test_openvino_env_contract.py', 'tests/test_openvino_identity_fields.py',
+    'tests/test_openvino_plugins_xml.py', 'tests/test_openvino_sdk.py',
+    'tests/test_package_openvino_sidecar.py',
+    'tests/test_prioritize_ubuntu_archive.py', 'tests/test_smoke_linux_bundle.py',
+    'tests/test_split_windows_cuda_sidecar.py',
+    'tests/test_validate_android_artifacts.py',
+    'tests/test_validate_openvino_sidecar.py',
+    'tests/test_windows_consumer_qualification.py', 'tests/test_windows_runtime.py',
+    'tests/test_windows_vulkan_sdk.py',
+})
+NON_APPLE_PREFIXES = (
+    '.github/actions/openvino-sidecar-', 'tools/docker/',
+    'tools/qualification/windows_consumer/',
+)
+
+
+def _documentation(path):
+    return path in {'README.md', 'CONTRIBUTING.md', 'LICENSE'} or (
+        path.startswith('docs/') and path.endswith('.md'))
+
 
 def native_required(paths):
     return not paths or any(
-        path not in TOOLING and not (
-            path in {'README.md', 'CONTRIBUTING.md', 'LICENSE'}
-            or (path.startswith('docs/') and path.endswith('.md'))
-        ) for path in paths
+        path not in TOOLING and not _documentation(path) for path in paths
+    )
+
+
+def apple_native_required(paths, event):
+    """Select the macOS lane; outside pull requests it follows native selection."""
+    if event != 'pull_request':
+        return native_required(paths)
+    return not paths or any(
+        path not in TOOLING and not _documentation(path)
+        and path not in NON_APPLE and not path.startswith(NON_APPLE_PREFIXES)
+        for path in paths
     )
 
 
@@ -73,16 +128,19 @@ def validate_results(needs):
     scope = needs.get('changes', {})
     if scope.get('result') != 'success':
         return False
-    selected = scope.get('outputs', {}).get('native')
-    if selected not in ('true', 'false'):
+    outputs = scope.get('outputs', {})
+    native, apple = outputs.get('native'), outputs.get('apple')
+    if (native, apple) not in {('true', 'true'), ('true', 'false'), ('false', 'false')}:
         return False
-    expected = 'success' if selected == 'true' else 'skipped'
     jobs = {'android-arm64-isa', 'android-vulkan-shaders', 'kleidiai-dispatch-emulated',
             'windows-arm64-kleidiai', 'windows-arm64-vulkan', 'windows-x64-runtime-closure',
             'linux-artifact-contract', 'openvino-sidecar-contract',
             'wrapper-contract', 'msvc-mtmd-link-contract', 'macos-exit-teardown'}
+    apple_jobs = {'macos-exit-teardown'}
     return set(needs) == jobs | {'changes'} and all(
-        needs[job].get('result') == expected for job in jobs
+        needs[job].get('result') == (
+            'success' if (apple if job in apple_jobs else native) == 'true' else 'skipped')
+        for job in jobs
     )
 
 
@@ -102,9 +160,11 @@ def main():
         return 0
     upstreams, pinned = upstream_rows(os.environ['LLAMADART_UPSTREAMS'], pinned_llama_cpp())
     value = str(native_required(paths)).lower()
-    print(json.dumps({'native': value, 'upstreams': upstreams, 'pinned': pinned, 'paths': paths}))
+    apple = str(apple_native_required(paths, os.environ.get('EVENT_NAME', ''))).lower()
+    print(json.dumps({'native': value, 'apple': apple, 'upstreams': upstreams,
+                      'pinned': pinned, 'paths': paths}))
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as out:
-        out.write(f'native={value}\nupstreams={json.dumps(upstreams)}\npinned={pinned}\n')
+        out.write(f'native={value}\napple={apple}\nupstreams={json.dumps(upstreams)}\npinned={pinned}\n')
     return 0
 
 
