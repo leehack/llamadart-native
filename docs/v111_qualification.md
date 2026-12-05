@@ -42,7 +42,9 @@ including the new indexed-row path. The row selection and attention bias
 change which key rows and logits are used without changing their packing. The
 tiled attention path and non-F16 keys use their upstream paths.
 
-The FP16 dot and residual-kernel tests pass. The [#192 throughput
+The FP16 dot and residual-kernel tests pass, including rows for extended
+matmul scaling on both 0008 routes, BF16 queries and the indexed flash
+attention bias on the 0009 route. The [#192 throughput
 qualification](native192_arm_fp16_f16_route.md) remains on t2a and c4a for
 pp512 and tg128 with flash attention on and off, plus the x64 control.
 
