@@ -1124,30 +1124,21 @@ int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
     assert(llama_dart_decode(ctx, legacy) == 0);
     assert(llama_dart_last_error() == nullptr);
   } else {
-    const std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
-        llama_batch_ext_init(ctx), llama_batch_ext_free);
-    assert(batch != nullptr);
-    struct batch_ops {
-      llama_batch_ext *batch;
-
-      int32_t add_embd(llama_seq_id seq, llama_embd row) const {
-        return llama_batch_ext_add_embd(batch, seq, row);
-      }
-      bool set_pos(int32_t idx, const llama_pos *pos) const {
-        return llama_batch_ext_set_pos(batch, idx, pos);
-      }
-      bool set_output(int32_t idx, bool output) const {
-        return llama_batch_ext_set_output_logits(batch, idx, output);
-      }
-    } ops{batch.get()};
-    assert(llama_dart_asr_fill_rows(ops, embd.data(), rows, width, sequence,
-                                   n_past));
-    assert(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0);
+    assert(llama_dart_test_asr_decode_rows(ctx, sequence, n_past, embd.data(),
+                                          rows, false) == 0);
   }
   const float *actual = llama_get_logits_ith(ctx, -1);
   assert(actual != nullptr);
   assert(std::memcmp(expected.data(), actual, n_vocab * sizeof(float)) == 0);
   assert(llama_memory_seq_pos_max(memory, sequence) == expected_pos);
+  assert(llama_memory_seq_pos_max(memory, 0) == -1);
+
+  if (!null_tokens) {
+    rewind_to_prefix();
+    assert(llama_dart_test_asr_decode_rows(ctx, sequence, n_past, embd.data(),
+                                          rows, true) == -1);
+    assert(llama_memory_seq_pos_max(memory, sequence) == n_past - 1);
+  }
   llama_dart_exit_free(ctx);
   llama_dart_exit_free(fixture.model);
   return 0;

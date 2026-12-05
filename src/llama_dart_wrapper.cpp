@@ -5228,12 +5228,19 @@ llama_dart_asr_stream_finish(struct llama_dart_asr_stream *stream) {
 static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
                                          int32_t rows) {
   llama_context *ctx = stream->llama;
-  const float *embd = mtmd_audio_stream_get_output_embd(stream->upstream);
+  const float *embd =
+#if defined(LLAMADART_TESTING)
+      stream->test_input.embeddings != nullptr ? stream->test_input.embeddings :
+#endif
+      mtmd_audio_stream_get_output_embd(stream->upstream);
 #if LLAMADART_HAS_BATCH_EXT
   std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
       llama_batch_ext_init(ctx), llama_batch_ext_free);
   struct batch_ops {
     llama_batch_ext *batch;
+#if defined(LLAMADART_TESTING)
+    bool fail_fill = false;
+#endif
 
     int32_t add_embd(llama_seq_id sequence, llama_embd row) const {
       return llama_batch_ext_add_embd(batch, sequence, row);
@@ -5242,9 +5249,18 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
       return llama_batch_ext_set_pos(batch, idx, pos);
     }
     bool set_output(int32_t idx, bool output) const {
-      return llama_batch_ext_set_output_logits(batch, idx, output);
+      const bool set = llama_batch_ext_set_output_logits(batch, idx, output);
+#if defined(LLAMADART_TESTING)
+      // Leave a decodable batch behind if the caller forgets to discard it.
+      return set && !(fail_fill && output);
+#else
+      return set;
+#endif
     }
   } ops{batch.get()};
+#if defined(LLAMADART_TESTING)
+  ops.fail_fill = stream->test_input.fail_fill;
+#endif
   const size_t n_embd = llama_model_n_embd_inp(llama_get_model(ctx));
   if (batch && !llama_dart_asr_fill_rows(ops, embd, rows, n_embd,
                                        stream->sequence_id, stream->n_past)) {
@@ -5279,6 +5295,20 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
   };
 #endif
 }
+
+#if defined(LLAMADART_TESTING) && LLAMADART_HAS_BATCH_EXT
+int32_t llama_dart_test_asr_decode_rows(
+    llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,
+    const float *embeddings, int32_t rows, bool fail_fill) {
+  llama_dart_asr_stream stream(0, 1);
+  stream.llama = ctx;
+  stream.sequence_id = sequence_id;
+  stream.n_past = n_past;
+  stream.test_input.embeddings = embeddings;
+  stream.test_input.fail_fill = fail_fill;
+  return llama_dart_asr_prepare_decode(&stream, rows)();
+}
+#endif
 
 static llama_dart_asr_stream_status
 llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
