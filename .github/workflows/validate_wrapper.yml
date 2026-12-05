@@ -582,6 +582,7 @@ jobs:
           llamadart_fit_api_test
           llamadart_device_memory_test
           llamadart_barrier_test
+          llamadart_vocab_eog_test
           llamadart_vulkan_device_info_test
           llamadart_exit_teardown_test
           llamadart_tts_smoke
@@ -709,6 +710,7 @@ jobs:
         run: >-
           cmake --build --preset windows-x64-full --target
           llamadart_barrier_test
+          llamadart_vocab_eog_test
           llamadart_grammar_top_k_p_test
           llamadart_owner_api_test llamadart_owner_reentrancy_test
           llamadart_file_sha256_test llamadart_model_fd_test
@@ -732,7 +734,7 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|f16_dot_accumulation" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |

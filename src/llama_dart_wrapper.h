@@ -294,7 +294,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // - A ggml backend, scheduler or buffer (the llama_dart_ggml_backend_
 //   functions other than the two device queries): free it.
 // - Nothing changes for the model or vocabulary of llama_dart_tokenize,
-//   llama_dart_token_to_piece and the grammar constructor, for the mtmd
+//   llama_dart_token_to_piece, llama_dart_model_get_eog_tokens and the
+//   grammar constructor, for the mtmd
 //   context of the bitmap constructors, or for the device of the two device
 //   queries, or for the context/model of llama_dart_batch_ext_init: these
 //   calls only read them, and they stay usable.
@@ -501,7 +502,8 @@ LLAMADART_API int32_t llama_dart_vulkan_get_device_info(
 // - llama_dart_context_attach_threadpool;
 // - the libllamadart functions that create, free, or run a task, draft or
 //   batch on, TTS, live ASR, speculative, MTP or n-gram state;
-// - llama_dart_sampler_sample_and_accept_n;
+// - llama_dart_sampler_sample_and_accept_n and
+//   llama_dart_model_get_eog_tokens;
 // or between llama_dart_exit_call_begin and llama_dart_exit_call_end.
 //
 // Once teardown has begun, the objects a thread holds may be freed as soon as
@@ -998,6 +1000,23 @@ LLAMADART_API int32_t llama_dart_token_to_piece(
     int32_t length,
     int32_t lstrip,
     bool special);
+
+// Reads the vocabulary size and the end-of-generation token ids of a model
+// (llama_vocab_n_tokens and every token llama_vocab_is_eog accepts) in one
+// call in flight, so no read of the model races exit teardown
+// (llamadart-native#231). Writes the vocabulary size to *out_vocab_size when
+// it is not NULL, copies the first out_capacity ids in ascending order to
+// out_tokens, and returns the number of end-of-generation tokens, which may
+// exceed out_capacity: pass NULL and 0 to query the count, or retry with a
+// larger buffer. Returns -1 and writes nothing for a NULL model, a negative
+// out_capacity, or a NULL out_tokens with a positive out_capacity, without
+// setting llama_dart_last_error. LLAMA_DART_STATUS_EXCEPTION after a caught
+// exception. Blocks after teardown.
+LLAMADART_API int32_t llama_dart_model_get_eog_tokens(
+    const struct llama_model * model,
+    int32_t * out_vocab_size,
+    llama_token * out_tokens,
+    int32_t out_capacity);
 
 // llama_memory_clear, which clears the backend's buffers when data is true.
 // Returns false after a caught exception and true otherwise.

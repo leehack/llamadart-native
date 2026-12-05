@@ -10,6 +10,7 @@
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_threadpool_test_hooks.h"
 #include "llama_dart_tts_test_hooks.h"
+#include "llama_dart_vocab_test_hooks.h"
 #endif
 #include "llama_dart_evaluate_internal.h"
 #include "llama_dart_image_token_limit_internal.h"
@@ -24,6 +25,7 @@
 #include "llama_dart_tts_stream_internal.h"
 #include "llama_dart_tts_seed_internal.h"
 #include "llama_dart_tts_types_internal.h"
+#include "llama_dart_vocab_internal.h"
 
 #include "chat.h"
 #include "common.h"
@@ -2944,6 +2946,40 @@ LLAMADART_API struct llama_sampler *llama_dart_sampler_init_dry(
     return llama_sampler_init_dry(vocab, dry_multiplier, dry_base,
                                   dry_allowed_length, dry_penalty_last_n,
                                   seq_breakers, num_breakers);
+  });
+}
+
+#if defined(LLAMADART_TESTING)
+static void (*g_test_model_eog_tokens_hook)() = nullptr;
+
+extern "C" void llama_dart_test_set_model_eog_tokens_hook(void (*hook)()) {
+  g_test_model_eog_tokens_hook = hook;
+}
+#endif
+
+LLAMADART_API int32_t llama_dart_model_get_eog_tokens(
+    const struct llama_model *model, int32_t *out_vocab_size,
+    llama_token *out_tokens, int32_t out_capacity) {
+  return llama_dart_barrier<int32_t>(LLAMA_DART_STATUS_EXCEPTION, [=] {
+    llama_dart_exit_call call;
+    if (model == nullptr) {
+      return int32_t{-1};
+    }
+    const llama_vocab *vocab = llama_model_get_vocab(model);
+    if (vocab == nullptr) {
+      return int32_t{-1};
+    }
+    return llama_dart_collect_eog_tokens(
+        llama_vocab_n_tokens(vocab),
+        [vocab](llama_token token) {
+#if defined(LLAMADART_TESTING)
+          if (token == 0 && g_test_model_eog_tokens_hook != nullptr) {
+            g_test_model_eog_tokens_hook();
+          }
+#endif
+          return llama_vocab_is_eog(vocab, token);
+        },
+        out_vocab_size, out_tokens, out_capacity);
   });
 }
 
