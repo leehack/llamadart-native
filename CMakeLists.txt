@@ -535,6 +535,9 @@ if (LLAMADART_BUILD_TESTS)
     target_link_libraries(llamadart_tts_api_test PRIVATE llamadart_lib)
     target_include_directories(llamadart_tts_api_test PRIVATE src)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME llamadart_deprecated_batch_calls
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_deprecated_batch_calls.py")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" tools/expected_tts_model_types.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -880,13 +883,16 @@ if (LLAMADART_BUILD_TESTS)
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME llamadart_exit_teardown_graph
             COMMAND llamadart_exit_teardown_test graph)
+        set(exit_teardown_synthetic_model
+            "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_model.gguf")
         set(exit_teardown_model "${LLAMADART_EXIT_TEARDOWN_TEST_MODEL}")
         if (NOT exit_teardown_model)
-            set(exit_teardown_model
-                "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_model.gguf")
+            set(exit_teardown_model "${exit_teardown_synthetic_model}")
+        endif()
+        if (NOT LLAMADART_EXIT_TEARDOWN_TEST_MODEL OR LLAMADART_HAS_BATCH_EXT)
             add_test(NAME llamadart_exit_teardown_make-model
                 COMMAND llamadart_exit_teardown_test make-model
-                    "${exit_teardown_model}")
+                    "${exit_teardown_synthetic_model}")
             set_tests_properties(llamadart_exit_teardown_make-model PROPERTIES
                 FIXTURES_SETUP llamadart_exit_teardown_model)
         endif()
@@ -940,6 +946,13 @@ if (LLAMADART_BUILD_TESTS)
             foreach(scenario model-process model-process-wait model-process-barrier)
                 add_test(NAME llamadart_exit_teardown_${scenario}
                     COMMAND llamadart_exit_teardown_test ${scenario} "${exit_teardown_model}")
+                set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+                    FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
+            endforeach()
+            foreach(scenario model-asr-embedding-parity model-decode-null-token-embeddings)
+                add_test(NAME llamadart_exit_teardown_${scenario}
+                    COMMAND llamadart_exit_teardown_test ${scenario}
+                        "${exit_teardown_synthetic_model}")
                 set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                     FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
             endforeach()

@@ -5,6 +5,7 @@
 #include "llama_dart_asr_stream_internal.h"
 #include "llama_dart_asr_test_hooks.h"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -12,11 +13,87 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
 
 constexpr size_t kRate = llama_dart_asr_stream_sample_rate;
+
+struct recording_batch_ops {
+  struct embedding {
+    const float *data;
+    size_t n_rows;
+    size_t width;
+  };
+  std::string calls;
+  std::vector<std::pair<llama_seq_id, embedding>> embeddings;
+  std::vector<std::pair<int32_t, std::array<llama_pos, 4>>> positions;
+  std::vector<std::pair<int32_t, bool>> outputs;
+  int32_t first_index = 0;
+  bool position_ok = true;
+  bool output_ok = true;
+
+  int32_t add_embd(llama_seq_id sequence, embedding row) {
+    calls += 'a';
+    const auto index = static_cast<int32_t>(embeddings.size());
+    embeddings.emplace_back(sequence, row);
+    return first_index + index;
+  }
+
+  bool set_pos(int32_t idx, const llama_pos *pos) {
+    calls += 'p';
+    positions.emplace_back(idx, std::array<llama_pos, 4>{pos[0], pos[1],
+                                                      pos[2], pos[3]});
+    return position_ok;
+  }
+
+  bool set_output(int32_t idx, bool output) {
+    calls += 'o';
+    outputs.emplace_back(idx, output);
+    return output_ok;
+  }
+};
+
+void embedding_rows_keep_stride_sequence_positions_and_last_output() {
+  recording_batch_ops ops;
+  const float embd[12]{};
+  assert(llama_dart_asr_fill_rows(ops, embd, 3, 4, 1, 7));
+  assert(ops.calls == "apoapoapo");
+  for (int32_t i = 0; i < 3; ++i) {
+    const auto &[sequence, row] = ops.embeddings[i];
+    assert(sequence == 1);
+    assert(row.data == embd + 4 * i && row.n_rows == 1 && row.width == 4);
+    const std::array<llama_pos, 4> expected_pos{7 + i, 0, 0, 0};
+    assert(ops.positions[i] == std::make_pair(i, expected_pos));
+    assert(ops.outputs[i] == std::make_pair(i, i == 2));
+  }
+}
+
+void embedding_rows_stop_at_the_first_failed_operation() {
+  const float embd[8]{};
+  for (int32_t index : {-1, -2, -3, 1}) {
+    recording_batch_ops ops;
+    ops.first_index = index;
+    assert(!llama_dart_asr_fill_rows(ops, embd, 2, 4, 1, 7));
+    assert(ops.calls == "a");
+  }
+  recording_batch_ops position_failure;
+  position_failure.position_ok = false;
+  assert(!llama_dart_asr_fill_rows(position_failure, embd, 2, 4, 1, 7));
+  assert(position_failure.calls == "ap");
+  recording_batch_ops output_failure;
+  output_failure.output_ok = false;
+  assert(!llama_dart_asr_fill_rows(output_failure, embd, 2, 4, 1, 7));
+  assert(output_failure.calls == "apo");
+
+  recording_batch_ops invalid;
+  assert(!llama_dart_asr_fill_rows(invalid, embd, 0, 4, 1, 7));
+  assert(!llama_dart_asr_fill_rows(invalid, embd, -1, 4, 1, 7));
+  assert(!llama_dart_asr_fill_rows(invalid, nullptr, 2, 4, 1, 7));
+  assert(!llama_dart_asr_fill_rows(invalid, embd, 2, 0, 1, 7));
+  assert(invalid.calls.empty());
+}
 
 void classification_follows_the_two_upstream_routes() {
   using mode = llama_dart_asr_stream_mode;
@@ -426,6 +503,8 @@ void public_step_pushes_only_one_chunk_of_backlog() {
 } // namespace
 
 int main() {
+  embedding_rows_keep_stride_sequence_positions_and_last_output();
+  embedding_rows_stop_at_the_first_failed_operation();
   classification_follows_the_two_upstream_routes();
   sizes_follow_the_upstream_streams();
   the_meter_accepts_exactly_up_to_its_bound();

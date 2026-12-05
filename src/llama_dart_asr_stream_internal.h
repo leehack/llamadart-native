@@ -27,6 +27,27 @@ static constexpr int32_t llama_dart_asr_token_delay_left_pad_rows = 32;
 static constexpr int32_t llama_dart_asr_chunk_ms = 960;
 static constexpr int32_t llama_dart_asr_chunk_rows = 12;
 
+template <typename Ops>
+static inline bool llama_dart_asr_fill_rows(Ops &ops, const float *embd,
+                                           int32_t rows, size_t n_embd,
+                                           llama_seq_id sequence_id,
+                                           llama_pos n_past) {
+  if (rows <= 0 || embd == nullptr || n_embd == 0) {
+    return false;
+  }
+  for (int32_t i = 0; i < rows; ++i) {
+    const int32_t idx = ops.add_embd(
+        sequence_id, {embd + static_cast<size_t>(i) * n_embd, 1, n_embd});
+    // llama_batch_ext_set_pos can read four coordinates for embedding rows.
+    const llama_pos pos[4] = {n_past + i, 0, 0, 0};
+    if (idx != i || !ops.set_pos(idx, pos) ||
+        !ops.set_output(idx, i + 1 == rows)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static inline uint32_t
 llama_dart_asr_stream_mode_bit(llama_dart_asr_stream_mode mode) {
   return 1u << static_cast<uint32_t>(mode);

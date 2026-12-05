@@ -100,8 +100,8 @@ int main() {
   static_assert(sizeof(void *) == 8, "review layout for this ABI");
   static_assert(alignof(llama_context_params) == 8, "context alignment changed");
   static_assert(sizeof(llama_model_params) == 80);
-  // llama_batch and its decode entry points are deprecated from v1.1.0 but
-  // remain the wrapper's decode path, so their layout is part of the contract.
+  // llama_dart_decode and llama_dart_encode retain the by-value llama_batch
+  // ABI after the live ASR step moved to the extended batch API.
   static_assert(sizeof(llama_batch) == 56 && alignof(llama_batch) == 8);
   static_assert(offsetof(llama_batch, token) == 8 && offsetof(llama_batch, embd) == 16 &&
                 offsetof(llama_batch, pos) == 24 && offsetof(llama_batch, n_seq_id) == 32 &&

@@ -2,6 +2,7 @@
 #error "Wrapper contract tests require active assertions in every configuration"
 #endif
 
+#include "llama_dart_asr_stream_internal.h"
 #include "llama_dart_asr_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_speculative_internal.h"
@@ -1014,6 +1015,7 @@ struct model_options {
   bool cpu_only = false;
   bool embeddings = false;
   ggml_backend_sched_eval_callback eval_callback = nullptr;
+  uint32_t n_seq_max = 1;
 };
 
 struct model_fixture {
@@ -1039,6 +1041,7 @@ model_fixture load_model(const char *path, model_options options = {}) {
   assert(fixture.model != nullptr);
   auto context_params = llama_context_default_params();
   context_params.n_ctx = 256;
+  context_params.n_seq_max = options.n_seq_max;
   context_params.embeddings = options.embeddings;
   context_params.cb_eval = options.eval_callback;
   fixture.context =
@@ -1052,6 +1055,104 @@ model_fixture load_model(const char *path, model_options options = {}) {
   }
   return fixture;
 }
+
+#if LLAMADART_HAS_BATCH_EXT
+int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
+  model_options options;
+  options.cpu_only = true;
+  options.n_seq_max = 2;
+  const auto fixture = load_model(path, options);
+  llama_context *ctx = fixture.context;
+  llama_set_n_threads(ctx, 1, 1);
+  auto *memory = llama_get_memory(ctx);
+  const size_t n_vocab =
+      llama_vocab_n_tokens(llama_model_get_vocab(fixture.model));
+  const size_t width = llama_model_n_embd_inp(fixture.model);
+  constexpr int32_t rows = 5;
+  constexpr llama_pos n_past = 3;
+  llama_seq_id sequence = 1;
+
+  std::vector<float> embd(rows * width);
+  uint32_t seed = 1;
+  for (float &value : embd) {
+    seed = seed * 1664525u + 1013904223u;
+    value = static_cast<float>(seed >> 16) / 65536.0f - 0.5f;
+  }
+  llama_token prefix_tokens[n_past] = {1, 2, 3};
+  llama_pos prefix_positions[n_past] = {0, 1, 2};
+  int32_t prefix_counts[n_past] = {1, 1, 1};
+  llama_seq_id *prefix_sequences[n_past] = {&sequence, &sequence, &sequence};
+  const llama_batch prefix{n_past, prefix_tokens, nullptr, prefix_positions,
+                           prefix_counts, prefix_sequences, nullptr};
+  const auto rewind_to_prefix = [&] {
+    llama_memory_clear(memory, true);
+    assert(llama_dart_decode(ctx, prefix) == 0);
+    assert(llama_memory_seq_pos_max(memory, sequence) == n_past - 1);
+  };
+
+  llama_token empty_tokens[rows];
+  std::fill_n(empty_tokens, rows, LLAMA_TOKEN_NULL);
+  llama_pos positions[rows];
+  int32_t counts[rows];
+  llama_seq_id *sequences[rows];
+  int8_t logits[rows]{};
+  for (int32_t i = 0; i < rows; ++i) {
+    positions[i] = n_past + i;
+    counts[i] = 1;
+    sequences[i] = &sequence;
+  }
+  logits[rows - 1] = 1;
+  llama_batch legacy{rows, nullptr, embd.data(), positions, counts, sequences,
+                     logits};
+
+  rewind_to_prefix();
+  if (null_tokens) {
+    assert(llama_dart_decode(ctx, legacy) == 0);
+    assert(llama_dart_last_error() == nullptr);
+  } else {
+    assert(llama_decode(ctx, legacy) == 0);
+  }
+  const float *reference_logits = llama_get_logits_ith(ctx, -1);
+  assert(reference_logits != nullptr && n_vocab > 0);
+  const std::vector<float> expected(reference_logits, reference_logits + n_vocab);
+  const llama_pos expected_pos = llama_memory_seq_pos_max(memory, sequence);
+  assert(expected_pos == n_past + rows - 1);
+
+  rewind_to_prefix();
+  if (null_tokens) {
+    legacy.token = empty_tokens;
+    assert(llama_dart_decode(ctx, legacy) == 0);
+    assert(llama_dart_last_error() == nullptr);
+  } else {
+    const std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
+        llama_batch_ext_init(ctx), llama_batch_ext_free);
+    assert(batch != nullptr);
+    struct batch_ops {
+      llama_batch_ext *batch;
+
+      int32_t add_embd(llama_seq_id seq, llama_embd row) const {
+        return llama_batch_ext_add_embd(batch, seq, row);
+      }
+      bool set_pos(int32_t idx, const llama_pos *pos) const {
+        return llama_batch_ext_set_pos(batch, idx, pos);
+      }
+      bool set_output(int32_t idx, bool output) const {
+        return llama_batch_ext_set_output_logits(batch, idx, output);
+      }
+    } ops{batch.get()};
+    assert(llama_dart_asr_fill_rows(ops, embd.data(), rows, width, sequence,
+                                   n_past));
+    assert(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0);
+  }
+  const float *actual = llama_get_logits_ith(ctx, -1);
+  assert(actual != nullptr);
+  assert(std::memcmp(expected.data(), actual, n_vocab * sizeof(float)) == 0);
+  assert(llama_memory_seq_pos_max(memory, sequence) == expected_pos);
+  llama_dart_exit_free(ctx);
+  llama_dart_exit_free(fixture.model);
+  return 0;
+}
+#endif
 
 llama_batch prompt(model_fixture &fixture) {
   return llama_batch_get_one(fixture.tokens.data(),
@@ -2480,7 +2581,9 @@ int test_model_tts_read_guard_wait(const char *path, int32_t kind) {
 // before the mtmd context and the model.
 int test_model_asr_stream(const char *path, const char *mmproj_path) {
   model_fixture fixture = load_model(path);
-  const mtmd_context_params params = mtmd_context_params_default();
+  llama_set_n_threads(fixture.context, 2, 2);
+  mtmd_context_params params = mtmd_context_params_default();
+  params.n_threads = 2;
   mtmd_context *mtmd =
       llama_dart_mtmd_init_from_file(mmproj_path, fixture.model, &params);
   assert(mtmd != nullptr);
@@ -2504,8 +2607,8 @@ int test_model_asr_stream(const char *path, const char *mmproj_path) {
   stream = llama_dart_asr_stream_init(fixture.context, mtmd, modes, nullptr,
                                       &status);
   assert(stream != nullptr && status == LLAMA_DART_ASR_STREAM_STATUS_OK);
-  const std::vector<float> silence(
-      static_cast<size_t>(info.sample_rate) / 2, 0.0f);
+  const std::vector<float> silence(2 * static_cast<size_t>(info.sample_rate),
+                                  0.0f);
   size_t accepted = 0;
   assert(llama_dart_asr_stream_push(stream, silence.data(), silence.size(),
                                     &accepted) ==
@@ -2513,10 +2616,12 @@ int test_model_asr_stream(const char *path, const char *mmproj_path) {
          accepted == silence.size());
   llama_dart_asr_stream_progress progress{};
   progress.struct_size = sizeof(progress);
-  for (int step = 0; step < 4; ++step) {
+  for (int step = 0; step < 8 && progress.tokens_sampled == 0; ++step) {
     assert(llama_dart_asr_stream_step(stream, &progress) ==
            LLAMA_DART_ASR_STREAM_STATUS_OK);
   }
+  assert(progress.tokens_sampled > 0);
+  assert(progress.state == LLAMA_DART_ASR_STREAM_STATE_WORKING);
   assert(llama_dart_exit_tracked_count() == 4);
   return 0;
 }
@@ -4442,6 +4547,12 @@ int main(int argc, char **argv) {
       return make_model(first, true);
     }
 #if LLAMADART_HAS_BATCH_EXT
+    if (scenario == "model-asr-embedding-parity") {
+      return test_model_audio_embedding_rows(first, false);
+    }
+    if (scenario == "model-decode-null-token-embeddings") {
+      return test_model_audio_embedding_rows(first, true);
+    }
     if (scenario == "model-process") {
       return test_model_process(first);
     }

@@ -1,6 +1,6 @@
 # v1.1.1-1 wrapper rebuild
 
-Additive wrapper exports on upstream v1.1.1, with no change to the pinned
+Wrapper changes on upstream v1.1.1, with no change to the pinned
 llama.cpp or the carried patches. This document describes the candidate
 contract, not a published or qualified release.
 
@@ -108,6 +108,17 @@ sequences Chatterbox Multilingual needs for classifier-free guidance. The
 probe reports `UNSUPPORTED` with zero capabilities, sample rate and channels
 when the pair fails these checks. It reads the model and projector behind the
 exception barrier and exit-teardown guard.
+
+## Live ASR batch migration (#242)
+
+Live ASR uses `llama_process` with an extended embedding batch. It uses the
+model's input width, explicit positions, one sequence and final-row logits. Older
+headers use the legacy batch path. `llama_dart_decode` and `llama_dart_encode`
+remain guarded pass-throughs. The public extended API rejects a null token id
+in `add_token` even though a legacy batch can pair it with an embedding, and
+the public model getters omit the encoder (DFlash and EAGLE3) and draft-state
+embedding widths that legacy evaluation uses. Converting arbitrary legacy
+batches would change their contract.
 
 ## Consumer ABI delta
 
