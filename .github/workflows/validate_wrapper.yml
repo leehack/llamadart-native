@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       native: ${{ steps.scope.outputs.native }}
+      apple: ${{ steps.scope.outputs.apple }}
       upstreams: ${{ steps.scope.outputs.upstreams }}
       pinned: ${{ steps.scope.outputs.pinned }}
     steps:
@@ -36,6 +37,7 @@ jobs:
       - id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
         run: python3 tools/ci_scope.py
 
   android-arm64-isa:
@@ -741,7 +743,9 @@ jobs:
 
   macos-exit-teardown:
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    # Pull requests skip this lane when they change only Android, Linux or
+    # Windows inputs (tools/ci_scope.py); main runs it for every native change.
+    if: needs.changes.outputs.apple == 'true'
     name: macos-exit-teardown (${{ matrix.build }}, ${{ matrix.upstream }})
     runs-on: macos-latest
     timeout-minutes: 45
