@@ -120,6 +120,7 @@ jobs:
           export ANDROID_VULKAN_GLSLC
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
           python3 tools/build.py android --abi arm64-v8a --backend vulkan --jobs 4 2>&1 | tee configure-vulkan.log
+          grep -Fx -- '-- GL_KHR_cooperative_matrix supported by glslc' configure-vulkan.log
           grep -Fx -- '-- GL_EXT_integer_dot_product not supported by glslc' configure-vulkan.log
       - name: Verify a real sidecar and Vulkan core pair for this PR
         if: github.event_name == 'pull_request'
@@ -130,6 +131,7 @@ jobs:
           ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
           readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           archive="llamadart-native-android-arm64-hexagon-$NATIVE_TAG.tar.gz"
+          python3 tools/validate_android_artifacts.py --readelf "$readelf" bin/android/arm64
           python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir bin/android/arm64 \
             --package-hexagon-sidecar "hexagon-sidecar/$archive" "artifacts/hexagon-candidate/$archive"
           python3 tools/validate_android_artifacts.py --readelf "$readelf" --core-dir bin/android/arm64 \

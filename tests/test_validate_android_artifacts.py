@@ -181,12 +181,15 @@ class ExceptionRuntimeTests(unittest.TestCase):
         result = self.run_tool(libraries, flags=flags)
         self.assertEqual(0, result.returncode, result.stderr)
 
-        result = self.run_tool(
-            libraries, flags=flags,
-            library_contents={'libggml-vulkan.so': b'\0mul_mat_vec_q4_0_q8_1_f32\0'},
-        )
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn('libggml-vulkan.so: contains an integer-dot shader', result.stderr)
+        for shader in ('mul_mat_vec_q4_0_q8_1_f32', 'matmul_q2_k_q8_1'):
+            with self.subTest(shader=shader):
+                result = self.run_tool(
+                    libraries, flags=flags,
+                    library_contents={'libggml-vulkan.so': b'\0' + shader.encode() + b'\0'},
+                )
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(
+                    f'libggml-vulkan.so: contains an integer-dot shader ({shader})', result.stderr)
 
     def test_tool_rejects_a_second_definition(self):
         libraries = shared_runtime()
