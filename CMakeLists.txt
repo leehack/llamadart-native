@@ -734,6 +734,7 @@ if (LLAMADART_BUILD_TESTS)
 
     add_executable(llamadart_model_fd_test tests/model_fd_test.cpp)
     target_compile_features(llamadart_model_fd_test PRIVATE cxx_std_17)
+    target_compile_definitions(llamadart_model_fd_test PRIVATE LLAMADART_TESTING=1)
     target_link_libraries(llamadart_model_fd_test PRIVATE llamadart_lib)
     target_include_directories(llamadart_model_fd_test PRIVATE src)
     add_test(NAME llamadart_model_fd_contract COMMAND llamadart_model_fd_test)

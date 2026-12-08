@@ -89,9 +89,11 @@ check.
 
 `llamadart_model_fd_contract` covers the refusals (negative, closed, directory,
 pipe, write-only, not a GGUF, empty, size mismatch, inactive owner) without a
-model. `llamadart_model_fd_model` loads the generated test model in both load
-modes from a descriptor at a non-zero offset, closes the descriptor, and
-compares the logits with a path load; it also checks that the descriptor and
+model. It also checks that the duplicate closes and the caller's descriptor
+keeps its offset if seeking or opening a stream fails, even if constructing
+the diagnostic throws. `llamadart_model_fd_model` loads the generated test
+model in both load modes from a descriptor at a non-zero offset, closes the
+descriptor, and compares the logits with a path load; it also checks that the descriptor and
 offset survive success and failure, that duplicated descriptors close, and that
 owner release frees loaded models and rejects a model whose load is in flight.
 `llamadart_model_fd_teardown` checks that process teardown cancels an in-flight
