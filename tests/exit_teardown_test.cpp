@@ -1114,6 +1114,13 @@ int test_model_tts_context_info(const char *without_template,
   check(with_template, 1, {MTMD_GEN_AUDIO_TYPE_KOKORO, false, true},
         LLAMA_DART_TTS_MODEL_TYPE_KOKORO, true, language | voice);
 #endif
+#if LLAMADART_MTMD_HAS_VOXCPM2
+  constexpr uint32_t speaker = LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE;
+  check(without_template, 1, {MTMD_GEN_AUDIO_TYPE_VOXCPM2, false, false, true},
+        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker);
+  check(with_template, 1, {MTMD_GEN_AUDIO_TYPE_VOXCPM2, false, false, true},
+        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker);
+#endif
   return 0;
 }
 #endif
@@ -2564,8 +2571,16 @@ int test_model_mtp(const char *path, const char *draft_path) {
 // Exits with TTS state over a tracked context that nothing frees.
 int test_model_tts(const char *path, const char *mmproj_path,
                    uint32_t accepted_model_types = 0) {
-  model_fixture fixture = load_model(path);
+  const bool active_voxcpm2 =
+      accepted_model_types == (1u << LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2);
+  model_options options;
+  options.embeddings = active_voxcpm2;
+  model_fixture fixture = load_model(path, options);
   mtmd_context_params params = mtmd_context_params_default();
+  if (active_voxcpm2) {
+    llama_set_n_threads(fixture.context, 4, 4);
+    params.n_threads = 4;
+  }
   params.cb_eval = llama_dart_tts_eval_callback;
   mtmd_context *mtmd =
       llama_dart_mtmd_init_from_file(mmproj_path, fixture.model, &params);
@@ -2583,7 +2598,22 @@ int test_model_tts(const char *path, const char *mmproj_path,
   assert(llama_dart_exit_tracked_count() == 4);
   llama_dart_tts_free(tts);
   assert(llama_dart_exit_tracked_count() == 3);
-  assert(make_task() != nullptr);
+  tts = make_task();
+  assert(tts != nullptr && status == LLAMA_DART_TTS_STATUS_OK);
+  if (active_voxcpm2) {
+    auto request = llama_dart_tts_request_default();
+    request.text = "Hello from Llama Dart. How are you today?";
+    request.text_length = std::strlen(request.text);
+    request.seed = 1;
+    assert(llama_dart_tts_start(tts, &request) == LLAMA_DART_TTS_STATUS_OK);
+    llama_dart_tts_progress progress{};
+    progress.struct_size = sizeof(progress);
+    do {
+      assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_OK);
+      assert(progress.state == LLAMA_DART_TTS_STATE_PROCESSING_PROMPT ||
+             progress.state == LLAMA_DART_TTS_STATE_GENERATING);
+    } while (progress.frames_generated == 0);
+  }
   return 0;
 }
 
@@ -4731,6 +4761,9 @@ int main(int argc, char **argv) {
       }
       if (scenario == "model-tts-kokoro") {
         return test_model_tts(first, second, 1u << LLAMA_DART_TTS_MODEL_TYPE_KOKORO);
+      }
+      if (scenario == "model-tts-voxcpm2") {
+        return test_model_tts(first, second, 1u << LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2);
       }
       if (scenario == "model-asr-stream") {
         return test_model_asr_stream(first, second);

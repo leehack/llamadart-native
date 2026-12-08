@@ -590,6 +590,7 @@ jobs:
           llamadart_soprano_tts_smoke
           llamadart_tts_voice_smoke
           llamadart_tts_kokoro_smoke
+          llamadart_tts_voxcpm2_smoke
           llamadart_asr_stream_smoke
       - name: Run wrapper contract tests
         run: ctest --test-dir build/wrapper-contract --output-on-failure

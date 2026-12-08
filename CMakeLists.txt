@@ -220,6 +220,10 @@ unset(LLAMADART_MTMD_HAS_KOKORO CACHE)
 llamadart_probe_declaration(LLAMADART_MTMD_HAS_KOKORO
     "#include <mtmd.h>
 int main() { return MTMD_GEN_AUDIO_TYPE_KOKORO == MTMD_GEN_AUDIO_TYPE_NONE; }")
+unset(LLAMADART_MTMD_HAS_VOXCPM2 CACHE)
+llamadart_probe_declaration(LLAMADART_MTMD_HAS_VOXCPM2
+    "#include <mtmd.h>
+int main() { return MTMD_GEN_AUDIO_TYPE_VOXCPM2 == MTMD_GEN_AUDIO_TYPE_NONE; }")
 list(APPEND CMAKE_REQUIRED_INCLUDES
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/common"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/vendor")
@@ -387,6 +391,7 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
     LLAMADART_MTMD_HAS_SOPRANO=$<BOOL:${LLAMADART_MTMD_HAS_SOPRANO}>
     LLAMADART_MTMD_HAS_GEN_VOICES=$<BOOL:${LLAMADART_MTMD_HAS_GEN_VOICES}>
+    LLAMADART_MTMD_HAS_VOXCPM2=$<BOOL:${LLAMADART_MTMD_HAS_VOXCPM2}>
     LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>
     LLAMADART_MTMD_HAS_CHATTERBOX=$<BOOL:${LLAMADART_MTMD_HAS_CHATTERBOX}>
     LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>
@@ -563,6 +568,7 @@ if (LLAMADART_BUILD_TESTS)
         LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
         LLAMADART_MTMD_HAS_SOPRANO=$<BOOL:${LLAMADART_MTMD_HAS_SOPRANO}>
         LLAMADART_MTMD_HAS_GEN_VOICES=$<BOOL:${LLAMADART_MTMD_HAS_GEN_VOICES}>
+        LLAMADART_MTMD_HAS_VOXCPM2=$<BOOL:${LLAMADART_MTMD_HAS_VOXCPM2}>
         LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>
         LLAMADART_MTMD_HAS_CHATTERBOX=$<BOOL:${LLAMADART_MTMD_HAS_CHATTERBOX}>)
     target_include_directories(llamadart_tts_types_test PRIVATE
@@ -764,6 +770,7 @@ if (LLAMADART_BUILD_TESTS)
         LLAMADART_HAS_REASONING_BUDGET_MULTI=$<BOOL:${LLAMADART_HAS_REASONING_BUDGET_MULTI}>
         LLAMADART_HAS_BATCH_EXT=$<BOOL:${LLAMADART_HAS_BATCH_EXT}>
         LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
+        LLAMADART_MTMD_HAS_VOXCPM2=$<BOOL:${LLAMADART_MTMD_HAS_VOXCPM2}>
         LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>
         LLAMADART_MTMD_HAS_CHATTERBOX=$<BOOL:${LLAMADART_MTMD_HAS_CHATTERBOX}>
         LLAMADART_MTMD_HAS_GEN_VOICES=$<BOOL:${LLAMADART_MTMD_HAS_GEN_VOICES}>
@@ -1268,15 +1275,18 @@ if (LLAMADART_BUILD_TTS_SMOKE)
         src
     )
 
-    add_executable(llamadart_tts_kokoro_smoke tools/tts_kokoro_smoke.cpp)
-    target_compile_features(llamadart_tts_kokoro_smoke PRIVATE cxx_std_17)
-    target_link_libraries(llamadart_tts_kokoro_smoke PRIVATE llamadart_lib)
-    target_compile_definitions(llamadart_tts_kokoro_smoke PRIVATE
-        LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>)
-    target_include_directories(llamadart_tts_kokoro_smoke PRIVATE
-        third_party/llama.cpp/tools/mtmd
-        src
-    )
+    foreach(family kokoro voxcpm2)
+        add_executable(llamadart_tts_${family}_smoke tools/tts_${family}_smoke.cpp)
+        target_compile_features(llamadart_tts_${family}_smoke PRIVATE cxx_std_17)
+        target_link_libraries(llamadart_tts_${family}_smoke PRIVATE llamadart_lib)
+        target_compile_definitions(llamadart_tts_${family}_smoke PRIVATE
+            LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>
+            LLAMADART_MTMD_HAS_VOXCPM2=$<BOOL:${LLAMADART_MTMD_HAS_VOXCPM2}>)
+        target_include_directories(llamadart_tts_${family}_smoke PRIVATE
+            third_party/llama.cpp/tools/mtmd
+            src
+        )
+    endforeach()
 endif()
 
 if (LLAMADART_BUILD_ASR_STREAM_SMOKE)

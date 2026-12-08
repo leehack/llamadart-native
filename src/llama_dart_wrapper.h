@@ -79,6 +79,8 @@ enum llama_dart_tts_model_type {
     LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS = 5,
     // Reported only to callers that accept it, see llama_dart_tts_get_info_ext.
     LLAMA_DART_TTS_MODEL_TYPE_KOKORO = 6,
+    // Reported only to callers that accept it, see llama_dart_tts_get_info_ext.
+    LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2 = 7,
     LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN = 255,
 };
 
@@ -1390,9 +1392,16 @@ LLAMADART_API const char * llama_dart_tts_last_error(
 // a language request is UNSUPPORTED. Request sampling settings are validated
 // but unused, seed controls vocoder noise, and no frames are counted or capped.
 
+// VOXCPM2 generates 48 kHz mono PCM with 7680 samples per frame. It takes
+// text as given, including a voice-design prefix in parentheses, and accepts
+// speaker audio when the projector has a speaker encoder. Named voices and
+// language requests are UNSUPPORTED. Request sampling fields are validated
+// but unused, seed controls flow noise, and max_frames caps generation.
+// Streaming is UNSUPPORTED because the streamed and plain PCM differ.
+
 // Returns the mask of model types llama_dart_tts_init_ext can create in this
-// build. QWEN3 is always set; LFM3_AUDIO, SOPRANO, CHATTERBOX, POCKET_TTS and KOKORO
-// only when the bundled mtmd has their generators.
+// build. QWEN3 is always set. The other bits, including KOKORO and VOXCPM2,
+// depend on which generators the bundled mtmd can drive.
 LLAMADART_API uint32_t llama_dart_tts_supported_model_types(void);
 
 // The projector-only probe reports LANGUAGE for KOKORO; use the

@@ -25,6 +25,10 @@
 #define LLAMADART_MTMD_HAS_KOKORO 0
 #endif
 
+#ifndef LLAMADART_MTMD_HAS_VOXCPM2
+#define LLAMADART_MTMD_HAS_VOXCPM2 0
+#endif
+
 static constexpr uint32_t
 llama_dart_tts_model_type_bit(llama_dart_tts_model_type type) {
   return 1u << static_cast<uint32_t>(type);
@@ -47,6 +51,9 @@ static constexpr uint32_t llama_dart_tts_build_model_types =
          : 0u) |
     (LLAMADART_MTMD_HAS_KOKORO
          ? llama_dart_tts_model_type_bit(LLAMA_DART_TTS_MODEL_TYPE_KOKORO)
+         : 0u) |
+    (LLAMADART_MTMD_HAS_VOXCPM2
+         ? llama_dart_tts_model_type_bit(LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2)
          : 0u);
 
 // What llama_dart_tts_get_info and llama_dart_tts_init accepted before the
@@ -80,6 +87,10 @@ llama_dart_tts_model_type_from_upstream(mtmd_gen_audio_type type) {
 #if LLAMADART_MTMD_HAS_KOKORO
   case MTMD_GEN_AUDIO_TYPE_KOKORO:
     return LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
+#endif
+#if LLAMADART_MTMD_HAS_VOXCPM2
+  case MTMD_GEN_AUDIO_TYPE_VOXCPM2:
+    return LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2;
 #endif
   default:
     return LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN;
@@ -144,6 +155,9 @@ llama_dart_tts_model_capabilities(llama_dart_tts_model_type type,
     return speaker | voice | stream;
   case LLAMA_DART_TTS_MODEL_TYPE_KOKORO:
     return LLAMA_DART_TTS_CAPABILITY_LANGUAGE | voice | stream;
+  case LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2:
+    // Its streaming decoder changes the PCM compared with plain synthesis.
+    return speaker;
   default:
     return 0;
   }
@@ -256,7 +270,7 @@ llama_dart_tts_primes_code_predictor(llama_dart_tts_model_type model_type) {
 }
 
 // Qwen3-TTS, Soprano and Chatterbox generate each frame from a sampled
-// backbone token; LFM3-Audio and Pocket TTS frames come from the hidden state.
+// backbone token. LFM3-Audio, Pocket TTS and VoxCPM2 use the hidden state.
 static inline bool
 llama_dart_tts_samples_backbone_token(llama_dart_tts_model_type model_type) {
   return model_type == LLAMA_DART_TTS_MODEL_TYPE_QWEN3 ||
@@ -275,6 +289,7 @@ llama_dart_tts_accepts_speaker_reference(llama_dart_tts_model_type model_type,
     return true;
   case LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX:
   case LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS:
+  case LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2:
     return (capabilities & LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE) != 0;
   default:
     return false;

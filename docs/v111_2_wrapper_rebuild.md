@@ -9,10 +9,11 @@ unchanged.
 | Model type | Opt-in bit | Contract |
 | --- | --- | --- |
 | `LLAMA_DART_TTS_MODEL_TYPE_KOKORO = 6` | `0x40` | [Kokoro text-to-speech](tts_kokoro.md) |
+| `LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2 = 7` | `0x80` | [VoxCPM2 text-to-speech](tts_voxcpm2.md) |
 
-`llama_dart_tts_supported_model_types()` reports `0x7e` at this pin.
+`llama_dart_tts_supported_model_types()` reports `0xfe` at this pin.
 Use that export to intersect the build's supported types with the
-consumer's accepted types. Existing masks report the new family as
+consumer's accepted types. Existing masks report the new families as
 `UNKNOWN`. The required export inventory remains at 129 and the TTS API
-version remains at 1. Bindings add the enum value with the existing
+version remains at 1. Bindings add the enum values with the existing
 function signatures, structs and statuses.

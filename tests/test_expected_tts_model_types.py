@@ -11,18 +11,18 @@ import expected_tts_model_types as expected
 HEADER = ROOT / 'src/llama_dart_wrapper.h'
 QWEN3, LFM3, SOPRANO, CHATTERBOX, POCKET = 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5
 
-KOKORO = 1 << 6
+KOKORO, VOXCPM2 = 1 << 6, 1 << 7
 
 MTMD = 'enum mtmd_gen_audio_type {\n    MTMD_GEN_AUDIO_TYPE_NONE = 0,\n    MTMD_GEN_AUDIO_TYPE_QWEN3TTS,\n%s};\n%s'
 
 
 def checkout(root: Path, *, soprano=False, lfm3_enum=False, helper=False, prompt=False,
              pocket_enum=False, chatterbox_enum=False, voices=False, read_tensor=False,
-             kokoro_enum=False) -> Path:
+             kokoro_enum=False, voxcpm2_enum=False) -> Path:
     enums = ''.join(
         f'    MTMD_GEN_AUDIO_TYPE_{name},\n'
         for name, present in (('POCKETTTS', pocket_enum), ('SOPRANO', soprano), ('LFM3A', lfm3_enum),
-                              ('CHATTERBOX', chatterbox_enum), ('KOKORO', kokoro_enum))
+                              ('CHATTERBOX', chatterbox_enum), ('KOKORO', kokoro_enum), ('VOXCPM2', voxcpm2_enum))
         if present)
     functions = ('mtmd_bitmap * mtmd_gen_audio_get_voice(const mtmd_context * ctx, const char * name);\n'
                  if voices else '') + (
@@ -78,10 +78,13 @@ class ExpectedTtsModelTypesTest(unittest.TestCase):
                         {'kokoro_enum': True, 'voices': True}):
             self.assertEqual(QWEN3, self.mask(**missing), missing)
 
+    def test_voxcpm2_follows_its_enumerator(self) -> None:
+        self.assertEqual(QWEN3 | VOXCPM2, self.mask(voxcpm2_enum=True))
+
     def test_the_v111_shape_reports_every_type(self) -> None:
-        self.assertEqual(0x7E, self.mask(soprano=True, lfm3_enum=True, helper=True, prompt=True, pocket_enum=True,
+        self.assertEqual(0xFE, self.mask(soprano=True, lfm3_enum=True, helper=True, prompt=True, pocket_enum=True,
                                          chatterbox_enum=True, voices=True, read_tensor=True,
-                                         kokoro_enum=True))
+                                         kokoro_enum=True, voxcpm2_enum=True))
 
     def test_a_moved_mtmd_header_is_an_error_not_an_empty_answer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

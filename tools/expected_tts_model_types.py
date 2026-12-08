@@ -47,6 +47,7 @@ FEATURES = (
             ("common/chat.h", r"\bcommon_chat_get_tts_prompt\b"),
         ),
     ),
+    ("VOXCPM2", (("tools/mtmd/mtmd.h", r"^\s*MTMD_GEN_AUDIO_TYPE_VOXCPM2\s*[,=]"),)),
 )
 
 

@@ -15,7 +15,7 @@ enum llama_dart_tts_status llama_dart_tts_start_streaming(
 ```
 
 - `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM = 1u << 3` is set for Qwen3-TTS,
-  LFM3-Audio and Pocket TTS, and clear for Soprano, Chatterbox and Kokoro.
+  LFM3-Audio and Pocket TTS, and clear for Soprano, Chatterbox, Kokoro and VoxCPM2.
 - It validates like `llama_dart_tts_start_with_voice`. Without the bit it
   returns `UNSUPPORTED`, sets `llama_dart_tts_last_error` and leaves the task
   and the llama context untouched, so the same task can run a plain start.
@@ -52,7 +52,7 @@ reverse needs only the symbol probe.
 
 ## Cadence
 
-Upstream `stream` mode (`mtmd_helper_gen_audio_inp.stream`) changes only when
+For the supported families, upstream `stream` mode changes when
 `get_output` returns audio; the decode calls happen at the same points in both
 modes, so the concatenation equals the plain PCM by construction. Measured with
 the llama.cpp `b1b770d9` helpers, seed 1234, macOS arm64 CPU.
@@ -65,6 +65,7 @@ the llama.cpp `b1b770d9` helpers, seed 1234, macOS arm64 CPU.
 | Soprano | after flush | whole utterance | `UNSUPPORTED` |
 | Chatterbox | after flush | whole utterance | `UNSUPPORTED` |
 | Kokoro | after final decode | whole utterance | `UNSUPPORTED` |
+| VoxCPM2 | after final decode | whole utterance | `UNSUPPORTED` ([PCM parity](tts_voxcpm2.md#streamed-pcm)) |
 
 An utterance shorter than a Qwen3-TTS window arrives as one chunk at the end.
 

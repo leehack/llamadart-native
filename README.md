@@ -530,8 +530,8 @@ GGML_VK_VISIBLE_DEVICES=0 LLAMADART_TEST_VULKAN_DEVICES=1 \
 `libllamadart` exposes a versioned, opaque C symbol contract around llama.cpp's
 experimental audio-generation helpers. It exposes model capability metadata,
 task start/step/cancel/reset and caller-buffered float32 mono PCM. Readable
-states depend on the family's streaming capability. The caller owns the `llama_context` and
-`mtmd_context`, must create the llama context with embeddings enabled, and must
+states depend on the family's streaming capability. The caller owns the
+`llama_context` and `mtmd_context`, must create the llama context with embeddings enabled, and must
 give the TTS task exclusive access to both contexts until the task reaches a
 terminal state or is reset.
 
@@ -545,8 +545,8 @@ thread that must not touch the task. Public Dart support should remain
 experimental and capability-gated until artifact and platform validation is
 complete.
 
-`request.seed` seeds all 16 codebooks: the talker sampler and the projector's
-code predictor. The code predictor's RNG belongs to the `mtmd_context` and
+For Qwen3-TTS, `request.seed` seeds all 16 codebooks through the talker sampler
+and the projector's code predictor. The code predictor's RNG belongs to the `mtmd_context` and
 upstream reseeds it only when the seed value changes, so `llama_dart_tts_start`
 runs one code-predictor call under a different seed first. Each task therefore
 starts the RNG from its own seed, and a repeated request and seed repeat the
@@ -573,7 +573,7 @@ cmake --build build/tts-smoke --target \
   llamadart_tts_types_test llamadart_tts_stream_test llamadart_tts_eval_test \
   llamadart_mtmd_compat_test \
   llamadart_tts_smoke llamadart_tts_lfm3_smoke llamadart_soprano_tts_smoke \
-  llamadart_tts_voice_smoke llamadart_tts_kokoro_smoke
+  llamadart_tts_voice_smoke llamadart_tts_kokoro_smoke llamadart_tts_voxcpm2_smoke
 ctest --test-dir build/tts-smoke --output-on-failure
 build/tts-smoke/llamadart_tts_smoke \
   /path/to/Qwen3-TTS-model.gguf \
@@ -677,8 +677,8 @@ and the qualified model files: [docs/tts_voices.md](docs/tts_voices.md).
 Qwen3-TTS, LFM3-Audio and Pocket TTS report
 `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM`: `llama_dart_tts_start_streaming`
 starts a task whose PCM `llama_dart_tts_read_pcm` returns while it generates,
-and that ends on the same PCM as `llama_dart_tts_start`. Soprano, Chatterbox
-and Kokoro return `UNSUPPORTED`. Contract, cadence and ABI delta:
+and that ends on the same PCM as `llama_dart_tts_start`. Soprano,
+Chatterbox, Kokoro and VoxCPM2 return `UNSUPPORTED`. Contract, cadence and ABI delta:
 [docs/tts_streaming.md](docs/tts_streaming.md).
 
 ```bash
@@ -695,6 +695,14 @@ includes `LLAMA_DART_TTS_MODEL_TYPE_KOKORO`. The model's `tts` template renders
 English text to phonemes using the selected voice. The projector decodes the
 whole utterance to 24 kHz mono PCM. The smoke, exact GGUF pair and voice and
 language rules are in [docs/tts_kokoro.md](docs/tts_kokoro.md).
+
+### VoxCPM2
+
+Builds on llama.cpp v1.1.1 also drive VoxCPM2 for callers whose accepted mask
+includes `LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2`. It generates 48 kHz mono PCM and
+supports voice design by text and a speaker reference when the projector has
+the encoder. See [docs/tts_voxcpm2.md](docs/tts_voxcpm2.md) for the model files
+and Metal smoke.
 
 ## Live ASR Session
 

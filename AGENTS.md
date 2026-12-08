@@ -89,6 +89,7 @@ contract and the ABI delta for the Dart bindings.
 See `docs/tts_voices.md` for the opt-in Chatterbox and Pocket TTS types, the
 predefined-voice exports and their ABI delta for the Dart bindings.
 See `docs/tts_kokoro.md` for opt-in Kokoro synthesis and the native template and voice contract.
+See `docs/tts_voxcpm2.md` for opt-in VoxCPM2 synthesis and speaker reference.
 See `docs/tts_streaming.md` for streamed TTS PCM, its per-model cadence and
 the ABI delta for the Dart bindings.
 See `docs/sampler_selection_guard.md` for the non-finite selection guard of
