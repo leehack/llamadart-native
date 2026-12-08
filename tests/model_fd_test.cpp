@@ -2,9 +2,11 @@
 #error "Wrapper contract tests require active assertions in every configuration"
 #endif
 
+#include "llama_dart_model_fd_test_hooks.h"
 #include "llama_dart_wrapper.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -158,6 +161,24 @@ void expect_refused(int fd, int64_t size, int32_t status, const char *cause) {
   }
 }
 
+void expect_setup_failure(
+    int (*setup_error)(llama_dart_model_fd_setup_step), int injected_errno) {
+  scratch_file file("setup_failure", "GGUF");
+  assert(lseek(file.fd, 2, SEEK_SET) == 2);
+  const auto throw_diagnostic = +[] {
+    throw std::runtime_error("injected diagnostic failure");
+  };
+  const auto clear_errno = +[] { errno = 0; };
+  for (const bool diagnostic_throws : {false, true}) {
+    const std::string cause = diagnostic_throws ? "injected diagnostic failure"
+                                               : std::strerror(injected_errno);
+    llama_dart_test_set_model_fd_setup_hooks(
+        setup_error, diagnostic_throws ? throw_diagnostic : clear_errno);
+    expect_refused(file.fd, 4, kError, cause.c_str());
+    llama_dart_test_set_model_fd_setup_hooks(nullptr, nullptr);
+  }
+}
+
 int test_contract() {
   init_backends();
   assert(llama_dart_model_fd_api_version() == 1);
@@ -190,6 +211,13 @@ int test_contract() {
 
   scratch_file write_only("writeonly", "GGUF", O_WRONLY);
   expect_refused(write_only.fd, -1, kInvalidDescriptor, "readable");
+
+  expect_setup_failure([](llama_dart_model_fd_setup_step step) {
+    return step == llama_dart_model_fd_setup_step::seek ? ESPIPE : 0;
+  }, ESPIPE);
+  expect_setup_failure([](llama_dart_model_fd_setup_step step) {
+    return step == llama_dart_model_fd_setup_step::open_stream ? EMFILE : 0;
+  }, EMFILE);
 
   const std::string content(4096, 'x');
   scratch_file not_gguf("notgguf", content);

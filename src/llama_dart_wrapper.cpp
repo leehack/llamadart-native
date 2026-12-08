@@ -5,8 +5,10 @@
 #include "llama_dart_device_memory.h"
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
+#include "llama_dart_exit_test_hooks.h"
 #include "llama_dart_fit_test_hooks.h"
 #include "llama_dart_grammar_top_k_test_hooks.h"
+#include "llama_dart_model_fd_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_threadpool_test_hooks.h"
 #include "llama_dart_tts_test_hooks.h"
@@ -41,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cfenv>
 #include <chrono>
 #include <cmath>
@@ -1909,6 +1912,12 @@ LLAMADART_API void llama_dart_exit_set_wait_ms(int32_t wait_ms) {
   registry.wait_ms = std::max(wait_ms, 0);
 }
 
+#if defined(LLAMADART_TESTING)
+LLAMADART_API bool llama_dart_test_exit_teardown_started() {
+  return llama_dart_exit_state().torn_down.load();
+}
+#endif
+
 LLAMADART_API void llama_dart_exit_teardown(void) {
   auto &registry = llama_dart_exit_state();
   std::vector<std::pair<void *, llama_dart_exit_entry>> objects;
@@ -1994,6 +2003,46 @@ static int32_t llama_dart_model_fd_refuse(int32_t status,
 }
 
 #if !defined(_WIN32)
+#if defined(LLAMADART_TESTING)
+static thread_local int (*g_test_model_fd_setup_error)(
+    llama_dart_model_fd_setup_step) = nullptr;
+static thread_local void (*g_test_model_fd_diagnostic)() = nullptr;
+
+LLAMADART_API void llama_dart_test_set_model_fd_setup_hooks(
+    int (*setup_error)(llama_dart_model_fd_setup_step), void (*diagnostic)()) {
+  g_test_model_fd_setup_error = setup_error;
+  g_test_model_fd_diagnostic = diagnostic;
+}
+#endif
+
+static off_t llama_dart_model_fd_rewind(int fd) {
+#if defined(LLAMADART_TESTING)
+  if (g_test_model_fd_setup_error != nullptr) {
+    const int error = g_test_model_fd_setup_error(
+        llama_dart_model_fd_setup_step::seek);
+    if (error != 0) {
+      errno = error;
+      return -1;
+    }
+  }
+#endif
+  return lseek(fd, 0, SEEK_SET);
+}
+
+static FILE *llama_dart_model_fd_open_stream(int fd) {
+#if defined(LLAMADART_TESTING)
+  if (g_test_model_fd_setup_error != nullptr) {
+    const int error = g_test_model_fd_setup_error(
+        llama_dart_model_fd_setup_step::open_stream);
+    if (error != 0) {
+      errno = error;
+      return nullptr;
+    }
+  }
+#endif
+  return fdopen(fd, "rb");
+}
+
 // Reads the model through a duplicate of the caller's descriptor. The
 // duplicate shares the caller's file offset, so the destructor restores it
 // after fclose, which may itself move it.
@@ -2075,15 +2124,17 @@ LLAMADART_API int32_t llama_dart_model_load_from_fd(
           std::string("cannot duplicate the model file descriptor: ") +
               strerror(errno));
     }
-    if (lseek(duplicate, 0, SEEK_SET) == -1 ||
-        (stream.file = fdopen(duplicate, "rb")) == nullptr) {
-      const std::string reason = strerror(errno);
-      if (stream.file == nullptr) {
-        close(duplicate);
-      }
+    if (llama_dart_model_fd_rewind(duplicate) == -1 ||
+        (stream.file = llama_dart_model_fd_open_stream(duplicate)) == nullptr) {
+      const int setup_error = errno;
+      close(duplicate);
+#if defined(LLAMADART_TESTING)
+      if (g_test_model_fd_diagnostic != nullptr) g_test_model_fd_diagnostic();
+#endif
       return llama_dart_model_fd_refuse(
           LLAMA_DART_MODEL_FD_STATUS_ERROR,
-          "cannot read the model file descriptor: " + reason);
+          std::string("cannot read the model file descriptor: ") +
+              strerror(setup_error));
     }
 
     llama_dart_exit_load_progress progress{params.progress_callback,

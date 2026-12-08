@@ -4,6 +4,7 @@
 
 #include "llama_dart_asr_stream_internal.h"
 #include "llama_dart_asr_test_hooks.h"
+#include "llama_dart_exit_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_tts_test_hooks.h"
@@ -3215,26 +3216,31 @@ std::atomic<bool> g_dry_log_returned{false};
 // outlasts the settle time, so a teardown that does not wait for the call
 // frees the probe before the callback returns. A call that ends after
 // teardown never returns, so the teardown thread ends the process.
-void start_teardown_from_dry_log(ggml_log_level, const char *, void *) {
+void start_teardown_from_dry_log(ggml_log_level, const char *, void *data) {
   if (g_dry_teardown_started.exchange(true)) return;
+  const int start_delay_ms = *static_cast<const int *>(data);
   static char probe[] = "dry-probe";
   g_log.clear();
   assert(llama_dart_exit_track(probe, free_named,
                                LLAMA_DART_EXIT_STAGE_SESSION));
-  llama_dart_exit_set_wait_ms(2000);
-  std::thread([] {
+  llama_dart_exit_set_wait_ms(20000);
+  std::thread([start_delay_ms] {
+    sleep_ms(start_delay_ms);
     llama_dart_exit_teardown();
     assert(g_dry_log_returned.load());
     const std::vector<std::string> freed = recorded();
     assert(!freed.empty() && freed.front() == "dry-probe");
     std::_Exit(0);
   }).detach();
-  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  while (!llama_dart_test_exit_teardown_started()) {
+    sleep_ms(1);
+  }
+  sleep_ms(400);
   g_dry_log_returned = true;
 }
 
 // Teardown frees nothing while a DRY constructor is in flight.
-int test_dry_teardown_waits(const char *path) {
+int test_dry_teardown_waits(const char *path, int start_delay_ms) {
   llama_backend_init();
   auto model_params = llama_model_default_params();
   model_params.vocab_only = true;
@@ -3243,7 +3249,7 @@ int test_dry_teardown_waits(const char *path) {
   const llama_vocab *vocab = llama_model_get_vocab(model);
   const std::string long_breaker(41, 'z');
   const char *breakers[] = {long_breaker.c_str()};
-  llama_log_set(start_teardown_from_dry_log, nullptr);
+  llama_log_set(start_teardown_from_dry_log, &start_delay_ms);
   llama_dart_sampler_init_dry(vocab, 0.8f, 1.75f, 2, 64, breakers, 1);
   assert(false);
   return 1;
@@ -4618,7 +4624,10 @@ int main(int argc, char **argv) {
       return test_barrier_grammar(first);
     }
     if (scenario == "barrier-dry-wait") {
-      return test_dry_teardown_waits(first);
+      return test_dry_teardown_waits(first, 0);
+    }
+    if (scenario == "barrier-dry-wait-late") {
+      return test_dry_teardown_waits(first, 600);
     }
     if (scenario == "make-eog-model") {
       return make_model(first, false, true, false, false, kEogPieces);
