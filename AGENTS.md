@@ -74,6 +74,8 @@ ggml SVE256 repack paths.
 See `docs/v111_qualification.md` for the v1.1.1 source, ABI, carry audit and sidecar gates.
 See `docs/v111_1_wrapper_rebuild.md` for the additive exports of the
 `v1.1.1-1` rebuild and their consumer ABI delta.
+See `docs/v111_2_wrapper_rebuild.md` for the opt-in TTS types in the
+`v1.1.1-2` rebuild and their consumer ABI delta.
 See `docs/v080_1_wrapper_rebuild.md` for the `v0.8.0-1` Metal kernel patch and
 the OS floor check `metal_os_floor.yml`, which runs on `macos-15`, `macos-26`
 and the oldest iOS simulator because ggml compiles Metal source on the user's
@@ -86,6 +88,8 @@ See `docs/fit_params.md` for the opt-in GPU memory fit exports, their
 contract and the ABI delta for the Dart bindings.
 See `docs/tts_voices.md` for the opt-in Chatterbox and Pocket TTS types, the
 predefined-voice exports and their ABI delta for the Dart bindings.
+See `docs/tts_kokoro.md` for opt-in Kokoro synthesis and the native template and voice contract.
+See `docs/tts_voxcpm2.md` for opt-in VoxCPM2 synthesis and speaker reference.
 See `docs/tts_streaming.md` for streamed TTS PCM, its per-model cadence and
 the ABI delta for the Dart bindings.
 See `docs/sampler_selection_guard.md` for the non-finite selection guard of

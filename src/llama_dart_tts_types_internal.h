@@ -21,6 +21,14 @@
 #define LLAMADART_MTMD_HAS_CHATTERBOX 0
 #endif
 
+#ifndef LLAMADART_MTMD_HAS_KOKORO
+#define LLAMADART_MTMD_HAS_KOKORO 0
+#endif
+
+#ifndef LLAMADART_MTMD_HAS_VOXCPM2
+#define LLAMADART_MTMD_HAS_VOXCPM2 0
+#endif
+
 static constexpr uint32_t
 llama_dart_tts_model_type_bit(llama_dart_tts_model_type type) {
   return 1u << static_cast<uint32_t>(type);
@@ -40,6 +48,12 @@ static constexpr uint32_t llama_dart_tts_build_model_types =
          : 0u) |
     (LLAMADART_MTMD_HAS_GEN_VOICES
          ? llama_dart_tts_model_type_bit(LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS)
+         : 0u) |
+    (LLAMADART_MTMD_HAS_KOKORO
+         ? llama_dart_tts_model_type_bit(LLAMA_DART_TTS_MODEL_TYPE_KOKORO)
+         : 0u) |
+    (LLAMADART_MTMD_HAS_VOXCPM2
+         ? llama_dart_tts_model_type_bit(LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2)
          : 0u);
 
 // What llama_dart_tts_get_info and llama_dart_tts_init accepted before the
@@ -70,6 +84,14 @@ llama_dart_tts_model_type_from_upstream(mtmd_gen_audio_type type) {
   case MTMD_GEN_AUDIO_TYPE_POCKETTTS:
     return LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS;
 #endif
+#if LLAMADART_MTMD_HAS_KOKORO
+  case MTMD_GEN_AUDIO_TYPE_KOKORO:
+    return LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
+#endif
+#if LLAMADART_MTMD_HAS_VOXCPM2
+  case MTMD_GEN_AUDIO_TYPE_VOXCPM2:
+    return LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2;
+#endif
   default:
     return LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN;
   }
@@ -90,9 +112,7 @@ llama_dart_tts_accepted_model_type(mtmd_gen_audio_type type,
              : LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN;
 }
 
-// Whether upstream decodes PCM incrementally for the type. Soprano and
-// Chatterbox decode the whole utterance in the final flush, so a streamed task
-// would only return it at the end.
+// Soprano, Chatterbox and Kokoro decode the whole utterance at the end.
 static inline bool
 llama_dart_tts_streams_pcm(llama_dart_tts_model_type type) {
   return type == LLAMA_DART_TTS_MODEL_TYPE_QWEN3 ||
@@ -133,6 +153,11 @@ llama_dart_tts_model_capabilities(llama_dart_tts_model_type type,
   case LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS:
     // The language is a property of the weights.
     return speaker | voice | stream;
+  case LLAMA_DART_TTS_MODEL_TYPE_KOKORO:
+    return LLAMA_DART_TTS_CAPABILITY_LANGUAGE | voice | stream;
+  case LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2:
+    // Its streaming decoder changes the PCM compared with plain synthesis.
+    return speaker;
   default:
     return 0;
   }
@@ -170,18 +195,20 @@ static inline const char *llama_dart_tts_lfm3_voice_name(int32_t index) {
   return index >= 0 && index < 2 ? names[index] : nullptr;
 }
 
-// Chatterbox and Pocket TTS take a voice as an upstream voice bitmap in place
-// of a speaker reference; LFM3-Audio names it in its chat template.
+// These types condition the decoder with a voice bitmap. LFM3-Audio only
+// names its voice in the chat template.
 static inline bool
 llama_dart_tts_voice_is_conditioning(llama_dart_tts_model_type model_type) {
   return model_type == LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX ||
-         model_type == LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS;
+         model_type == LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS ||
+         model_type == LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
 }
 
-// Upstream Chatterbox fails without a speaker reference or a voice.
+// Chatterbox needs a reference or voice; Kokoro always needs a voice.
 static inline bool
 llama_dart_tts_requires_conditioning(llama_dart_tts_model_type model_type) {
-  return model_type == LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX;
+  return model_type == LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX ||
+         model_type == LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
 }
 
 // The unconditional sequence that upstream Chatterbox Multilingual decodes
@@ -194,6 +221,20 @@ static inline int32_t llama_dart_tts_cfg_sequence(uint32_t n_seq_max,
     return -1;
   }
   return static_cast<int32_t>(half + seq_id);
+}
+
+enum class llama_dart_tts_template { unused, optional, required };
+
+static inline llama_dart_tts_template
+llama_dart_tts_template_policy(llama_dart_tts_model_type model_type) {
+  switch (model_type) {
+  case LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO:
+    return llama_dart_tts_template::required;
+  case LLAMA_DART_TTS_MODEL_TYPE_KOKORO:
+    return llama_dart_tts_template::optional;
+  default:
+    return llama_dart_tts_template::unused;
+  }
 }
 
 struct llama_dart_tts_context_requirements {
@@ -209,7 +250,8 @@ static inline bool llama_dart_tts_context_supported(
       model_type == LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN) {
     return false;
   }
-  if (model_type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO &&
+  if (llama_dart_tts_template_policy(model_type) ==
+          llama_dart_tts_template::required &&
       !context.has_tts_template) {
     return false;
   }
@@ -228,7 +270,7 @@ llama_dart_tts_primes_code_predictor(llama_dart_tts_model_type model_type) {
 }
 
 // Qwen3-TTS, Soprano and Chatterbox generate each frame from a sampled
-// backbone token; LFM3-Audio and Pocket TTS frames come from the hidden state.
+// backbone token. LFM3-Audio, Pocket TTS and VoxCPM2 use the hidden state.
 static inline bool
 llama_dart_tts_samples_backbone_token(llama_dart_tts_model_type model_type) {
   return model_type == LLAMA_DART_TTS_MODEL_TYPE_QWEN3 ||
@@ -247,6 +289,7 @@ llama_dart_tts_accepts_speaker_reference(llama_dart_tts_model_type model_type,
     return true;
   case LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX:
   case LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS:
+  case LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2:
     return (capabilities & LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE) != 0;
   default:
     return false;
