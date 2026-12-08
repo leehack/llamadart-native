@@ -5,6 +5,7 @@
 #include "llama_dart_device_memory.h"
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
+#include "llama_dart_exit_test_hooks.h"
 #include "llama_dart_fit_test_hooks.h"
 #include "llama_dart_grammar_top_k_test_hooks.h"
 #include "llama_dart_model_fd_test_hooks.h"
@@ -1892,6 +1893,12 @@ LLAMADART_API void llama_dart_exit_set_wait_ms(int32_t wait_ms) {
   std::lock_guard<std::mutex> lock(registry.mutex);
   registry.wait_ms = std::max(wait_ms, 0);
 }
+
+#if defined(LLAMADART_TESTING)
+LLAMADART_API bool llama_dart_test_exit_teardown_started() {
+  return llama_dart_exit_state().torn_down.load();
+}
+#endif
 
 LLAMADART_API void llama_dart_exit_teardown(void) {
   auto &registry = llama_dart_exit_state();

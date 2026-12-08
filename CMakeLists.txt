@@ -418,6 +418,15 @@ target_include_directories(llamadart_lib PRIVATE
     src
 )
 
+function(llamadart_add_backend_test name)
+    add_test(NAME ${name} COMMAND ${ARGN})
+    if (APPLE AND GGML_METAL)
+        # Metal shader compilation shares a cache between processes. This
+        # lock coordinates one CTest run, so other checkouts can still race.
+        set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK llamadart_metal_shader_cache)
+    endif()
+endfunction()
+
 if (LLAMADART_BUILD_TESTS)
     enable_testing()
     target_compile_definitions(llamadart_lib PRIVATE LLAMADART_TESTING=1)
@@ -615,7 +624,7 @@ if (LLAMADART_BUILD_TESTS)
     target_link_libraries(llamadart_tts_eval_test PRIVATE ggml)
     set_target_properties(llamadart_tts_eval_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    add_test(NAME llamadart_tts_eval_test COMMAND llamadart_tts_eval_test)
+    llamadart_add_backend_test(llamadart_tts_eval_test llamadart_tts_eval_test)
 
     add_executable(llamadart_tts_seed_test tests/tts_seed_test.cpp)
     target_compile_features(llamadart_tts_seed_test PRIVATE cxx_std_17)
@@ -658,7 +667,7 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_definitions(llamadart_fit_api_test PRIVATE
         LLAMADART_TESTING=1
         LLAMADART_FIT_HAS_NGL_SKIP=$<BOOL:${LLAMADART_FIT_HAS_NGL_SKIP}>)
-    add_test(NAME llamadart_fit_api_test COMMAND llamadart_fit_api_test)
+    llamadart_add_backend_test(llamadart_fit_api_test llamadart_fit_api_test)
     set_tests_properties(llamadart_fit_api_test PROPERTIES TIMEOUT 300)
 
     add_executable(llamadart_mtmd_compat_test tests/mtmd_compat_test.cpp)
@@ -737,7 +746,7 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_definitions(llamadart_model_fd_test PRIVATE LLAMADART_TESTING=1)
     target_link_libraries(llamadart_model_fd_test PRIVATE llamadart_lib)
     target_include_directories(llamadart_model_fd_test PRIVATE src)
-    add_test(NAME llamadart_model_fd_contract COMMAND llamadart_model_fd_test)
+    llamadart_add_backend_test(llamadart_model_fd_contract llamadart_model_fd_test)
     set_tests_properties(llamadart_model_fd_contract PROPERTIES TIMEOUT 30)
 
     add_executable(llamadart_threadpool_test tests/threadpool_test.cpp)
@@ -800,23 +809,23 @@ if (LLAMADART_BUILD_TESTS)
         COMMAND llamadart_exit_teardown_test make-grammar-top-k-model "${grammar_top_k_model}")
     set_tests_properties(llamadart_grammar_top_k_make-model
         PROPERTIES FIXTURES_SETUP llamadart_grammar_top_k_model TIMEOUT 30)
-    add_test(NAME llamadart_grammar_top_k_test
-        COMMAND llamadart_grammar_top_k_test "${grammar_top_k_model}")
+    llamadart_add_backend_test(llamadart_grammar_top_k_test
+        llamadart_grammar_top_k_test "${grammar_top_k_model}")
     set_tests_properties(llamadart_grammar_top_k_test
         PROPERTIES FIXTURES_REQUIRED llamadart_grammar_top_k_model TIMEOUT 30)
-    add_test(NAME llamadart_grammar_top_k_p_test
-        COMMAND llamadart_grammar_top_k_p_test "${grammar_top_k_model}")
+    llamadart_add_backend_test(llamadart_grammar_top_k_p_test
+        llamadart_grammar_top_k_p_test "${grammar_top_k_model}")
     set_tests_properties(llamadart_grammar_top_k_p_test
         PROPERTIES FIXTURES_REQUIRED llamadart_grammar_top_k_model TIMEOUT 60)
 
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME llamadart_owner_model_test
-            COMMAND llamadart_owner_api_test "${exit_teardown_vocabulary_model}")
+        llamadart_add_backend_test(llamadart_owner_model_test
+            llamadart_owner_api_test "${exit_teardown_vocabulary_model}")
         set_tests_properties(llamadart_owner_model_test PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
         foreach(scenario creator-ancestor creator-pending)
-            add_test(NAME llamadart_owner_reentrant_${scenario}
-                COMMAND llamadart_owner_reentrancy_test ${scenario} "${exit_teardown_vocabulary_model}")
+            llamadart_add_backend_test(llamadart_owner_reentrant_${scenario}
+                llamadart_owner_reentrancy_test ${scenario} "${exit_teardown_vocabulary_model}")
             set_tests_properties(llamadart_owner_reentrant_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
         endforeach()
@@ -827,22 +836,24 @@ if (LLAMADART_BUILD_TESTS)
             list(APPEND reasoning_budget_exit_scenarios reasoning-budget-multi-exit-wait)
         endif()
         foreach(scenario IN LISTS reasoning_budget_exit_scenarios)
-            add_test(NAME llamadart_exit_teardown_${scenario}
-                COMMAND llamadart_exit_teardown_test ${scenario} "${exit_teardown_vocabulary_model}")
+            llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                llamadart_exit_teardown_test ${scenario} "${exit_teardown_vocabulary_model}")
             set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
         endforeach()
     endif()
-    add_test(NAME llamadart_exit_teardown_barrier-grammar
-        COMMAND llamadart_exit_teardown_test barrier-grammar
+    llamadart_add_backend_test(llamadart_exit_teardown_barrier-grammar
+        llamadart_exit_teardown_test barrier-grammar
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_exit_teardown_barrier-grammar PROPERTIES
         FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model)
-    add_test(NAME llamadart_exit_teardown_barrier-dry-wait
-        COMMAND llamadart_exit_teardown_test barrier-dry-wait
-            "${exit_teardown_vocabulary_model}")
-    set_tests_properties(llamadart_exit_teardown_barrier-dry-wait PROPERTIES
-        FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+    foreach(scenario barrier-dry-wait barrier-dry-wait-late)
+        llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+            llamadart_exit_teardown_test ${scenario}
+                "${exit_teardown_vocabulary_model}")
+        set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+            FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+    endforeach()
     set(exit_teardown_eog_model
         "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_eog_model.gguf")
     add_test(NAME llamadart_exit_teardown_make-eog-model
@@ -851,15 +862,15 @@ if (LLAMADART_BUILD_TESTS)
     set_tests_properties(llamadart_exit_teardown_make-eog-model
         PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_eog_model)
     foreach(scenario model-eog-tokens model-eog-teardown-wait model-eog-barrier)
-        add_test(NAME llamadart_exit_teardown_${scenario}
-            COMMAND llamadart_exit_teardown_test ${scenario}
+        llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+            llamadart_exit_teardown_test ${scenario}
                 "${exit_teardown_eog_model}")
         set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_eog_model TIMEOUT 30)
     endforeach()
     if (LLAMADART_HAS_REASONING_BUDGET_MULTI)
-        add_test(NAME llamadart_exit_teardown_reasoning-budget
-            COMMAND llamadart_exit_teardown_test reasoning-budget
+        llamadart_add_backend_test(llamadart_exit_teardown_reasoning-budget
+            llamadart_exit_teardown_test reasoning-budget
                 "${exit_teardown_vocabulary_model}")
         set_tests_properties(llamadart_exit_teardown_reasoning-budget PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
@@ -887,8 +898,8 @@ if (LLAMADART_BUILD_TESTS)
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
     endif()
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME llamadart_exit_teardown_graph
-            COMMAND llamadart_exit_teardown_test graph)
+        llamadart_add_backend_test(llamadart_exit_teardown_graph
+            llamadart_exit_teardown_test graph)
         set(exit_teardown_synthetic_model
             "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_model.gguf")
         set(exit_teardown_model "${LLAMADART_EXIT_TEARDOWN_TEST_MODEL}")
@@ -904,8 +915,8 @@ if (LLAMADART_BUILD_TESTS)
         endif()
         foreach(scenario attach-equal attach-unequal disposable contract owner
                 teardown untrack device-list)
-            add_test(NAME llamadart_threadpool_${scenario}
-                COMMAND llamadart_threadpool_test ${scenario}
+            llamadart_add_backend_test(llamadart_threadpool_${scenario}
+                llamadart_threadpool_test ${scenario}
                     "${exit_teardown_model}")
             set_tests_properties(llamadart_threadpool_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 120)
@@ -928,12 +939,12 @@ if (LLAMADART_BUILD_TESTS)
                     FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 120)
             endif()
         endif()
-        add_test(NAME llamadart_model_fd_model
-            COMMAND llamadart_model_fd_test "${exit_teardown_model}")
+        llamadart_add_backend_test(llamadart_model_fd_model
+            llamadart_model_fd_test "${exit_teardown_model}")
         set_tests_properties(llamadart_model_fd_model PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
-        add_test(NAME llamadart_model_fd_teardown
-            COMMAND llamadart_model_fd_test teardown "${exit_teardown_model}")
+        llamadart_add_backend_test(llamadart_model_fd_teardown
+            llamadart_model_fd_test teardown "${exit_teardown_model}")
         set_tests_properties(llamadart_model_fd_teardown PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
         foreach(scenario model-idle model-dispose model-sync model-wrappers
@@ -942,22 +953,22 @@ if (LLAMADART_BUILD_TESTS)
                 model-late-load model-load model-load-wait model-fit-wait
                 model-free-in-flight
                 model-tts-get-output-info-wait model-tts-read-pcm-wait)
-            add_test(NAME llamadart_exit_teardown_${scenario}
-                COMMAND llamadart_exit_teardown_test ${scenario}
+            llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                llamadart_exit_teardown_test ${scenario}
                     "${exit_teardown_model}")
             set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_model)
         endforeach()
         if (LLAMADART_HAS_BATCH_EXT)
             foreach(scenario model-process model-process-wait model-process-barrier)
-                add_test(NAME llamadart_exit_teardown_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario} "${exit_teardown_model}")
+                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                    llamadart_exit_teardown_test ${scenario} "${exit_teardown_model}")
                 set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                     FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
             endforeach()
             foreach(scenario model-asr-embedding-parity model-decode-null-token-embeddings)
-                add_test(NAME llamadart_exit_teardown_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario}
+                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                    llamadart_exit_teardown_test ${scenario}
                         "${exit_teardown_synthetic_model}")
                 set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                     FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
@@ -974,8 +985,8 @@ if (LLAMADART_BUILD_TESTS)
                 PROPERTIES TIMEOUT 10)
             foreach(scenario model-unguarded-decode model-exit-idle
                     model-exit-join-idle model-exit-join-generating)
-                add_test(NAME llamadart_exit_teardown_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario}
+                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                    llamadart_exit_teardown_test ${scenario}
                         "${exit_teardown_model}")
                 set_tests_properties(llamadart_exit_teardown_${scenario}
                     PROPERTIES
@@ -983,14 +994,14 @@ if (LLAMADART_BUILD_TESTS)
             endforeach()
         endif()
         if (LLAMADART_EXIT_TEARDOWN_TEST_MODEL)
-            add_test(NAME llamadart_exit_teardown_model-speculative-process
-                COMMAND llamadart_exit_teardown_test model-speculative-process
+            llamadart_add_backend_test(llamadart_exit_teardown_model-speculative-process
+                llamadart_exit_teardown_test model-speculative-process
                     "${LLAMADART_EXIT_TEARDOWN_TEST_MODEL}")
         endif()
         foreach(scenario model-barrier model-sample-accept
                 model-nonfinite-selection)
-            add_test(NAME llamadart_exit_teardown_${scenario}
-                COMMAND llamadart_exit_teardown_test ${scenario}
+            llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                llamadart_exit_teardown_test ${scenario}
                     "${exit_teardown_vocabulary_model}")
             set_tests_properties(llamadart_exit_teardown_${scenario}
                 PROPERTIES
@@ -1003,8 +1014,8 @@ if (LLAMADART_BUILD_TESTS)
                 "${short_vocabulary_model}")
         set_tests_properties(llamadart_exit_teardown_make-short-vocabulary-model
             PROPERTIES FIXTURES_SETUP llamadart_speculative_short_vocabulary_model)
-        add_test(NAME llamadart_speculative_draft_bias_short_vocab
-            COMMAND llamadart_speculative_api_test --draft-bias-short-vocab
+        llamadart_add_backend_test(llamadart_speculative_draft_bias_short_vocab
+            llamadart_speculative_api_test --draft-bias-short-vocab
                 "${exit_teardown_vocabulary_model}" "${short_vocabulary_model}")
         set_tests_properties(llamadart_speculative_draft_bias_short_vocab PROPERTIES
             FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_speculative_short_vocabulary_model"
@@ -1016,26 +1027,26 @@ if (LLAMADART_BUILD_TESTS)
                 COMMAND llamadart_exit_teardown_test make-tts-template-model "${tts_template_model}")
             set_tests_properties(llamadart_exit_teardown_make-tts-template-model
                 PROPERTIES FIXTURES_SETUP llamadart_tts_template_model)
-            add_test(NAME llamadart_exit_teardown_model-tts-context-info
-                COMMAND llamadart_exit_teardown_test model-tts-context-info
+            llamadart_add_backend_test(llamadart_exit_teardown_model-tts-context-info
+                llamadart_exit_teardown_test model-tts-context-info
                     "${exit_teardown_vocabulary_model}" "${tts_template_model}")
             set_tests_properties(llamadart_exit_teardown_model-tts-context-info PROPERTIES
                 FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_tts_template_model"
                 TIMEOUT 30)
         endif()
-        add_test(NAME llamadart_speculative_draft_bias
-            COMMAND llamadart_speculative_api_test --draft-bias
+        llamadart_add_backend_test(llamadart_speculative_draft_bias
+            llamadart_speculative_api_test --draft-bias
                 "${exit_teardown_eog_model}")
         set_tests_properties(llamadart_speculative_draft_bias PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_eog_model TIMEOUT 60)
-        add_test(NAME llamadart_exit_teardown_model-speculative-draft-bias
-            COMMAND llamadart_exit_teardown_test model-speculative-draft-bias
+        llamadart_add_backend_test(llamadart_exit_teardown_model-speculative-draft-bias
+            llamadart_exit_teardown_test model-speculative-draft-bias
                 "${exit_teardown_eog_model}")
         set_tests_properties(llamadart_exit_teardown_model-speculative-draft-bias
             PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_eog_model
             TIMEOUT 60)
-        add_test(NAME llamadart_speculative_target_preservation
-            COMMAND llamadart_speculative_api_test "${exit_teardown_vocabulary_model}")
+        llamadart_add_backend_test(llamadart_speculative_target_preservation
+            llamadart_speculative_api_test "${exit_teardown_vocabulary_model}")
         set_tests_properties(llamadart_speculative_target_preservation PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
         if (LLAMADART_CONTEXT_HAS_MOE_CACHE)
@@ -1046,8 +1057,8 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_exit_teardown_make-mtp-model PROPERTIES
                 FIXTURES_SETUP llamadart_exit_teardown_mtp_model)
             foreach(scenario speculative-shared speculative-own)
-                add_test(NAME llamadart_threadpool_${scenario}
-                    COMMAND llamadart_threadpool_test ${scenario}
+                llamadart_add_backend_test(llamadart_threadpool_${scenario}
+                    llamadart_threadpool_test ${scenario}
                         "${exit_teardown_vocabulary_model}"
                         "${exit_teardown_mtp_model}")
                 set_tests_properties(llamadart_threadpool_${scenario} PROPERTIES
@@ -1055,20 +1066,20 @@ if (LLAMADART_BUILD_TESTS)
                     "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
                     TIMEOUT 120)
             endforeach()
-            add_test(NAME llamadart_owner_mtp_model_test
-                COMMAND llamadart_owner_api_test mtp-model
+            llamadart_add_backend_test(llamadart_owner_mtp_model_test
+                llamadart_owner_api_test mtp-model
                     "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")
             set_tests_properties(llamadart_owner_mtp_model_test PROPERTIES
                 FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
                 TIMEOUT 30)
-            add_test(NAME llamadart_speculative_mtp_draft_bias
-                COMMAND llamadart_speculative_api_test --draft-bias
+            llamadart_add_backend_test(llamadart_speculative_mtp_draft_bias
+                llamadart_speculative_api_test --draft-bias
                     "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")
             set_tests_properties(llamadart_speculative_mtp_draft_bias PROPERTIES
                 FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
                 TIMEOUT 60)
-            add_test(NAME llamadart_speculative_mtp_rollback
-                COMMAND llamadart_speculative_api_test
+            llamadart_add_backend_test(llamadart_speculative_mtp_rollback
+                llamadart_speculative_api_test
                     "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")
             set_tests_properties(llamadart_speculative_mtp_rollback PROPERTIES
                 FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model"
@@ -1082,15 +1093,15 @@ if (LLAMADART_BUILD_TESTS)
                 set_tests_properties(llamadart_make-shared-mtp-${component}
                     PROPERTIES FIXTURES_SETUP llamadart_shared_mtp_${component})
             endforeach()
-            add_test(NAME llamadart_speculative_shared_mtp_generation
-                COMMAND llamadart_speculative_api_test
+            llamadart_add_backend_test(llamadart_speculative_shared_mtp_generation
+                llamadart_speculative_api_test
                     "${shared_mtp_target}" "${shared_mtp_head}")
             set_tests_properties(llamadart_speculative_shared_mtp_generation PROPERTIES
                 FIXTURES_REQUIRED "llamadart_shared_mtp_target;llamadart_shared_mtp_head"
                 TIMEOUT 30)
             foreach(scenario model-speculative-moe-cache model-mtp-moe-cache)
-                add_test(NAME llamadart_exit_teardown_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario}
+                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                    llamadart_exit_teardown_test ${scenario}
                         "${exit_teardown_vocabulary_model}" "${exit_teardown_mtp_model}")
                 set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                     FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;llamadart_exit_teardown_mtp_model")
@@ -1104,16 +1115,16 @@ if (LLAMADART_BUILD_TESTS)
                 "${exit_teardown_encoder}")
         set_tests_properties(llamadart_exit_teardown_make-encoder-model
             PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_encoder)
-        add_test(NAME llamadart_exit_teardown_model-encode-wait
-            COMMAND llamadart_exit_teardown_test model-encode-wait
+        llamadart_add_backend_test(llamadart_exit_teardown_model-encode-wait
+            llamadart_exit_teardown_test model-encode-wait
                 "${exit_teardown_encoder}")
         set_tests_properties(llamadart_exit_teardown_model-encode-wait
             PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_encoder)
         if (LLAMADART_EXIT_TEARDOWN_TEST_MODEL AND
                 LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ)
             foreach(scenario model-mtmd model-order model-freed)
-                add_test(NAME llamadart_exit_teardown_mmproj_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario}
+                llamadart_add_backend_test(llamadart_exit_teardown_mmproj_${scenario}
+                    llamadart_exit_teardown_test ${scenario}
                         "${exit_teardown_model}"
                         "${LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ}")
             endforeach()
@@ -1131,28 +1142,28 @@ if (LLAMADART_BUILD_TESTS)
         if (LLAMADART_ASR_STREAM_TEST_MODEL AND LLAMADART_ASR_STREAM_TEST_MMPROJ)
             foreach(scenario model-asr-stream model-asr-stream-untracked
                     model-asr-stream-owner-close model-asr-stream-capacity-and-reset)
-                add_test(NAME llamadart_exit_teardown_${scenario}
-                    COMMAND llamadart_exit_teardown_test ${scenario}
+                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                    llamadart_exit_teardown_test ${scenario}
                         "${LLAMADART_ASR_STREAM_TEST_MODEL}"
                         "${LLAMADART_ASR_STREAM_TEST_MMPROJ}")
             endforeach()
         endif()
         if (LLAMADART_ASR_STREAM_REFUSED_MODEL AND LLAMADART_ASR_STREAM_REFUSED_MMPROJ)
-            add_test(NAME llamadart_exit_teardown_model-asr-stream-refused
-                COMMAND llamadart_exit_teardown_test model-asr-stream-refused
+            llamadart_add_backend_test(llamadart_exit_teardown_model-asr-stream-refused
+                llamadart_exit_teardown_test model-asr-stream-refused
                     "${LLAMADART_ASR_STREAM_REFUSED_MODEL}"
                     "${LLAMADART_ASR_STREAM_REFUSED_MMPROJ}")
         endif()
 
-        add_test(NAME llamadart_cancel_flag_decode
-            COMMAND llamadart_cancel_flag_test decode "${exit_teardown_model}")
+        llamadart_add_backend_test(llamadart_cancel_flag_decode
+            llamadart_cancel_flag_test decode "${exit_teardown_model}")
         set_tests_properties(llamadart_cancel_flag_decode PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_model)
         if (LLAMADART_EXIT_TEARDOWN_TEST_MODEL AND
                 LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ)
             foreach(device cpu gpu)
-                add_test(NAME llamadart_cancel_flag_mtmd-encode-${device}
-                    COMMAND llamadart_cancel_flag_test mtmd-encode
+                llamadart_add_backend_test(llamadart_cancel_flag_mtmd-encode-${device}
+                    llamadart_cancel_flag_test mtmd-encode
                         "${exit_teardown_model}"
                         "${LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ}" ${device})
             endforeach()
@@ -1289,8 +1300,8 @@ if (LLAMADART_BUILD_EMBEDDING_SMOKE)
     set(LLAMADART_EMBEDDING_TEST_MMPROJ "" CACHE FILEPATH "Matching EmbeddingGemma-2 projector for opt-in CTest")
     if (LLAMADART_EMBEDDING_TEST_MODEL AND LLAMADART_EMBEDDING_TEST_MMPROJ)
         enable_testing()
-        add_test(NAME llamadart_embedding_smoke
-            COMMAND llamadart_embedding_smoke "${LLAMADART_EMBEDDING_TEST_MODEL}"
+        llamadart_add_backend_test(llamadart_embedding_smoke
+            llamadart_embedding_smoke "${LLAMADART_EMBEDDING_TEST_MODEL}"
                 "${LLAMADART_EMBEDDING_TEST_MMPROJ}")
         set_tests_properties(llamadart_embedding_smoke PROPERTIES LABELS "local-only" TIMEOUT 300)
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
