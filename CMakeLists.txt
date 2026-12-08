@@ -778,12 +778,14 @@ if (LLAMADART_BUILD_TESTS)
         src
     )
     foreach(scenario process-type dispose order repeat in-flight nested settle timeout
-            idle-wait own-call blocked exit exit-in-flight late-static
+            idle-wait own-call blocked exit exit-in-flight
             free-in-flight free-timeout barrier-free barrier-free-idle
             eog-after-teardown tts-context-info-after-teardown)
         add_test(NAME llamadart_exit_teardown_${scenario}
             COMMAND llamadart_exit_teardown_test ${scenario})
     endforeach()
+    llamadart_add_backend_test(llamadart_exit_teardown_late-static
+        llamadart_exit_teardown_test late-static)
     # A grammar sampler needs a vocabulary, which loads without a backend, so
     # this scenario runs on every platform. The test writes the model.
     set(exit_teardown_vocabulary_model

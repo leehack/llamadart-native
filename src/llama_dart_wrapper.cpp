@@ -1985,7 +1985,6 @@ static int32_t llama_dart_model_fd_refuse(int32_t status,
 }
 
 #if !defined(_WIN32)
-// Reads the model through a duplicate of the caller's descriptor. The
 #if defined(LLAMADART_TESTING)
 static thread_local int (*g_test_model_fd_setup_error)(
     llama_dart_model_fd_setup_step) = nullptr;
@@ -2026,6 +2025,7 @@ static FILE *llama_dart_model_fd_open_stream(int fd) {
   return fdopen(fd, "rb");
 }
 
+// Reads the model through a duplicate of the caller's descriptor. The
 // duplicate shares the caller's file offset, so the destructor restores it
 // after fclose, which may itself move it.
 struct llama_dart_model_fd_stream {
