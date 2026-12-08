@@ -120,6 +120,47 @@ void chatterbox_and_pocket_follow_the_build_and_the_mask() {
 #endif
 }
 
+void kokoro_follows_the_build_and_the_mask() {
+  constexpr auto type = LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
+  constexpr uint32_t bit = llama_dart_tts_model_type_bit(type);
+#if LLAMADART_MTMD_HAS_KOKORO
+  assert((llama_dart_tts_build_model_types & bit) != 0);
+  assert(llama_dart_tts_model_type_from_upstream(MTMD_GEN_AUDIO_TYPE_KOKORO) == type);
+  assert(llama_dart_tts_accepted_model_type(MTMD_GEN_AUDIO_TYPE_KOKORO, bit) == type);
+  for (const auto mask : {0x3eu, llama_dart_tts_legacy_model_types}) {
+    assert(llama_dart_tts_accepted_model_type(MTMD_GEN_AUDIO_TYPE_KOKORO, mask) ==
+           LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN);
+  }
+#else
+  assert((llama_dart_tts_build_model_types & bit) == 0);
+#endif
+}
+
+void kokoro_family_behaviour() {
+  constexpr auto type = LLAMA_DART_TTS_MODEL_TYPE_KOKORO;
+  assert(!llama_dart_tts_primes_code_predictor(type));
+  assert(!llama_dart_tts_samples_backbone_token(type));
+  assert(!llama_dart_tts_accepts_speaker_reference(
+      type, LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE));
+  assert(llama_dart_tts_voice_is_conditioning(type));
+  assert(llama_dart_tts_requires_conditioning(type));
+  constexpr uint32_t language = LLAMA_DART_TTS_CAPABILITY_LANGUAGE;
+  constexpr uint32_t voice = LLAMA_DART_TTS_CAPABILITY_VOICE;
+  for (const bool encoder : {false, true}) {
+    for (const bool multilingual : {false, true}) {
+      assert(llama_dart_tts_model_capabilities(type, {encoder, false, multilingual}) == language);
+      assert(llama_dart_tts_model_capabilities(type, {encoder, true, multilingual}) ==
+             (language | voice));
+    }
+  }
+  assert(!llama_dart_tts_streams_pcm(type));
+  assert(llama_dart_tts_template_policy(type) == llama_dart_tts_template::optional);
+  assert(llama_dart_tts_template_policy(LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO) ==
+         llama_dart_tts_template::required);
+  assert(llama_dart_tts_template_policy(LLAMA_DART_TTS_MODEL_TYPE_QWEN3) ==
+         llama_dart_tts_template::unused);
+}
+
 void family_behaviour() {
   const auto qwen3 = LLAMA_DART_TTS_MODEL_TYPE_QWEN3;
   const auto lfm3 = LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO;
@@ -303,6 +344,8 @@ int main() {
   soprano_follows_the_build_and_the_mask();
   chatterbox_and_pocket_follow_the_build_and_the_mask();
   family_behaviour();
+  kokoro_follows_the_build_and_the_mask();
+  kokoro_family_behaviour();
   voices();
   cfg_sequence_is_half_the_context_away();
   capabilities_are_exact_per_model_type();

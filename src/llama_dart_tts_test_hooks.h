@@ -20,6 +20,8 @@
 struct llama_dart_tts_test_projector {
   mtmd_gen_audio_type type;
   bool multilingual;
+  bool predefined_voices = false;
+  bool speaker_encoder = false;
 };
 
 extern "C" {

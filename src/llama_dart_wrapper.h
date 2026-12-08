@@ -77,6 +77,8 @@ enum llama_dart_tts_model_type {
     LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX = 4,
     // Reported only to callers that accept it, see llama_dart_tts_get_info_ext.
     LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS = 5,
+    // Reported only to callers that accept it, see llama_dart_tts_get_info_ext.
+    LLAMA_DART_TTS_MODEL_TYPE_KOKORO = 6,
     LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN = 255,
 };
 
@@ -1380,18 +1382,29 @@ LLAMADART_API const char * llama_dart_tts_last_error(
 // unused, and request->seed seeds the flow decoder. It has no language
 // capability: the language is that of the weights.
 
+// KOKORO generates 24 kHz mono PCM at the end of the task. It uses a named
+// projector voice, defaulting to the first. A projector without voices
+// cannot synthesize; a speaker reference or streaming request is UNSUPPORTED.
+// The model's "tts" template renders text using the resolved voice and the
+// requested language. Without that template the prompt must be phonemes;
+// a language request is UNSUPPORTED. Request sampling settings are validated
+// but unused, seed controls vocoder noise, and no frames are counted or capped.
+
 // Returns the mask of model types llama_dart_tts_init_ext can create in this
-// build. QWEN3 is always set; LFM3_AUDIO, SOPRANO, CHATTERBOX and POCKET_TTS
+// build. QWEN3 is always set; LFM3_AUDIO, SOPRANO, CHATTERBOX, POCKET_TTS and KOKORO
 // only when the bundled mtmd has their generators.
 LLAMADART_API uint32_t llama_dart_tts_supported_model_types(void);
 
+// The projector-only probe reports LANGUAGE for KOKORO; use the
+// context-aware probe to check whether the model can apply a language.
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_ext(
     const struct mtmd_context * mtmd,
     uint32_t accepted_model_types,
     struct llama_dart_tts_info * out_info);
 
 // Applies init_ext's model-type mask and context checks without creating a
-// session. LFM3_AUDIO requires the model's "tts" template. Chatterbox
+// session. LFM3_AUDIO requires the model's "tts" template. KOKORO reports
+// LANGUAGE only when the model has that template. Chatterbox
 // Multilingual requires n_seq_max >= 2. UNSUPPORTED reports the type as in
 // get_info_ext, with zero capabilities, sample rate and channels.
 // NULL llama, mtmd or out_info, or a too-small out_info->struct_size, returns
@@ -1423,8 +1436,8 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start_with_voice(
 
 // llama_dart_tts_start_with_voice (voice may be NULL) for a task whose PCM is
 // readable while it generates. Requires LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM,
-// else UNSUPPORTED with the task and the llama context untouched. Soprano and
-// Chatterbox decode their whole utterance at the end and never report it.
+// else UNSUPPORTED with the task and the llama context untouched. Soprano,
+// Chatterbox and Kokoro decode their whole utterance at the end.
 // Each llama_dart_tts_step appends the PCM decoded since the previous one, which
 // is nothing until the model's decode window fills (Qwen3-TTS 72 frames, Pocket
 // TTS 8 frames and each text chunk, LFM3-Audio every frame). The step that ends

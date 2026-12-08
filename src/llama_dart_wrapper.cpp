@@ -170,6 +170,8 @@ llama_dart_tts_traits(const mtmd_context *mtmd,
 #if defined(LLAMADART_TESTING)
   if (llama_dart_tts_is_test_projector(mtmd)) {
     traits.multilingual = tts_test_projector->multilingual;
+    traits.predefined_voices = tts_test_projector->predefined_voices;
+    traits.speaker_encoder = tts_test_projector->speaker_encoder;
     return traits;
   }
 #endif
@@ -196,12 +198,28 @@ static uint32_t llama_dart_tts_capabilities(
                                            llama_dart_tts_traits(mtmd, type));
 }
 
+static bool llama_dart_tts_has_template(const llama_context *llama) {
+  return llama_model_chat_template(llama_get_model(llama), "tts") != nullptr;
+}
+
+static uint32_t llama_dart_tts_context_capabilities(
+    const llama_context *llama, llama_dart_tts_model_type model_type,
+    const llama_dart_tts_model_traits &traits) {
+  uint32_t capabilities = llama_dart_tts_model_capabilities(model_type, traits);
+  if (model_type == LLAMA_DART_TTS_MODEL_TYPE_KOKORO &&
+      !llama_dart_tts_has_template(llama)) {
+    capabilities &= ~LLAMA_DART_TTS_CAPABILITY_LANGUAGE;
+  }
+  return capabilities;
+}
+
 static bool llama_dart_tts_supports_context(
     const llama_context *llama, llama_dart_tts_model_type model_type,
     const llama_dart_tts_model_traits &traits) {
   const llama_dart_tts_context_requirements context{
-      model_type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO &&
-          llama_model_chat_template(llama_get_model(llama), "tts") != nullptr,
+      llama_dart_tts_template_policy(model_type) ==
+              llama_dart_tts_template::required &&
+          llama_dart_tts_has_template(llama),
       traits.multilingual ? llama_n_seq_max(llama) : 0u,
   };
   return llama_dart_tts_context_supported(model_type, traits, context);
@@ -3415,6 +3433,8 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     }
     return nullptr;
   }
+  const uint32_t capabilities =
+      llama_dart_tts_context_capabilities(llama, model_type, traits);
   mtmd_helper_gen_audio *generator =
 #if defined(LLAMADART_TESTING)
       llama_dart_tts_is_test_projector(mtmd) ? nullptr :
@@ -3437,7 +3457,7 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
   tts->mtmd = mtmd;
   tts->generator = generator;
   tts->model_type = model_type;
-  tts->capabilities = llama_dart_tts_model_capabilities(model_type, traits);
+  tts->capabilities = capabilities;
   tts->paired_cfg = traits.multilingual;
   tts = llama_dart_exit_track_created(tts, llama_dart_tts_free_object,
                                     LLAMA_DART_EXIT_STAGE_SESSION, llama, mtmd);
@@ -3621,12 +3641,20 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
 
   std::string prompt;
 #if LLAMADART_MTMD_HAS_LFM3A_GEN
-  if (tts->model_type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO) {
-    const common_chat_templates_ptr templates =
-        common_chat_templates_init(llama_get_model(tts->llama), "");
-    prompt = common_chat_get_tts_prompt(
-        templates.get(), std::string(request->text, request->text_length),
-        tts->language, voice_name != nullptr ? voice_name : "");
+  const auto template_policy = llama_dart_tts_template_policy(tts->model_type);
+  if (template_policy == llama_dart_tts_template::required ||
+      (template_policy == llama_dart_tts_template::optional &&
+       llama_dart_tts_has_template(tts->llama))) {
+    try {
+      const common_chat_templates_ptr templates =
+          common_chat_templates_init(llama_get_model(tts->llama), "");
+      prompt = common_chat_get_tts_prompt(
+          templates.get(), std::string(request->text, request->text_length),
+          tts->language, voice_name != nullptr ? voice_name : "");
+    } catch (const std::exception &e) {
+      return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
+                                 e.what());
+    }
     if (prompt.empty()) {
       return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
                                  "TTS chat template rendering failed");
@@ -3703,7 +3731,8 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_get_info_for_context(
     out_info->api_version = LLAMA_DART_TTS_API_VERSION;
     out_info->model_type = model_type;
     out_info->capabilities =
-        supported ? llama_dart_tts_model_capabilities(model_type, traits) : 0;
+        supported ? llama_dart_tts_context_capabilities(llama, model_type, traits)
+                  : 0;
     out_info->sample_rate = supported ? upstream.sample_rate : 0;
     out_info->channels = supported ? 1 : 0;
     return supported ? LLAMA_DART_TTS_STATUS_OK

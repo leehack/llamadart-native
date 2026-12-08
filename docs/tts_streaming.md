@@ -15,7 +15,7 @@ enum llama_dart_tts_status llama_dart_tts_start_streaming(
 ```
 
 - `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM = 1u << 3` is set for Qwen3-TTS,
-  LFM3-Audio and Pocket TTS, and clear for Soprano and Chatterbox.
+  LFM3-Audio and Pocket TTS, and clear for Soprano, Chatterbox and Kokoro.
 - It validates like `llama_dart_tts_start_with_voice`. Without the bit it
   returns `UNSUPPORTED`, sets `llama_dart_tts_last_error` and leaves the task
   and the llama context untouched, so the same task can run a plain start.
@@ -64,6 +64,7 @@ the llama.cpp `b1b770d9` helpers, seed 1234, macOS arm64 CPU.
 | LFM3-Audio | frame 1 | 1,440 first, then 1,920 samples (0.08 s), tail at flush | yes |
 | Soprano | after flush | whole utterance | `UNSUPPORTED` |
 | Chatterbox | after flush | whole utterance | `UNSUPPORTED` |
+| Kokoro | after final decode | whole utterance | `UNSUPPORTED` |
 
 An utterance shorter than a Qwen3-TTS window arrives as one chunk at the end.
 

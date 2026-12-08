@@ -528,17 +528,15 @@ GGML_VK_VISIBLE_DEVICES=0 LLAMADART_TEST_VULKAN_DEVICES=1 \
 ## Experimental TTS Wrapper
 
 `libllamadart` exposes a versioned, opaque C symbol contract around llama.cpp's
-experimental audio-generation helpers. The wrapper currently recognizes
-Qwen3-TTS projectors, exposes model capability metadata, and
-provides task start/step/cancel/reset plus caller-buffered float32 mono PCM
-reads after synthesis completes. The caller owns the `llama_context` and
+experimental audio-generation helpers. It exposes model capability metadata,
+task start/step/cancel/reset and caller-buffered float32 mono PCM. Readable
+states depend on the family's streaming capability. The caller owns the `llama_context` and
 `mtmd_context`, must create the llama context with embeddings enabled, and must
 give the TTS task exclusive access to both contexts until the task reaches a
 terminal state or is reset.
 
-The upstream API does not currently expose completed PCM incrementally, so the
-wrapper's step API is not a real-time audio stream. A step sees a cancel when it
-starts and when its frame generation or audio output returns. Qwen3-TTS decodes
+A step sees a cancel when it starts and when its frame generation or audio
+output returns. Qwen3-TTS decodes
 audio in 72-frame windows, inside the step that fills a window and the step that
 ends speech. Install `llama_dart_tts_eval_callback` as the mtmd context's
 `cb_eval` to stop that decode at its next chunk boundary, and attach a
@@ -575,7 +573,7 @@ cmake --build build/tts-smoke --target \
   llamadart_tts_types_test llamadart_tts_stream_test llamadart_tts_eval_test \
   llamadart_mtmd_compat_test \
   llamadart_tts_smoke llamadart_tts_lfm3_smoke llamadart_soprano_tts_smoke \
-  llamadart_tts_voice_smoke
+  llamadart_tts_voice_smoke llamadart_tts_kokoro_smoke
 ctest --test-dir build/tts-smoke --output-on-failure
 build/tts-smoke/llamadart_tts_smoke \
   /path/to/Qwen3-TTS-model.gguf \
@@ -679,8 +677,8 @@ and the qualified model files: [docs/tts_voices.md](docs/tts_voices.md).
 Qwen3-TTS, LFM3-Audio and Pocket TTS report
 `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM`: `llama_dart_tts_start_streaming`
 starts a task whose PCM `llama_dart_tts_read_pcm` returns while it generates,
-and that ends on the same PCM as `llama_dart_tts_start`. Soprano and Chatterbox
-return `UNSUPPORTED`. Contract, cadence and ABI delta:
+and that ends on the same PCM as `llama_dart_tts_start`. Soprano, Chatterbox
+and Kokoro return `UNSUPPORTED`. Contract, cadence and ABI delta:
 [docs/tts_streaming.md](docs/tts_streaming.md).
 
 ```bash
@@ -689,6 +687,14 @@ build/tts-smoke/llamadart_tts_voice_smoke \
   /path/to/mmproj-chatterbox-turbo-F16.gguf \
   /tmp/voice-smoke --speaker /path/to/reference.wav --gpu
 ```
+
+### Kokoro
+
+Builds on llama.cpp v1.1.1 also drive Kokoro for callers whose accepted mask
+includes `LLAMA_DART_TTS_MODEL_TYPE_KOKORO`. The model's `tts` template renders
+English text to phonemes using the selected voice. The projector decodes the
+whole utterance to 24 kHz mono PCM. The smoke, exact GGUF pair and voice and
+language rules are in [docs/tts_kokoro.md](docs/tts_kokoro.md).
 
 ## Live ASR Session
 

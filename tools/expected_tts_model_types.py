@@ -39,6 +39,14 @@ FEATURES = (
             ("tools/mtmd/mtmd.h", r"\bmtmd_gen_audio_get_voice\b"),
         ),
     ),
+    (
+        "KOKORO",
+        (
+            ("tools/mtmd/mtmd.h", r"^\s*MTMD_GEN_AUDIO_TYPE_KOKORO\s*[,=]"),
+            ("tools/mtmd/mtmd.h", r"\bmtmd_gen_audio_get_voice\b"),
+            ("common/chat.h", r"\bcommon_chat_get_tts_prompt\b"),
+        ),
+    ),
 )
 
 
