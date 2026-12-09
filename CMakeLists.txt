@@ -932,6 +932,26 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_exit_teardown_make-model PROPERTIES
                 FIXTURES_SETUP llamadart_exit_teardown_model)
         endif()
+        if (LLAMADART_HAS_BATCH_EXT)
+            add_executable(llamadart_kv_isolation_test tests/kv_isolation_test.cpp)
+            target_compile_features(llamadart_kv_isolation_test PRIVATE cxx_std_17)
+            target_link_libraries(llamadart_kv_isolation_test PRIVATE llamadart_lib)
+            add_dependencies(llamadart_kv_isolation_test llamadart_exit_teardown_test)
+            if (GGML_BACKEND_DL)
+                target_compile_definitions(llamadart_kv_isolation_test PRIVATE
+                    LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+                add_dependencies(llamadart_kv_isolation_test ggml-cpu)
+            endif()
+            llamadart_add_backend_test(llamadart_kv_isolation_default
+                "${CMAKE_COMMAND}" -E env --unset=LLAMA_KV_ROWS_DISABLE
+                    "$<TARGET_FILE:llamadart_kv_isolation_test>" "${exit_teardown_synthetic_model}")
+            llamadart_add_backend_test(llamadart_kv_isolation_dense
+                llamadart_kv_isolation_test "${exit_teardown_synthetic_model}")
+            set_tests_properties(llamadart_kv_isolation_default llamadart_kv_isolation_dense
+                PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
+            set_tests_properties(llamadart_kv_isolation_dense PROPERTIES
+                ENVIRONMENT "LLAMA_KV_ROWS_DISABLE=1")
+        endif()
         foreach(scenario attach-equal attach-unequal disposable contract owner
                 teardown untrack device-list)
             llamadart_add_backend_test(llamadart_threadpool_${scenario}
