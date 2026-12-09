@@ -87,8 +87,20 @@ and RMSE 0.024243 across the two release builds.
 - The cancelling K.Q case exercises carries 0005 and 0009 on ARM FP16.
   Remaining throughput qualification is tracked in
   [#192](https://github.com/leehack/llamadart-native/issues/192).
-  FA-off cross-layout drift remains tracked in
-  [#190](https://github.com/leehack/llamadart-native/issues/190).
+- KV restore keeps the `1e-5` NMSE bound against an in-place reference on the
+  same physical layout. At fixed placement and chunking, changing foreign
+  sequence content must leave target logits bit-identical. Changing one
+  target token must produce NMSE above `1e-3` on the synthetic fixture.
+  The `llamadart_kv_isolation` CTests cover both FA settings and both KV types.
+  Default FA-on attention gathers only the sequence's own rows. The dense
+  run disables row gathering to exercise the sequence mask directly.
+
+With FA off, moving cells along the padded KV axis changes the summation
+order. Quantized weight matmuls amplify the rounding into placement drift
+that reproduced identically on `v0.9.0`. The `1e-5` restore bound therefore
+applies only to matching placement and chunking. With row gathering enabled,
+FA-on results were placement-invariant at fixed chunking.
+See [#190](https://github.com/leehack/llamadart-native/issues/190).
 
 | Run | Status |
 | --- | --- |

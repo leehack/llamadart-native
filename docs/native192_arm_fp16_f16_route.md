@@ -138,8 +138,12 @@ Each of these needs the PR head:
   depth-decode cells, except armv82 Q8 tg128 FA-on at 0.967, within the
   identical-module null band (t2a done, above).
 - The test on every published CPU module, the Nemotron CPU-FA rows, ON_DEVICE CPU
-  rows, CPU smoke, a Qwen3-TTS cancel-latency check and the FA-off cross-layout
-  NMSE gate.
+  rows, CPU smoke, and a Qwen3-TTS cancel-latency check.
+- KV restore on the same physical layout must match the in-place reference
+  within `1e-5` NMSE. At fixed placement and chunking, changing only the
+  foreign sequence must leave the target sequence's logits bit-identical.
+  The `llamadart_kv_isolation` CTests also require that changing one target
+  token produces NMSE above `1e-3` on the synthetic fixture.
 - Done at head `a0d82e6`: the Android gate-1 rerun (C1 back on the `v0.9.0`
   trajectories). CPU greedy ids are identical to `v0.9.0` on caiman, S24 and
   A53; caiman Vulkan EQUAL 32/32 (C1 passes); S24 and A53 show only the Vulkan
@@ -149,3 +153,13 @@ Each of these needs the PR head:
   in auto-layout tg128 FA off ([v1.1.0 qualification](v110_qualification.md),
   gate 3). Published v1.1.1 bytes have not been measured on t2a, c4a or c3, and
   Android throughput is not measured.
+
+With FA off, attention reduces over the padded physical KV axis. Placement
+changes the summation order, and quantized weight matmuls can amplify the
+rounding difference to roughly `1e-4` to `1e-2` NMSE. The measured placement
+drift reproduced identically on `v0.9.0`. Fresh references with different
+placements or chunking cannot use the `1e-5` restore bound. Default FA-on
+attention gathers the sequence's own rows first and was placement-invariant
+at fixed chunking. The dense CTest sets `LLAMA_KV_ROWS_DISABLE=1` to exercise
+the sequence mask with FA on as well as off.
+See [#190](https://github.com/leehack/llamadart-native/issues/190).
