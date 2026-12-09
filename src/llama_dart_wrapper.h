@@ -587,7 +587,7 @@ LLAMADART_API void llama_dart_exit_call_begin(void);
 LLAMADART_API void llama_dart_exit_call_end(void);
 
 // Sets how long teardown waits for calls in flight. Negative values are
-// treated as zero. The default is 2000 ms.
+// treated as zero. The default is 5000 ms.
 LLAMADART_API void llama_dart_exit_set_wait_ms(int32_t wait_ms);
 
 // Runs exit teardown now; later runs do nothing. Afterwards tracked objects
@@ -1778,11 +1778,12 @@ LLAMADART_API enum llama_dart_asr_stream_status llama_dart_asr_stream_finish(
 
 // One bounded unit of work: at most one step of audio from the queue to the
 // model, one upstream stream step, and when it returns rows one decode and one
-// sample. It is a single call in flight for exit teardown, so teardown and a
-// cancel wait for at most one step. On TOKEN_DELAY (Voxtral Realtime), the
-// first producing step decodes the 39-row prefix in one llama_decode (~0.69 s
-// on an M4 Max CPU), which on a ~3x slower CPU can approach or exceed the 2 s
-// teardown wait. OK with the state in progress (also when the model needs more
+// sample. It is a single call in flight for exit teardown, which waits up to
+// 5 s by default. A cancel waits for at most one step. On TOKEN_DELAY (Voxtral
+// Realtime), the first producing step decodes the 39-row prefix in one
+// llama_decode (~0.69 s on an M4 Max CPU). Cold first-use LFM3-Audio steps
+// measured 2.3-2.7 s on an NVIDIA L4 (Vulkan).
+// OK with the state in progress (also when the model needs more
 // audio); CANCELLED after a cancel; CONTEXT_FULL when the context has no room
 // for the rows (state FINISHED). Once the state is FINISHED, CANCELLED or
 // FAILED a step returns INVALID_STATE (CANCELLED for a cancelled session) until

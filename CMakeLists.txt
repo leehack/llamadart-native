@@ -795,6 +795,7 @@ if (LLAMADART_BUILD_TESTS)
         src
     )
     foreach(scenario process-type dispose order repeat in-flight nested settle timeout
+            default-wait default-timeout asr-step-wait
             idle-wait own-call blocked exit exit-in-flight
             free-in-flight free-timeout barrier-free barrier-free-idle
             eog-after-teardown tts-context-info-after-teardown)

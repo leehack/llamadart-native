@@ -391,6 +391,106 @@ int test_timeout() {
   return 0;
 }
 
+int test_default_wait() {
+  assert(llama_dart_exit_track(name("object"), free_named,
+                               LLAMA_DART_EXIT_STAGE_MODEL));
+
+  std::atomic<bool> in_call{false};
+  std::thread([&in_call] {
+    llama_dart_exit_call_begin();
+    in_call.store(true);
+    while (!llama_dart_test_exit_teardown_started()) {
+      sleep_ms(1);
+    }
+    // A cold GPU step took 2.3-2.7 s in #308.
+    sleep_ms(2600);
+    record("call-finished");
+    llama_dart_exit_call_end();
+  }).detach();
+  while (!in_call.load()) {
+    sleep_ms(1);
+  }
+
+  llama_dart_exit_teardown();
+  assert(recorded() == std::vector<std::string>({"call-finished", "object"}));
+  return 0;
+}
+
+int test_default_timeout() {
+  assert(llama_dart_exit_track(name("object"), free_named,
+                               LLAMA_DART_EXIT_STAGE_MODEL));
+
+  std::atomic<bool> in_call{false};
+  std::thread([&in_call] {
+    llama_dart_exit_call_begin();
+    in_call.store(true);
+    sleep_ms(600000);
+  }).detach();
+  while (!in_call.load()) {
+    sleep_ms(1);
+  }
+
+  std::thread([] {
+    sleep_ms(15000);
+    fprintf(stderr, "teardown outlasted its default wait\n");
+    std::_Exit(EXIT_FAILURE);
+  }).detach();
+  const auto started = std::chrono::steady_clock::now();
+  llama_dart_exit_teardown();
+  assert(elapsed_ms(started) >= 4900);
+  assert(recorded().empty());
+  assert(llama_dart_exit_tracked_count() == 1);
+  return 0;
+}
+
+int test_asr_step_wait() {
+  assert(llama_dart_exit_track(name("asr-probe"), free_named,
+                               LLAMA_DART_EXIT_STAGE_SESSION));
+  llama_dart_exit_set_wait_ms(20000);
+
+  struct step_state {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> finished{false};
+  } state;
+  const llama_dart_asr_test_input input{
+      &state,
+      [](void *, const float *, size_t) { return 0; },
+      [](void *) { return 0; },
+      [](void *data) {
+        auto &state = *static_cast<step_state *>(data);
+        state.entered.store(true);
+        while (!llama_dart_test_exit_teardown_started()) {
+          sleep_ms(1);
+        }
+        // Outlast the settle period so it cannot hide a missing call guard.
+        sleep_ms(400);
+        state.finished.store(true);
+        return 0;
+      },
+  };
+  auto *stream = llama_dart_test_asr_input_stream(&input);
+  const std::vector<float> audio(16000, 0.25f);
+  size_t accepted = 0;
+  assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size(),
+                                    &accepted) == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  std::thread([stream] {
+    llama_dart_asr_stream_progress progress{};
+    progress.struct_size = sizeof(progress);
+    llama_dart_asr_stream_step(stream, &progress);
+    fprintf(stderr, "the step returned after teardown\n");
+    std::_Exit(EXIT_FAILURE);
+  }).detach();
+  while (!state.entered.load()) {
+    sleep_ms(1);
+  }
+
+  llama_dart_exit_teardown();
+  assert(state.finished.load());
+  assert(recorded() == std::vector<std::string>({"asr-probe"}));
+  // The worker must stay parked when its guarded step ends during teardown.
+  std::_Exit(EXIT_SUCCESS);
+}
+
 // A call that never ends does not hold up an exit that has nothing to free,
 // and neither does a free that has finished.
 int test_idle_wait() {
@@ -4579,6 +4679,15 @@ int main(int argc, char **argv) {
   }
   if (scenario == "timeout") {
     return test_timeout();
+  }
+  if (scenario == "default-wait") {
+    return test_default_wait();
+  }
+  if (scenario == "default-timeout") {
+    return test_default_timeout();
+  }
+  if (scenario == "asr-step-wait") {
+    return test_asr_step_wait();
   }
   if (scenario == "idle-wait") {
     return test_idle_wait();
