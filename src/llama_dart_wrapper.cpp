@@ -236,7 +236,7 @@ static int32_t llama_dart_tts_voice_count(const mtmd_context *mtmd,
   }
 #if LLAMADART_MTMD_HAS_GEN_VOICES
   (void)type;
-  return std::max<int32_t>(0, mtmd_gen_audio_get_info(mtmd).n_voices);
+  return std::max<int32_t>(0, llama_dart_tts_audio_info(mtmd).n_voices);
 #else
   (void)mtmd;
   return type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO ? 2 : 0;
@@ -3491,7 +3491,12 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
       llama_dart_tts_is_test_projector(mtmd) ? nullptr :
 #endif
       mtmd_helper_gen_audio_init(llama, mtmd);
-  if (generator == nullptr) {
+  if (generator == nullptr
+#if defined(LLAMADART_TESTING)
+      && !(llama_dart_tts_is_test_projector(mtmd) &&
+           tts_test_projector->create_task)
+#endif
+  ) {
     if (out_status != nullptr) {
       *out_status = LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR;
     }
@@ -3634,6 +3639,14 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
         tts, LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT,
         "sequence_id must be below half of the context's n_seq_max");
   }
+
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_tts_is_test_projector(tts->mtmd) &&
+      tts_test_projector->create_task) {
+    return llama_dart_tts_error(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
+                               "test projector cannot start synthesis");
+  }
+#endif
 
   llama_dart_tts_release_task_resources(tts);
   tts->pcm.clear();
