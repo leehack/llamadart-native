@@ -22,6 +22,7 @@ struct llama_dart_tts_test_projector {
   bool multilingual;
   bool predefined_voices = false;
   bool speaker_encoder = false;
+  bool create_task = false;
 };
 
 extern "C" {
