@@ -1046,7 +1046,7 @@ struct llama_dart_exit_registry {
   // Frees in flight. The object of one is no longer in objects, and exit must
   // not go on to destroy the statics that the free still uses.
   int32_t freeing_calls = 0;
-  int32_t wait_ms = 2000;
+  int32_t wait_ms = 5000;
   std::atomic<bool> armed{false};
   std::atomic<bool> torn_down{false};
 };

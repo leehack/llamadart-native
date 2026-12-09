@@ -341,7 +341,7 @@ left of it at exit:
 - On Apple platforms teardown runs during exit, before the first static of
   `libllamadart` is destroyed. It frees the remaining objects in stage order:
   sessions, schedulers, contexts, model users such as mtmd contexts, backends,
-  then models. It first waits up to 2 s (`llama_dart_exit_set_wait_ms`) for the
+  then models. It first waits up to 5 s (`llama_dart_exit_set_wait_ms`) for the
   calls in flight on other threads, and frees nothing if one is still running.
   A model load in flight is cancelled.
 - `llama_dart_decode`, `llama_dart_encode`, `llama_dart_process`, the other

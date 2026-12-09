@@ -24,8 +24,8 @@ contract (`llama_dart_wrapper.h`, "What teardown waits for"):
   so teardown frees it before the mtmd context and the model.
 - `mtmd_audio_stream_step` is not a call in flight and runs the audio encoder.
 - One upstream step is unbounded: it encodes the whole backlog. 297 s pushed at
-  once gave a 2.7 s step and +2.4 GB of peak memory, against the 2 s that
-  teardown waits. Fed 320 ms at a time the longest step was 16 ms.
+  once gave a 2.7 s step and +2.4 GB of peak memory. Fed 320 ms at a time the
+  longest step was 16 ms.
 - Encode and decode can throw, and only `llama_dart_` functions have the
   exception barrier.
 - Feeding the sampled token back, restarting the sequence and the logit bias are
@@ -35,11 +35,14 @@ contract (`llama_dart_wrapper.h`, "What teardown waits for"):
 So the session owns the decode and the greedy sampling, and a `step` is one
 bounded unit of work: at most one step of audio from the queue to the model
 (320 ms, or one 960 ms chunk), one upstream step, and when that returns rows,
-one decode and one sample. It is a single call in flight, which bounds
-teardown and cancel latency. On `TOKEN_DELAY` (Voxtral Realtime), the first
+one decode and one sample. Each step is a single guarded call. Cancellation
+waits for at most one step. On `TOKEN_DELAY` (Voxtral Realtime), the first
 producing step decodes the 39-row prefix in one batch (~0.69 s on an
-M4 Max CPU); on a ~3x slower CPU that single prefill can approach or exceed the
-2 s teardown wait (splitting that prefix decode is deferred).
+M4 Max CPU, or about 2 s on a CPU roughly three times slower).
+
+Exit teardown waits up to 5 s by default for calls in flight. The measured
+2.3–2.7 s cold LFM3-Audio steps on an NVIDIA L4 (Vulkan) fit within that
+budget. Automatic teardown at C `exit()` runs only on Apple platforms.
 
 ## Modes
 
