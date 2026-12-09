@@ -1063,10 +1063,11 @@ model_fixture load_model(const char *path, model_options options = {}) {
 #if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
 int test_model_tts_context_info(const char *without_template,
                                 const char *with_template) {
-  constexpr uint32_t language = LLAMA_DART_TTS_CAPABILITY_LANGUAGE;
-  constexpr uint32_t voice = LLAMA_DART_TTS_CAPABILITY_VOICE;
-  constexpr uint32_t stream = LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM;
-  constexpr uint32_t speaker = LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE;
+  static constexpr uint32_t language = LLAMA_DART_TTS_CAPABILITY_LANGUAGE;
+  static constexpr uint32_t voice = LLAMA_DART_TTS_CAPABILITY_VOICE;
+  static constexpr uint32_t stream = LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM;
+  static constexpr uint32_t speaker =
+      LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE;
   const auto expect_task_capabilities = [](llama_dart_tts *tts,
                                            llama_dart_tts_model_type type,
                                            uint32_t capabilities) {
