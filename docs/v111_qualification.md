@@ -44,9 +44,9 @@ tiled attention path and non-F16 keys use their upstream paths.
 
 The FP16 dot and residual-kernel tests pass, including rows for extended
 matmul scaling on both 0008 routes, BF16 queries and the indexed flash
-attention bias on the 0009 route. The [#192 throughput
-qualification](native192_arm_fp16_f16_route.md) remains on t2a and c4a for
-pp512 and tg128 with flash attention on and off, plus the x64 control.
+attention bias on the 0009 route. Published `v1.1.1-1` met the [#192 throughput
+gate](native192_arm_fp16_f16_route.md#published-throughput-gate) on both t2a
+hosts, c4a and the c3 x64 control.
 
 ## Known Vulkan issue
 
@@ -67,7 +67,7 @@ symbols with no `__cxa_atexit` import. The [Android ISA
 audit](v111_android_isa_qualification.md) covers the compiled non-SVE module.
 
 Remaining qualification includes hosted CI at the draft head, Adreno and Mali
-execution with release glslc, ARM throughput, CUDA/NVML parity, Metal parity,
+execution with release glslc, CUDA/NVML parity, Metal parity,
 the Windows consumer on prepared bytes, affected-family model parity, Intel NPU
 and Hexagon device testing. Intel NPU and Android Hexagon remain experimental.
 Record the model files, native bytes and device identities for each run.

@@ -128,15 +128,33 @@ conversion-path build):
 | 0009 disabled | `flash-route` and `flash-route-bias` fail |
 | One-chunk flash attention ignores the indexed bias | `flash-route-bias` fails (0 against `tanh(0.5)`) |
 
+## Published throughput gate
+
+The 2026-12-09 re-measurement of published `v1.1.1-1` against `v0.9.0` met
+the 0.97 throughput gate for every scored Qwen2.5-0.5B F16 and Q8_0 cell.
+Decode at depth 1024 with flash attention (FA) on was excluded from scoring.
+Every `v0.9.0` null-control ratio was within 0.97–1.031, and there were zero
+nonfinite logits.
+
+| Host | Scored cells passed | Lowest candidate/baseline |
+| --- | ---: | ---: |
+| t2a-a (Neoverse-N1) | 20/20 | 0.9734 |
+| t2a-b (Neoverse-N1) | 20/20 | 0.9717 |
+| c4a (Neoverse-V2) | 20/20 | 0.9952 |
+| c3 (Xeon x64 control) | 10/10 | 0.9895 |
+
+Pooled across both t2a hosts and layouts, F16 tg128 remained about 2% below
+`v0.9.0` (0.977 with FA off and 0.981 with FA on), within the gate.
+`ggml_vec_dot_f16_f32` was absent from the profiles. On t2a,
+`ggml_compute_forward_mul_mat` self time rose from roughly 1.3% to 2.8%
+of sampled CPU time. The cause of the rise is unknown.
+
 ## Gates
 
 Each of these needs the PR head:
 
 - CI, independent audit (native kernel change), and the Android ISA audit for
   the changed `ggml-cpu.c` and `ops.cpp`.
-- c4a throughput: `cand/pub090` at 0.97 or more outside the FA-on
-  depth-decode cells, except armv82 Q8 tg128 FA-on at 0.967, within the
-  identical-module null band (t2a done, above).
 - The test on every published CPU module, the Nemotron CPU-FA rows, ON_DEVICE CPU
   rows, CPU smoke, and a Qwen3-TTS cancel-latency check.
 - KV restore on the same physical layout must match the in-place reference
@@ -148,11 +166,9 @@ Each of these needs the PR head:
   trajectories). CPU greedy ids are identical to `v0.9.0` on caiman, S24 and
   A53; caiman Vulkan EQUAL 32/32 (C1 passes); S24 and A53 show only the Vulkan
   defects already in `v0.9.0`.
-- The M4 Max figures are local runs on a shared host; N1 is t2a. The v1.1.0
-  candidate was measured on c4a (V2) against `v0.9.0` at 0.953–1.032, lowest
-  in auto-layout tg128 FA off ([v1.1.0 qualification](v110_qualification.md),
-  gate 3). Published v1.1.1 bytes have not been measured on t2a, c4a or c3, and
-  Android throughput is not measured.
+- The earlier v1.1.0 candidate reached 0.953–1.032 on c4a against
+  `v0.9.0` ([v1.1.0 qualification, gate 3](v110_qualification.md)).
+  Android throughput remains unmeasured.
 
 With FA off, attention reduces over the padded physical KV axis. Placement
 changes the summation order, and quantized weight matmuls can amplify the
