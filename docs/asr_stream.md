@@ -90,6 +90,20 @@ no `asr` template, and a model that had one would fail in `init` with
   the nominal 960 ms chunk cadence for `PROMPTED_CHUNKS`. First visible text in
   `PROMPTED_CHUNKS` needs more audio (~1.1–1.3 s measured on LFM3-Audio) because
   mel feature extraction requires a complete lookahead window.
+- **First use on a GPU.** A GPU backend compiles each pipeline the first time
+  a shape reaches it, so with a cold driver cache a step can take seconds.
+  LFM3-Audio on Vulkan, NVIDIA L4, driver 580: the first steps of an 11 s clip
+  took 2.3-2.7 s and the last step of a 297 s input took 1.4-1.5 s, against
+  30-50 ms warm. The driver's disk cache (about 2 MB under
+  `$XDG_CACHE_HOME/nvidia/GLCache` here) removes the cost for later processes;
+  a driver with no disk cache pays it in every process. The step that compiles
+  depends on the shapes the input reaches, down to the short chunk flushed
+  after `finish`, so a warm-up cannot promise a bounded first input. A
+  session that pushes silence, calls `finish` and steps to `FINISHED` before
+  the real input moves part of the cost out of the first session. In the L4
+  runs, 2, 12 and 29 s of silence still left a 1.4-2.0 s step in the next
+  clip or 297 s input, and 297 s of silence still left a 1.7 s step in the
+  clip. Run `step` where a slow first step cannot block the application.
 - **Sequence ownership.** Successful `init` and `reset` claim and clear
   `params.sequence_id` immediately, and segment restarts and session release
   clear it too; the caller must dedicate that sequence to the session.
@@ -161,7 +175,9 @@ build/asr-stream-smoke/llamadart_asr_stream_smoke \
 - the same text for five random chunkings (1 ms to 1.5 s), each after a `reset`;
 - the whole long input pushed in one call (297 s, or the context for
   `TOKEN_DELAY`): the longest step under `--max-step-ms`, and peak memory within
-  100 MB of the 11 s run;
+  100 MB of the 11 s run. With `--gpu` the input runs once first, unasserted,
+  and prints `long cold max_step`; the bound applies to the second run, which
+  the first has already compiled for (see first use on a GPU above);
 - 44 s of input: one segment break for `PROMPTED_CHUNKS`, none for
   `TOKEN_DELAY`, and the sentence intact in at least three of the four
   repetitions;
