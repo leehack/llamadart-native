@@ -421,13 +421,28 @@ int main(int argc, char **argv) {
   llama_dart_asr_stream_params bulk_params = llama_dart_asr_stream_params_default();
   bulk_params.max_buffered_ms =
       static_cast<int32_t>(long_input.size() * 1000 / rate) + 1000;
-  stream_ptr bulk_stream = open_stream(context, mtmd, &bulk_params);
-  const run_result bulk = run(bulk_stream.get(), long_input, 1, 0, rate);
-  bulk_stream.reset();
-  check(bulk.status == LLAMA_DART_ASR_STREAM_STATUS_OK, "the long input failed");
-  check(bulk.progress.samples_consumed ==
-            static_cast<int64_t>(long_input.size()),
-        "the long run ended before consuming all input");
+  const auto run_bulk = [&]() {
+    stream_ptr bulk_stream = open_stream(context, mtmd, &bulk_params);
+    const run_result result = run(bulk_stream.get(), long_input, 1, 0, rate);
+    bulk_stream.reset();
+    check(result.status == LLAMA_DART_ASR_STREAM_STATUS_OK,
+          "the long input failed");
+    check(result.progress.samples_consumed ==
+              static_cast<int64_t>(long_input.size()),
+          "the long run ended before consuming all input");
+    return result;
+  };
+  // A GPU backend compiles a pipeline the first time it runs, and a cold
+  // driver cache turns that into a step of seconds (llamadart-native#295).
+  // That cost is the driver's, so the first pass only reports it and the
+  // bound applies to a second pass the first has already compiled for.
+  if (opt.gpu) {
+    const run_result cold = run_bulk();
+    std::printf("long cold max_step %.1fms (unasserted: driver pipeline "
+                "compiles)\n",
+                cold.max_step_ms);
+  }
+  const run_result bulk = run_bulk();
   const double rss_long = peak_rss_mb();
   std::printf("long %.0fs wall %.1fs rtf %.3f max_step %.1fms breaks %d "
               "peak_rss %.0f -> %.0f MB\n",
