@@ -84,6 +84,7 @@ See `docs/lfm3_support.md` for which LFM3 variants need wrapper surface, the
 opt-in LFM3-Audio speech exports and what stays unwrapped.
 See `docs/asr_stream.md` for the live ASR session (`llama_dart_asr_stream_*`),
 its bounded step, modes and local smoke.
+See `docs/control_vectors.md` for control-vector replacement and failure states.
 See `docs/fit_params.md` for the opt-in GPU memory fit exports, their
 contract and the ABI delta for the Dart bindings.
 See `docs/tts_voices.md` for the opt-in Chatterbox and Pocket TTS types, the

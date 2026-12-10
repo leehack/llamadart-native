@@ -292,6 +292,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 //   it.
 // - A model whose adapter failed to load (llama_dart_adapter_lora_init): free
 //   it.
+// - A llama context after llama_dart_set_control_vectors returns
+//   CONTEXT_UNUSABLE: free it. After REJECTED it is unchanged.
 // - Speculative, MTP and n-gram state: free it.
 // - A TTS task: it is FAILED. Free it and the llama context it ran on.
 // - A live ASR session: it is FAILED. Free it and the llama context it ran on.
@@ -1062,6 +1064,46 @@ LLAMADART_API size_t llama_dart_state_seq_set_data_ext(
 LLAMADART_API struct llama_adapter_lora * llama_dart_adapter_lora_init(
     struct llama_model * model,
     const char * path_lora);
+
+// One GGUF control-vector file and the factor its directions are scaled by.
+struct llama_dart_control_vector {
+    const char * path;
+    float strength;
+};
+
+enum llama_dart_control_vector_status {
+    LLAMA_DART_CONTROL_VECTOR_STATUS_OK = 0,
+    // Nothing was applied: ctx keeps the control vector it had and stays
+    // usable. llama_dart_last_error describes the reason.
+    LLAMA_DART_CONTROL_VECTOR_STATUS_REJECTED = -1,
+    // llama_set_adapter_cvec failed or threw. Do not pass ctx to
+    // llama_dart_set_control_vectors again; free it. At this llama.cpp pin
+    // the control vector is inactive afterwards.
+    LLAMA_DART_CONTROL_VECTOR_STATUS_CONTEXT_UNUSABLE = -2,
+};
+
+// Replaces the control vector of ctx with the sum of the given files, each
+// scaled by its strength, over layers [layer_start, layer_end] (inclusive,
+// 1-based). Layers that no file names are set to zero, so no direction of an
+// earlier call stays active. n_vectors == 0 disables the control vector and
+// ignores the range. layer_start <= 0 means 1 and layer_end <= 0 means
+// llama_model_n_layer. llama.cpp steers layers 1 .. n_layer - 1: a direction
+// for layer n_layer loads and has no effect.
+// REJECTED: ctx is NULL; vectors is NULL with n_vectors > 0; a path is NULL
+// or empty; a strength is not finite; the model has fewer than 2 layers; the
+// range is not 1 <= start <= end <= n_layer with start <= n_layer - 1; a
+// file cannot be read, has no direction tensor, has one that is not 1-D F32
+// or whose layer is not in [1, n_layer]; or its size is not the model's
+// n_embd. An exception caught before the apply step is REJECTED too.
+// Tokens decoded earlier keep the steering they were decoded with: clear the
+// memory of ctx and decode again to apply new steering to those tokens.
+// Blocks after exit teardown. Do not call during a decode on ctx.
+LLAMADART_API int32_t llama_dart_set_control_vectors(
+    struct llama_context * ctx,
+    const struct llama_dart_control_vector * vectors,
+    size_t n_vectors,
+    int32_t layer_start,
+    int32_t layer_end);
 
 // The mtmd constructors of an audio or image input, which allocate what they
 // decode. Each returns the bitmap, or NULL when the input cannot be decoded

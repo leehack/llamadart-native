@@ -75,6 +75,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_state_seq_get_data_ext",
     "llama_dart_state_seq_set_data_ext",
     "llama_dart_adapter_lora_init",
+    "llama_dart_set_control_vectors",
     "llama_dart_mtmd_bitmap_init_from_audio",
     "llama_dart_mtmd_bitmap_init_from_buf",
     "llama_dart_mtmd_bitmap_init_from_file",

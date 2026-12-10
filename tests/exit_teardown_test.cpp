@@ -631,6 +631,8 @@ int test_blocked() {
       },
       nullptr);
   late([](void *) { llama_dart_adapter_lora_init(nullptr, ""); }, nullptr);
+  late([](void *) { llama_dart_set_control_vectors(nullptr, nullptr, 0, 0, 0); },
+       nullptr);
   late(
       [](void *) {
         llama_dart_mtmd_tokenize(nullptr, nullptr, nullptr, nullptr, 0);
