@@ -639,10 +639,13 @@ and other masks report it as `UNKNOWN`. It has no capability bits:
 language, and `llama_dart_tts_start_with_voice` for a voice. Frame steps decode
 backbone tokens only; the step that ends generation decodes the whole utterance
 at 32 kHz, and the eval callback stops that decode at its next chunk boundary.
-A short utterance's decode is a single chunk. An utterance needs at least two
-frames. Upstream expects normalized English text and shows `--temp 0`; the
-wrapper's default temperature is 0.8, so set `request.temperature` for
-upstream-matching output.
+A short utterance's decode is a single chunk. When the projector's backend
+lacks one of the decode's ops (OpenCL has no `COS` or `SIN`), the decode has
+several scheduler splits, and each split after a cancelled boundary still
+computes one node. An utterance needs at least two frames. Upstream expects
+normalized English text and shows `--temp 0`; the wrapper's default
+temperature is 0.8, so set `request.temperature` for upstream-matching
+output.
 
 No llama.cpp-format Soprano GGUF is published. Convert
 [ekwek/Soprano-1.1-80M](https://huggingface.co/ekwek/Soprano-1.1-80M) with
@@ -659,8 +662,9 @@ build/tts-smoke/llamadart_soprano_tts_smoke \
 It checks that callers without the Soprano bit see `UNKNOWN`, the capability
 metadata, the speaker, language and voice rejections, cancel/reset, the
 one-frame failure, finite non-silent PCM, seeded repeats, a cancel issued
-inside the audio decode (it must stop at the decode's first chunk boundary)
-and `max_frames` truncation.
+inside the audio decode (it must stop at the decode's first chunk boundary and
+compute at most one node in each later scheduler split) and `max_frames`
+truncation.
 
 ### Chatterbox and Pocket TTS
 
