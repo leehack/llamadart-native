@@ -76,6 +76,8 @@ See `docs/v111_1_wrapper_rebuild.md` for the additive exports of the
 `v1.1.1-1` rebuild and their consumer ABI delta.
 See `docs/v111_2_wrapper_rebuild.md` for the opt-in TTS types in the
 `v1.1.1-2` rebuild and their consumer ABI delta.
+See `docs/v111_3_wrapper_rebuild.md` for the control-vector and image-budget
+exports in the `v1.1.1-3` wrapper rebuild.
 See `docs/v080_1_wrapper_rebuild.md` for the `v0.8.0-1` Metal kernel patch and
 the OS floor check `metal_os_floor.yml`, which runs on `macos-15`, `macos-26`
 and the oldest iOS simulator because ggml compiles Metal source on the user's
@@ -84,6 +86,7 @@ See `docs/lfm3_support.md` for which LFM3 variants need wrapper surface, the
 opt-in LFM3-Audio speech exports and what stays unwrapped.
 See `docs/asr_stream.md` for the live ASR session (`llama_dart_asr_stream_*`),
 its bounded step, modes and local smoke.
+See `docs/image_token_budget.md` for image-budget defaults and projector support.
 See `docs/control_vectors.md` for control-vector replacement and failure states.
 See `docs/fit_params.md` for the opt-in GPU memory fit exports, their
 contract and the ABI delta for the Dart bindings.

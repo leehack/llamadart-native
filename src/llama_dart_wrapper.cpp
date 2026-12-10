@@ -2257,6 +2257,20 @@ LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
   });
 }
 
+LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
+    const char *mmproj_fname, int32_t min_tokens, int32_t max_tokens) {
+  return llama_dart_barrier<int32_t>(
+      LLAMA_DART_IMAGE_TOKEN_BUDGET_ERROR, [=]() -> int32_t {
+        llama_dart_exit_creating_call call;
+        if (mmproj_fname == nullptr || (min_tokens <= 0 && max_tokens <= 0)) {
+          throw std::invalid_argument("image token budget needs a projector "
+                                      "and a positive minimum or maximum");
+        }
+        return llama_dart_image_token_budget_status(mmproj_fname, min_tokens,
+                                                    max_tokens);
+      });
+}
+
 LLAMADART_API uint32_t llama_dart_fit_api_version(void) { return 1; }
 
 #if LLAMADART_FIT_HAS_PATH_LIST

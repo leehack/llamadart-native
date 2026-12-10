@@ -638,6 +638,8 @@ int test_blocked() {
         llama_dart_mtmd_tokenize(nullptr, nullptr, nullptr, nullptr, 0);
       },
       nullptr);
+  late([](void *) { llama_dart_mtmd_supports_image_token_budget("", 0, 1); },
+       nullptr);
   late([](void *) { llama_dart_mtmd_encode_chunk(nullptr, nullptr); }, nullptr);
   late(
       [](void *) {

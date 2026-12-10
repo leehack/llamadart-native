@@ -746,6 +746,34 @@ LLAMADART_API int32_t llama_dart_context_attach_threadpool(
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
     const char * mmproj_fname, int32_t max_tokens);
 
+enum llama_dart_image_token_budget_status {
+    // Read error or invalid arguments; llama_dart_last_error describes it.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_ERROR = -1,
+    // The projector type, or its metadata, makes mtmd ignore a requested
+    // bound, or the metadata this probe needs is missing or malformed.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_UNSUPPORTED = 0,
+    // mtmd applies every requested bound and accepts the resulting range.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_SUPPORTED = 1,
+    // The projector takes the bounds, but mtmd would reject the range at
+    // init (the maximum ends up below the minimum, counting the projector's
+    // default for an unset bound) or change a value to fit its own limits.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_OUT_OF_RANGE = 2,
+};
+
+// Capability probe for explicit mtmd_context_params.image_min_tokens and
+// image_max_tokens. A bound <= 0 is unset and keeps the projector's default;
+// at least one must be positive. Reads projector metadata only; does not
+// load weights or initialize a GPU. Returns a
+// llama_dart_image_token_budget_status. It follows mtmd's hparams loading
+// for the pinned llama.cpp (docs/image_token_budget.md lists the projector
+// types), except that Gemma 4 keeps the maximum of 1120 of
+// llama_dart_mtmd_supports_image_token_limit. Some projectors have no
+// default maximum (idefics3, lightonocr): a minimum alone is OUT_OF_RANGE.
+// Like image_max_tokens alone, the budget steers resizing and is not a
+// ceiling on image-chunk tokens. Blocks after exit teardown.
+LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
+    const char * mmproj_fname, int32_t min_tokens, int32_t max_tokens);
+
 // GPU memory fit, API v1. Wraps llama.cpp's common_fit_params, which is not
 // part of libllama's C API, and measures what the fitted parameters need per
 // device. Bindings must check llama_dart_fit_api_version() before use.

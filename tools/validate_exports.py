@@ -50,6 +50,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_context_attach_threadpool",
     "llama_dart_mtmd_init_from_file",
     "llama_dart_mtmd_supports_image_token_limit",
+    "llama_dart_mtmd_supports_image_token_budget",
     "llama_dart_fit_api_version",
     "llama_dart_fit_params",
     "llama_dart_decode",

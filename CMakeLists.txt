@@ -667,7 +667,12 @@ if (LLAMADART_BUILD_TESTS)
     target_include_directories(llamadart_image_token_limit_test PRIVATE
         src third_party/llama.cpp/include third_party/llama.cpp/tools/mtmd)
     target_link_libraries(llamadart_image_token_limit_test PRIVATE llamadart_lib ggml-base)
-    add_test(NAME llamadart_image_token_limit_test COMMAND llamadart_image_token_limit_test)
+    if (GGML_BACKEND_DL AND NOT APPLE)
+        target_compile_definitions(llamadart_image_token_limit_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_image_token_limit_test ggml-cpu)
+    endif()
+    llamadart_add_backend_test(llamadart_image_token_limit_test llamadart_image_token_limit_test)
 
     add_executable(llamadart_control_vector_test tests/control_vector_test.cpp)
     target_compile_features(llamadart_control_vector_test PRIVATE cxx_std_17)
