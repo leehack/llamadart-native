@@ -17,8 +17,12 @@ rejected. Clearing ignores the bounds.
 | `REJECTED` (-1) | The previous vectors stay active and the context stays usable. `llama_dart_last_error` describes the rejection and identifies a bad file by its 1-based vector index. |
 | `CONTEXT_UNUSABLE` (-2) | The native apply step failed. Free the context. |
 
-The call is guarded against exit teardown. Serialize it with decode on the
-same context. Tokens already decoded keep their previous steering. Clear the
+Each file's header is checked before its data is loaded: malformed files,
+tensor data past the end of the file, tensors that are not F32 directions of at
+most `n_embd` elements, and a non-finite scaled sum are `REJECTED`.
+
+The call is guarded against exit teardown. Concurrent calls on one context, and
+calls during a decode on it, are unsupported. Tokens already decoded keep their previous steering. Clear the
 context's memory and decode those tokens again to apply the new vectors.
 
 In the synthetic CPU regression, A steers layers 1 and 2 and B steers layer 1.

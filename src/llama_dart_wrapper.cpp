@@ -33,6 +33,8 @@
 #include "chat.h"
 #include "common.h"
 #include "fit.h"
+#include "ggml.h"
+#include "gguf.h"
 #include "llama-ext.h"
 #include "log.h"
 #include "mtmd.h"
@@ -3208,6 +3210,56 @@ LLAMADART_API void llama_dart_test_fail_next_control_vector_apply(void) {
 }
 #endif
 
+static int64_t llama_dart_file_size(const char *path) {
+  const std::unique_ptr<FILE, int (*)(FILE *)> file(ggml_fopen(path, "rb"),
+                                                    std::fclose);
+  if (!file)
+    return -1;
+#if defined(_WIN32)
+  if (_fseeki64(file.get(), 0, SEEK_END) != 0)
+    return -1;
+  return _ftelli64(file.get());
+#else
+  if (fseeko(file.get(), 0, SEEK_END) != 0)
+    return -1;
+  return ftello(file.get());
+#endif
+}
+
+// llama.cpp's loader allocates what the header declares before it reads, and
+// aborts when that allocation fails, so the header is checked first.
+static void llama_dart_check_control_vector_file(const char *path,
+                                                 int32_t n_embd,
+                                                 const std::string &name) {
+  const std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
+      gguf_init_from_file(path, {/*no_alloc=*/true, /*ctx=*/nullptr}),
+      gguf_free);
+  const int64_t file_size = gguf ? llama_dart_file_size(path) : -1;
+  if (file_size < 0) {
+    throw std::runtime_error(
+        name + " could not be read: not a readable, well-formed GGUF file");
+  }
+  const uint64_t data_start = gguf_get_data_offset(gguf.get());
+  for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
+    const uint64_t size = gguf_get_tensor_size(gguf.get(), i);
+    if (std::strncmp(gguf_get_tensor_name(gguf.get(), i), "direction.", 10) !=
+            0 ||
+        gguf_get_tensor_type(gguf.get(), i) != GGML_TYPE_F32 ||
+        size > static_cast<uint64_t>(n_embd) * sizeof(float)) {
+      throw std::runtime_error(
+          name + " has a tensor that is not an F32 direction of at most " +
+          std::to_string(n_embd) + " elements");
+    }
+    const uint64_t offset = gguf_get_tensor_offset(gguf.get(), i);
+    const uint64_t length = static_cast<uint64_t>(file_size);
+    if (data_start > length || offset > length - data_start ||
+        size > length - data_start - offset) {
+      throw std::runtime_error(name +
+                               " has tensor data past the end of the file");
+    }
+  }
+}
+
 LLAMADART_API int32_t llama_dart_set_control_vectors(
     struct llama_context *ctx, const struct llama_dart_control_vector *vectors,
     size_t n_vectors, int32_t layer_start, int32_t layer_end) {
@@ -3263,6 +3315,7 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
             throw std::invalid_argument(name +
                                         " has a strength that is not finite");
           }
+          llama_dart_check_control_vector_file(vectors[i].path, n_embd, name);
           const common_control_vector_data one = common_control_vector_load(
               {{vectors[i].strength, vectors[i].path}}, n_layer);
           if (one.n_embd == -1) {
@@ -3277,8 +3330,12 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
                 name + " has n_embd " + std::to_string(one.n_embd) +
                 ", the model has " + std::to_string(n_embd));
           }
-          for (size_t j = 0; j < one.data.size(); ++j)
+          for (size_t j = 0; j < one.data.size(); ++j) {
             data[j] += one.data[j];
+            if (!std::isfinite(data[j])) {
+              throw std::runtime_error(name + " makes the sum non-finite");
+            }
+          }
         }
         apply(data.data(), data.size(), n_embd, start, end);
         return LLAMA_DART_CONTROL_VECTOR_STATUS_OK;

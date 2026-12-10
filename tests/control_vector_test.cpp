@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -113,6 +115,35 @@ void make_vectors(const char *path,
   assert(gguf_write_to_file(gguf, path, false));
   gguf_free(gguf);
   ggml_free(ggml);
+}
+
+// A 128-byte GGUF that declares one F32 direction.1 and carries no data for it.
+void make_header_only(const char *path, uint64_t elements) {
+  std::string bytes = "GGUF";
+  const auto u32 = [&](uint32_t value) {
+    bytes.append(reinterpret_cast<const char *>(&value), sizeof(value));
+  };
+  const auto u64 = [&](uint64_t value) {
+    bytes.append(reinterpret_cast<const char *>(&value), sizeof(value));
+  };
+  const auto text = [&](const std::string &value) {
+    u64(value.size());
+    bytes += value;
+  };
+  u32(3);
+  u64(1); // tensors
+  u64(1); // key-value pairs
+  text("general.architecture");
+  u32(GGUF_TYPE_STRING);
+  text("controlvector");
+  text("direction.1");
+  u32(1);
+  u64(elements);
+  u32(GGML_TYPE_F32);
+  u64(0);
+  bytes.resize(128);
+  std::ofstream file(path, std::ios::binary);
+  assert(file.write(bytes.data(), bytes.size()));
 }
 
 using model_ptr = std::unique_ptr<llama_model, decltype(&llama_dart_exit_free)>;
@@ -274,6 +305,26 @@ int main() {
     make_vectors(bad_path, {invalid});
     rejected(set(ctx.get(), {{bad_path, 1.0f}}), "control vector 1");
   }
+  make_header_only(bad_path, uint64_t(1) << 50);
+  rejected(set(ctx.get(), {{bad_path, 1.0f}}), "control vector 1");
+  make_header_only(bad_path, kEmbd);
+  rejected(set(ctx.get(), {{bad_path, 1.0f}}),
+           "control vector 1 has tensor data past the end of the file");
+  for (const direction unsupported :
+       {direction{"foo"}, direction{"direction.1", 0.0f, GGML_TYPE_F16},
+        direction{"direction.1", 0.0f, GGML_TYPE_F32, kEmbd, 2}}) {
+    make_vectors(bad_path, {unsupported});
+    rejected(set(ctx.get(), {{bad_path, 1.0f}}),
+             "control vector 1 has a tensor that is not");
+  }
+  for (const float value : {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity()}) {
+    make_vectors(bad_path, {{"direction.1", value}});
+    rejected(set(ctx.get(), {{b, 1.0f}, {bad_path, 1.0f}}),
+             "control vector 2 makes the sum non-finite");
+  }
+  rejected(set(ctx.get(), {{b, 2.0e38f}, {b, 2.0e38f}}),
+           "control vector 2 makes the sum non-finite");
   make_vectors(bad_path, {});
   rejected(set(ctx.get(), {{bad_path, 1.0f}}), "control vector 1");
   rejected(set(ctx.get(), {{nullptr, 1.0f}}), "control vector 1");

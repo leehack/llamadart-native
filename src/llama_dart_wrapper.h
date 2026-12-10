@@ -1120,12 +1120,15 @@ enum llama_dart_control_vector_status {
 // REJECTED: ctx is NULL; vectors is NULL with n_vectors > 0; a path is NULL
 // or empty; a strength is not finite; the model has fewer than 2 layers; the
 // range is not 1 <= start <= end <= n_layer with start <= n_layer - 1; a
-// file cannot be read, has no direction tensor, has one that is not 1-D F32
-// or whose layer is not in [1, n_layer]; or its size is not the model's
-// n_embd. An exception caught before the apply step is REJECTED too.
+// file cannot be read, is malformed or declares tensor data past its end, has
+// no direction tensor, has a tensor that is not a 1-D F32 direction for a
+// layer in [1, n_layer]; its size is not the model's n_embd; or the scaled sum
+// is not finite (NaN or Inf in a file, or overflow). An exception caught before
+// the apply step is REJECTED too.
 // Tokens decoded earlier keep the steering they were decoded with: clear the
 // memory of ctx and decode again to apply new steering to those tokens.
-// Blocks after exit teardown. Do not call during a decode on ctx.
+// Blocks after exit teardown. Concurrent calls on one ctx, and calls during a
+// decode on ctx, are unsupported.
 LLAMADART_API int32_t llama_dart_set_control_vectors(
     struct llama_context * ctx,
     const struct llama_dart_control_vector * vectors,
