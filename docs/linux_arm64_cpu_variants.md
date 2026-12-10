@@ -67,7 +67,10 @@ gains came with substantially slower F16 and F32 prefill. Upstream compiles
 out llamafile SGEMM when `__ARM_FEATURE_MATMUL_INT8` is defined. The ARMv8.2
 module keeps llamafile and lets KleidiAI select I8MM kernels from runtime
 HWCAP. Android keeps `android_armv8.6_1`. Its builds already disable
-llamafile, and these measurements cover Linux.
+llamafile, and these measurements cover Linux. The benchmark measured one
+360M-parameter model, leaving Q5_K and Q4_1 prefill, the Q4_0 and Q4_K repack
+fallback when KleidiAI declines a tensor, and models with at least 1B
+parameters unmeasured on I8MM CPUs.
 
 ## Selection and the consumer contract
 
