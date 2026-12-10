@@ -635,7 +635,8 @@ if (LLAMADART_BUILD_TESTS)
 
     add_executable(llamadart_tts_eval_test tests/tts_eval_test.cpp)
     target_compile_features(llamadart_tts_eval_test PRIVATE cxx_std_17)
-    target_include_directories(llamadart_tts_eval_test PRIVATE src)
+    target_include_directories(llamadart_tts_eval_test PRIVATE
+        src third_party/llama.cpp/ggml/src)
     target_link_libraries(llamadart_tts_eval_test PRIVATE ggml)
     set_target_properties(llamadart_tts_eval_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

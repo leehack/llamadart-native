@@ -1,4 +1,5 @@
 #include "llama_dart_wrapper.h"
+#include "tts_cancel_smoke_check.h"
 
 #include "llama.h"
 #include "mtmd.h"
@@ -140,10 +141,10 @@ static bool same_pcm(const std::vector<float> &a, const std::vector<float> &b) {
 }
 
 // Soprano's frame steps run only the backbone, so the first mtmd graph node of
-// a task is in its audio decode. The probe cancels there and counts the chunk
-// ends that follow: the decode must stop at its first one.
+// a task is in its audio decode. The probe cancels there and checks the answers
+// that follow.
 static std::atomic<llama_dart_tts *> cancel_at_decode{nullptr};
-static std::atomic<int> chunk_ends_after_cancel{0};
+static tts_cancel_decode_check cancel_check;
 static std::atomic<bool> cancel_issued{false};
 
 static bool probe_eval_callback(struct ggml_tensor *tensor, bool ask, void *user_data) {
@@ -152,10 +153,12 @@ static bool probe_eval_callback(struct ggml_tensor *tensor, bool ask, void *user
             llama_dart_tts_cancel(tts);
             cancel_issued.store(true);
         }
-    } else if (cancel_issued.load()) {
-        chunk_ends_after_cancel.fetch_add(1);
     }
-    return llama_dart_tts_eval_callback(tensor, ask, user_data);
+    const bool answer = llama_dart_tts_eval_callback(tensor, ask, user_data);
+    if (cancel_issued.load()) {
+        cancel_check.observe(tensor, ask, answer);
+    }
+    return answer;
 }
 
 static bool cancel_during_decode(llama_dart_tts *tts, const llama_dart_tts_request &request,
@@ -163,7 +166,7 @@ static bool cancel_during_decode(llama_dart_tts *tts, const llama_dart_tts_reque
     if (llama_dart_tts_start(tts, &request) != LLAMA_DART_TTS_STATUS_OK) {
         return fail("failed to start the in-decode cancel probe");
     }
-    chunk_ends_after_cancel.store(0);
+    cancel_check = {};
     cancel_issued.store(false);
     cancel_at_decode.store(tts);
     llama_dart_tts_progress progress{};
@@ -179,10 +182,8 @@ static bool cancel_during_decode(llama_dart_tts *tts, const llama_dart_tts_reque
                      static_cast<int>(progress.state), progress.frames_generated);
         return false;
     }
-    if (chunk_ends_after_cancel.load() > 1) {
-        std::fprintf(stderr, "the decode ran %d chunks after the cancel\n",
-                     chunk_ends_after_cancel.load());
-        return false;
+    if (cancel_check.ran_on) {
+        return fail("the decode ran on after the cancel");
     }
     return true;
 }

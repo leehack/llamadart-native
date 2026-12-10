@@ -3,8 +3,10 @@
 #endif
 
 #include "llama_dart_tts_eval_internal.h"
+#include "../tools/tts_cancel_smoke_check.h"
 
 #include "ggml-alloc.h"
+#include "ggml-backend-impl.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 
@@ -112,6 +114,7 @@ struct probe {
   int asks_after_stop = 0;
   int boundaries = 0;
   int non_mul_mat_boundaries = 0;
+  tts_cancel_decode_check check;
 };
 
 bool probe_callback(ggml_tensor *node, bool ask, void *user_data) {
@@ -121,6 +124,9 @@ bool probe_callback(ggml_tensor *node, bool ask, void *user_data) {
   }
   const bool answer =
       llama_dart_tts_eval_answer(&p->chunker, node, ask, p->cancelled);
+  if (p->cancelled) {
+    p->check.observe(node, ask, answer);
+  }
   if (!ask) {
     p->stopped = p->stopped || !answer;
     return answer;
@@ -136,6 +142,8 @@ bool probe_callback(ggml_tensor *node, bool ask, void *user_data) {
 
 struct scheduled_graph {
   ggml_backend_t backend = nullptr;
+  ggml_backend_t other_backend = nullptr;
+  ggml_backend_buffer_type other_buft = {};
   ggml_context *weights_ctx = nullptr;
   ggml_backend_buffer_t weights = nullptr;
   ggml_context *graph_ctx = nullptr;
@@ -143,7 +151,7 @@ struct scheduled_graph {
   ggml_tensor *output = nullptr;
   ggml_backend_sched_t sched = nullptr;
 
-  scheduled_graph() {
+  explicit scheduled_graph(bool split_per_layer = false) {
     ggml_backend_load_all();
     backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     assert(backend != nullptr);
@@ -185,7 +193,17 @@ struct scheduled_graph {
     ggml_build_forward_expand(graph, output);
     assert(ggml_graph_n_nodes(graph) == 3 * kLayers);
 
-    sched = ggml_backend_sched_new(&backend, nullptr, 1,
+    if (split_per_layer) {
+      other_backend =
+          ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+      assert(other_backend != nullptr);
+    }
+    ggml_backend_t backends[] = {backend, other_backend};
+    ggml_backend_buffer_type_t bufts[] = {
+        ggml_backend_get_default_buffer_type(backend), &other_buft};
+    // The scheduler folds backends that share a buffer type into one split.
+    other_buft = *bufts[0];
+    sched = ggml_backend_sched_new(backends, bufts, split_per_layer ? 2 : 1,
                                    GGML_DEFAULT_GRAPH_SIZE, false, false);
     assert(sched != nullptr);
   }
@@ -196,6 +214,9 @@ struct scheduled_graph {
     ggml_backend_buffer_free(weights);
     ggml_free(weights_ctx);
     ggml_backend_free(backend);
+    if (other_backend != nullptr) {
+      ggml_backend_free(other_backend);
+    }
   }
 
   static void fill(ggml_tensor *tensor, int seed) {
@@ -212,6 +233,17 @@ struct scheduled_graph {
     ggml_backend_sched_reset(sched);
     ggml_backend_sched_set_eval_callback(sched, p ? probe_callback : nullptr,
                                          p);
+    if (other_backend != nullptr) {
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        ggml_backend_sched_set_tensor_backend(
+            sched, ggml_graph_node(graph, i),
+            (i / 3) % 2 == 0 ? backend : other_backend);
+      }
+      // graph_compute alone would drop the assignments above.
+      if (!ggml_backend_sched_alloc_graph(sched, graph)) {
+        return GGML_STATUS_ALLOC_FAILED;
+      }
+    }
     return ggml_backend_sched_graph_compute(sched, graph);
   }
 
@@ -261,6 +293,41 @@ void test_early_cancel_runs_to_first_boundary(scheduled_graph &g) {
   assert(p.asks_after_stop == 0);
 }
 
+// A GPU backend that lacks an op of the graph leaves it to the CPU, which cuts
+// the graph into scheduler splits.
+void test_cancel_across_scheduler_splits() {
+  scheduled_graph g(true);
+  probe p;
+  p.chunker.budget = kSchedulerBudget;
+  p.cancelled = true;
+  assert(g.compute(&p) == GGML_STATUS_SUCCESS);
+  assert(ggml_backend_sched_get_n_splits(g.sched) == kLayers);
+  assert(p.check.broke && !p.check.ran_on);
+  // The budget is first reached in the second split; that split and each later
+  // one then run a single compute node.
+  assert(p.boundaries == kLayers - 1);
+}
+
+void test_cancel_check_rejects_a_decode_that_runs_on(ggml_context *ctx) {
+  ggml_tensor *x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, kDim);
+  ggml_tensor *node = computed(ggml_add(ctx, x, x));
+  ggml_tensor *idle = ggml_add(ctx, x, x);
+
+  tts_cancel_decode_check kept_going;
+  kept_going.observe(node, true, true);
+  kept_going.observe(node, false, true);
+  assert(kept_going.ran_on);
+
+  tts_cancel_decode_check split_ran_on;
+  split_ran_on.observe(node, true, false);
+  split_ran_on.observe(node, true, true);
+  split_ran_on.observe(node, false, false);
+  split_ran_on.observe(idle, true, false);
+  assert(split_ran_on.broke && !split_ran_on.ran_on);
+  split_ran_on.observe(node, true, false);
+  assert(split_ran_on.ran_on);
+}
+
 } // namespace
 
 int main() {
@@ -272,11 +339,14 @@ int main() {
   test_boundaries_follow_budget_and_mul_mat(ctx);
   test_cancel_waits_for_first_boundary(ctx);
   test_cancel_flag_latches();
+  test_cancel_check_rejects_a_decode_that_runs_on(ctx);
   ggml_free(ctx);
 
   scheduled_graph graph;
   test_chunked_compute_matches_unchunked(graph);
   test_cancel_stops_at_chunk_boundary(graph);
   test_early_cancel_runs_to_first_boundary(graph);
+  assert(graph.compute(nullptr) == GGML_STATUS_SUCCESS);
+  test_cancel_across_scheduler_splits();
   return 0;
 }
