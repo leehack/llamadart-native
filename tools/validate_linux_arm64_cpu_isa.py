@@ -91,6 +91,21 @@ def variant_spec(name: str) -> tuple[str, tuple[str, ...]]:
     raise ValueError(f"Unknown Linux arm64 CPU variant: {name}")
 
 
+def validate_bundle_inventory(directory: Path) -> None:
+    expected = {"libggml-cpu.so", *build.linux_arm64_cpu_variant_libs()}
+    present = {
+        library.name for library in directory.glob("libggml-cpu-*.so") if library.is_file()
+    }
+    if (directory / "libggml-cpu.so").is_file():
+        present.add("libggml-cpu.so")
+    errors = [
+        *(f"Missing CPU module: {name}" for name in sorted(expected - present)),
+        *(f"Unexpected CPU module: {name}" for name in sorted(present - expected)),
+    ]
+    if errors:
+        raise ValueError("\n".join(errors))
+
+
 def allowed_families(march: str, features: tuple[str, ...]) -> tuple[set[str], set[str]]:
     """The families a variant declares, and every family it may contain."""
     match = MARCH.fullmatch(march)
@@ -236,9 +251,16 @@ def main() -> int:
         required=True,
         choices=[BASELINE, *(name for name, _march, _features in build.LINUX_ARM64_CPU_VARIANTS)],
     )
+    parser.add_argument(
+        "--check-bundle-inventory",
+        action="store_true",
+        help="Require the library's directory to contain exactly the shipped CPU modules",
+    )
     parser.add_argument("library", type=Path)
     args = parser.parse_args()
     try:
+        if args.check_bundle_inventory:
+            validate_bundle_inventory(args.library.parent)
         symbols = subprocess.check_output([args.readelf, "--dyn-syms", "--wide", str(args.library)], text=True)
         flag_address = lse_flag_address(
             subprocess.check_output([args.readelf, "--syms", "--wide", str(args.library)], text=True)

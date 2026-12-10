@@ -20,15 +20,17 @@ READELF="${READELF:-llvm-readelf}"
 CC="${CC:-aarch64-linux-gnu-gcc}"
 
 audit() {
+  local variant="$1" build_dir="$2" lib="$3"
+  shift 3
   python3 "$ROOT/tools/validate_linux_arm64_cpu_isa.py" \
     --objdump "$OBJDUMP" --readelf "$READELF" \
     --llama-source "$ROOT/third_party/llama.cpp" \
-    --kleidiai-source "$ROOT/build/$2/_deps/kleidiai-src" \
-    --variant "$1" "$BUNDLE/$3"
+    --kleidiai-source "$ROOT/build/$build_dir/_deps/kleidiai-src" \
+    --variant "$variant" "$@" "$BUNDLE/$lib"
 }
 
 python3 "$ROOT/tools/llama_cpp_patches.py" check-linux-arm64-cpu --dir "$BUNDLE"
-audit baseline linux-arm64-full libggml-cpu.so
+audit baseline linux-arm64-full libggml-cpu.so --check-bundle-inventory
 variant_list="$(python3 "$ROOT/tools/build.py" list --linux-arm64-cpu-variant-libs)"
 if [ -z "$variant_list" ]; then
   echo "tools/build.py listed no Linux arm64 CPU variants" >&2
@@ -51,16 +53,25 @@ qemu_args=()
 if [ -n "${QEMU_SYSROOT:-}" ]; then
   qemu_args=(-L "$QEMU_SYSROOT")
 fi
-# cortex-a53/a72: ARMv8.0. neoverse-n1: DOTPROD+FP16, no I8MM.
-# neoverse-v1/n2: I8MM (with SVE, which no shipped variant uses).
-while read -r cpu expected; do
+run_smoke() {
+  local cpu="$1" module_dir="$2" expected="$3"
   echo "== qemu-aarch64 -cpu $cpu: expect $expected"
   qemu-aarch64 -cpu "$cpu" "${qemu_args[@]}" -E LD_LIBRARY_PATH="$BUNDLE" \
-    "$work/smoke" "$BUNDLE" "$expected" < /dev/null
+    "$work/smoke" "$module_dir" "$expected" < /dev/null
+}
+
+# cortex-a53/a72: ARMv8.0. neoverse-n1: DOTPROD+FP16, no I8MM.
+# neoverse-v1/n2: DOTPROD+FP16+I8MM, still selects the ARMv8.2 module.
+while read -r cpu expected; do
+  run_smoke "$cpu" "$BUNDLE" "$expected"
 done <<'EOF'
 cortex-a53 libggml-cpu.so
 cortex-a72 libggml-cpu.so
 neoverse-n1 libggml-cpu-linux_armv8.2_2.so
-neoverse-v1 libggml-cpu-linux_armv8.6_1.so
-neoverse-n2 libggml-cpu-linux_armv8.6_1.so
+neoverse-v1 libggml-cpu-linux_armv8.2_2.so
+neoverse-n2 libggml-cpu-linux_armv8.2_2.so
 EOF
+
+mkdir "$work/baseline-only"
+ln -s "$BUNDLE/libggml-cpu.so" "$work/baseline-only/libggml-cpu.so"
+run_smoke neoverse-n2 "$work/baseline-only" libggml-cpu.so
