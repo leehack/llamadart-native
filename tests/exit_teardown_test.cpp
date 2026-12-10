@@ -1202,7 +1202,7 @@ int test_model_asr_step_sync(const char *path) {
   llama_context *ctx = fixture.context;
   llama_set_n_threads(ctx, 1, 1);
   // The performance counters report a floor of one evaluated row.
-  constexpr int32_t rows = 2;
+  static constexpr int32_t rows = 2;
   const std::vector<float> embedding(
       rows * llama_model_n_embd_inp(fixture.model), 0.25f);
   const size_t chunk = llama_dart_asr_stream_step_samples(

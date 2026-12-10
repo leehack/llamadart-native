@@ -914,9 +914,12 @@ if (LLAMADART_BUILD_TESTS)
         "GGUF model for the exit teardown tests instead of the generated one")
     set(LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ "" CACHE FILEPATH
         "GGUF multimodal projector of that model for the mtmd exit teardown tests")
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if (GGML_BACKEND_DL)
         target_compile_definitions(llamadart_exit_teardown_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_exit_teardown_test ggml-cpu)
+    endif()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(llamadart_owner_api_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
         target_compile_definitions(llamadart_owner_reentrancy_test PRIVATE

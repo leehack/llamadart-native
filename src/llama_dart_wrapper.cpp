@@ -5219,12 +5219,6 @@ LLAMADART_API enum llama_dart_asr_stream_status llama_dart_asr_stream_get_info(
 
 // Opens the audio stream and its sampler, and clears the sequence.
 static bool llama_dart_asr_begin(llama_dart_asr_stream *stream) {
-#if defined(LLAMADART_TESTING)
-  // The capability fixture has no upstream audio stream to open.
-  if (llama_dart_asr_is_test_projector(stream->mtmd)) {
-    return false;
-  }
-#endif
   mtmd_audio_stream_params params = mtmd_audio_stream_params_default();
   params.prompt = stream->prompt.empty() ? nullptr : stream->prompt.data();
   params.n_prompt = stream->prompt.size();
@@ -5292,6 +5286,14 @@ static llama_dart_asr_stream *llama_dart_asr_stream_init_impl(
     report(probe.status);
     return nullptr;
   }
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_asr_is_test_projector(mtmd)) {
+    GGML_ASSERT(probe.prompt.empty() &&
+                "the ASR probe fixture cannot supply prompt logit bias");
+    report(LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR);
+    return nullptr;
+  }
+#endif
   auto stream = std::make_unique<llama_dart_asr_stream>(
       capacity, llama_dart_asr_stream_step_samples(probe.mode));
   stream->llama = llama;
