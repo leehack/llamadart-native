@@ -4897,9 +4897,21 @@ struct llama_dart_asr_stream {
 
 #if defined(LLAMADART_TESTING)
 static thread_local const llama_dart_asr_test_hooks *asr_test_hooks = nullptr;
+static thread_local llama_dart_asr_test_projector *asr_test_projector = nullptr;
 
 void llama_dart_test_asr_set_hooks(const llama_dart_asr_test_hooks *hooks) {
   asr_test_hooks = hooks;
+}
+
+mtmd_context *
+llama_dart_test_asr_set_projector(llama_dart_asr_test_projector *projector) {
+  asr_test_projector = projector;
+  return reinterpret_cast<mtmd_context *>(projector);
+}
+
+static bool llama_dart_asr_is_test_projector(const mtmd_context *mtmd) {
+  return asr_test_projector != nullptr &&
+         static_cast<const void *>(asr_test_projector) == mtmd;
 }
 
 llama_dart_asr_stream *
@@ -5055,16 +5067,31 @@ struct llama_dart_asr_probe {
 };
 
 // What the loaded model can do: the refusals shared by get_info and init.
-static llama_dart_asr_probe
-llama_dart_asr_probe_model(const llama_context *llama, const mtmd_context *mtmd,
-                           uint32_t accepted_modes) {
+static llama_dart_asr_probe llama_dart_asr_probe_model_impl(
+    const llama_context *llama, const mtmd_context *mtmd,
+    uint32_t accepted_modes) {
   llama_dart_asr_probe probe;
   const llama_model *model = llama_get_model(llama);
+#if defined(LLAMADART_TESTING)
+  const bool test_projector = llama_dart_asr_is_test_projector(mtmd);
+  mtmd_helper_cap cap{};
+  if (test_projector) {
+    cap.audio_stream = true;
+  } else {
+    cap = mtmd_helper_get_capabilities(model, mtmd);
+  }
+#else
   const mtmd_helper_cap cap = mtmd_helper_get_capabilities(model, mtmd);
+#endif
   const bool has_asr_template =
       llama_model_chat_template(model, "asr") != nullptr;
+  const bool supports_audio_stream =
+#if defined(LLAMADART_TESTING)
+      test_projector ||
+#endif
+      mtmd_support_audio_stream(mtmd);
   const llama_dart_asr_stream_mode mode = llama_dart_asr_stream_classify(
-      mtmd_support_audio_stream(mtmd) && cap.audio_stream, cap.chat,
+      supports_audio_stream && cap.audio_stream, cap.chat,
       has_asr_template);
   if (mode == LLAMA_DART_ASR_STREAM_MODE_NONE) {
     probe.reason = cap.audio_stream
@@ -5078,11 +5105,21 @@ llama_dart_asr_probe_model(const llama_context *llama, const mtmd_context *mtmd,
     probe.reason = "the live transcription mode is not in accepted_modes";
     return probe;
   }
-  if (mtmd_get_audio_sample_rate(mtmd) != llama_dart_asr_stream_sample_rate) {
+  const int32_t sample_rate =
+#if defined(LLAMADART_TESTING)
+      test_projector ? llama_dart_asr_stream_sample_rate :
+#endif
+      mtmd_get_audio_sample_rate(mtmd);
+  if (sample_rate != llama_dart_asr_stream_sample_rate) {
     probe.reason = "live transcription takes 16 kHz audio";
     return probe;
   }
-  if (mtmd_decode_use_mrope(mtmd)) {
+  const bool mrope =
+#if defined(LLAMADART_TESTING)
+      test_projector ? asr_test_projector->mrope :
+#endif
+      mtmd_decode_use_mrope(mtmd);
+  if (mrope) {
     probe.reason = "live transcription does not drive M-RoPE decoders";
     return probe;
   }
@@ -5113,6 +5150,18 @@ llama_dart_asr_probe_model(const llama_context *llama, const mtmd_context *mtmd,
     return probe;
   }
   probe.status = LLAMA_DART_ASR_STREAM_STATUS_OK;
+  return probe;
+}
+
+static llama_dart_asr_probe
+llama_dart_asr_probe_model(const llama_context *llama, const mtmd_context *mtmd,
+                          uint32_t accepted_modes) {
+  auto probe = llama_dart_asr_probe_model_impl(llama, mtmd, accepted_modes);
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_asr_is_test_projector(mtmd)) {
+    asr_test_projector->probe_reason = probe.reason;
+  }
+#endif
   return probe;
 }
 
@@ -5158,6 +5207,12 @@ LLAMADART_API enum llama_dart_asr_stream_status llama_dart_asr_stream_get_info(
 
 // Opens the audio stream and its sampler, and clears the sequence.
 static bool llama_dart_asr_begin(llama_dart_asr_stream *stream) {
+#if defined(LLAMADART_TESTING)
+  // The capability fixture has no upstream audio stream to open.
+  if (llama_dart_asr_is_test_projector(stream->mtmd)) {
+    return false;
+  }
+#endif
   mtmd_audio_stream_params params = mtmd_audio_stream_params_default();
   params.prompt = stream->prompt.empty() ? nullptr : stream->prompt.data();
   params.n_prompt = stream->prompt.size();

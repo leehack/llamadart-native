@@ -1160,6 +1160,41 @@ model_fixture load_model(const char *path, model_options options = {}) {
   return fixture;
 }
 
+int test_model_asr_mrope_refusal(const char *path) {
+  model_options options;
+  options.cpu_only = true;
+  const auto fixture = load_model(path, options);
+  const int32_t tracked_before = llama_dart_exit_tracked_count();
+  llama_dart_asr_test_projector projector;
+  auto *mtmd = llama_dart_test_asr_set_projector(&projector);
+  const uint32_t modes = llama_dart_asr_stream_supported_modes();
+  llama_dart_asr_stream_info info{};
+  info.struct_size = sizeof(info);
+  assert(llama_dart_asr_stream_get_info(fixture.context, mtmd, modes, &info) ==
+         LLAMA_DART_ASR_STREAM_STATUS_OK);
+  assert(info.mode == LLAMA_DART_ASR_STREAM_MODE_TOKEN_DELAY);
+  assert(projector.probe_reason.empty());
+
+  projector.mrope = true;
+  constexpr const char *reason = "live transcription does not drive M-RoPE decoders";
+  assert(llama_dart_asr_stream_get_info(fixture.context, mtmd, modes, &info) ==
+         LLAMA_DART_ASR_STREAM_STATUS_UNSUPPORTED);
+  assert(projector.probe_reason == reason);
+
+  projector.probe_reason.clear();
+  auto status = LLAMA_DART_ASR_STREAM_STATUS_OK;
+  assert(llama_dart_asr_stream_init(fixture.context, mtmd, modes, nullptr,
+                                    &status) == nullptr);
+  assert(status == LLAMA_DART_ASR_STREAM_STATUS_UNSUPPORTED);
+  assert(projector.probe_reason == reason);
+  assert(llama_dart_exit_tracked_count() == tracked_before);
+
+  llama_dart_test_asr_set_projector(nullptr);
+  llama_dart_exit_free(fixture.context);
+  llama_dart_exit_free(fixture.model);
+  return 0;
+}
+
 #if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
 int test_model_tts_context_info(const char *without_template,
                                 const char *with_template) {
@@ -4737,6 +4772,9 @@ int main(int argc, char **argv) {
     }
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
+    }
+    if (scenario == "model-asr-mrope-refusal") {
+      return test_model_asr_mrope_refusal(first);
     }
     if (scenario == "make-short-vocabulary-model") {
       return make_model(first, false, true, false, false, {}, 255);

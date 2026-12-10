@@ -5,7 +5,13 @@
 #include "llama_dart_wrapper.h"
 
 #include <limits>
+#include <string>
 #include <string_view>
+
+struct llama_dart_asr_test_projector {
+  bool mrope = false;
+  std::string probe_reason;
+};
 
 struct llama_dart_asr_test_hooks {
   void *data = nullptr;
@@ -31,6 +37,8 @@ extern "C" {
 // The calling thread borrows the hooks until they are cleared.
 LLAMADART_API void
 llama_dart_test_asr_set_hooks(const llama_dart_asr_test_hooks *hooks);
+LLAMADART_API mtmd_context *
+llama_dart_test_asr_set_projector(llama_dart_asr_test_projector *projector);
 LLAMADART_API llama_dart_asr_stream *
 llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input);
 #if LLAMADART_HAS_BATCH_EXT
