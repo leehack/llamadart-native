@@ -595,6 +595,36 @@ jobs:
           llamadart_asr_stream_smoke
       - name: Run wrapper contract tests
         run: ctest --test-dir build/wrapper-contract --output-on-failure
+      - name: Leak-check speculative sessions
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=0
+          LSAN_OPTIONS: exitcode=23:print_suppressions=0
+        run: |
+          cmake -S . -B build/speculative-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMADART_BUILD_TESTS=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=address,leak -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,leak -fno-omit-frame-pointer" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,leak" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,leak"
+          cmake --build build/speculative-asan --target \
+            llamadart_speculative_api_test llamadart_exit_teardown_test ggml-cpu --parallel 4
+          selection='^llamadart_(speculative_|exit_teardown_make-|make-shared-mtp-|exit_teardown_model-speculative-draft-bias$)'
+          listed=$(ctest --test-dir build/speculative-asan -N -R "$selection")
+          for expected in \
+            llamadart_speculative_api_test \
+            llamadart_speculative_draft_bias \
+            llamadart_speculative_draft_bias_short_vocab \
+            llamadart_speculative_mtp_draft_bias \
+            llamadart_exit_teardown_model-speculative-draft-bias; do
+            if ! grep -Eq "Test +#[0-9]+: ${expected}$" <<<"$listed"; then
+              echo "Missing sanitizer test: $expected" >&2
+              exit 1
+            fi
+          done
+          ctest --test-dir build/speculative-asan -R "$selection" \
+            --timeout 300 --output-on-failure --no-tests=error
       - name: Run OpenMP threadpool contract tests
         run: |
           cmake -S . -B build/threadpool-openmp -G Ninja -DCMAKE_BUILD_TYPE=Debug \
