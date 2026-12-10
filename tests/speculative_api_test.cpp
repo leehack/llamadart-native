@@ -690,11 +690,12 @@ static void test_mtp_recurrent_rollback_types(const char *target_path,
             "MTP-family qualification)");
 }
 
-static llama_model *load_cpu_model(const char *path, bool load_mtp = false) {
+static llama_model *load_bias_model(const char *path, bool load_mtp = false,
+                                   ggml_backend_dev_t gpu = nullptr) {
   auto model_params = llama_model_default_params();
-  static ggml_backend_dev_t devices[] = {nullptr};
+  ggml_backend_dev_t devices[] = {gpu, nullptr};
   model_params.devices = devices;
-  model_params.n_gpu_layers = 0;
+  model_params.n_gpu_layers = gpu == nullptr ? 0 : 99;
   model_params.load_mtp = load_mtp;
   auto *model = llama_model_load_from_file(path, model_params);
   assert(model != nullptr);
@@ -715,12 +716,15 @@ struct draft_bias_case {
   bool backend_sampling = false;
   std::vector<llama_logit_bias> biases;
   bool ignore_eos = false;
+  bool supports_logit_sampler = true;
+  int32_t max_tokens = 1;
+  llama_token favored_token = LLAMA_TOKEN_NULL;
+  llama_token natural_token = LLAMA_TOKEN_NULL;
 };
 
-// Ingests a short prompt into a fresh target and returns the first drafted
-// token, or LLAMA_TOKEN_NULL when the draft is empty.
-static llama_token first_draft(llama_model *model, llama_model *draft_model,
-                               const draft_bias_case &config) {
+static std::vector<llama_token> draft_with_bias(llama_model *model,
+                                               llama_model *draft_model,
+                                               const draft_bias_case &config) {
   const auto params = draft_bias_context_params();
   auto *target = llama_init_from_model(model, params);
   assert(target != nullptr);
@@ -733,6 +737,9 @@ static llama_token first_draft(llama_model *model, llama_model *draft_model,
       config.biases.data(), static_cast<int32_t>(config.biases.size()),
       config.ignore_eos);
   assert(speculative != nullptr);
+  assert((speculative->draft_sampler_chain != nullptr) ==
+         (config.supports_logit_sampler &&
+          (!config.biases.empty() || config.ignore_eos)));
 
   std::vector<llama_token> prompt = {1, 3, 4, 5};
   auto batch = llama_batch_init(static_cast<int32_t>(prompt.size()), 0, 1);
@@ -749,17 +756,19 @@ static llama_token first_draft(llama_model *model, llama_model *draft_model,
   llama_batch_free(batch);
   assert(llama_dart_speculative_begin(speculative, 0, prompt.data(),
                                       static_cast<int32_t>(prompt.size())));
-  llama_token drafted = LLAMA_TOKEN_NULL;
+  std::vector<llama_token> drafted(config.max_tokens);
   const int32_t count = llama_dart_speculative_draft(
       speculative, 0, static_cast<llama_pos>(prompt.size()), 6, prompt.data(),
-      static_cast<int32_t>(prompt.size()), 1, &drafted, 1);
-  assert(count == 0 || count == 1);
-  if (count == 1) {
+      static_cast<int32_t>(prompt.size()), config.max_tokens, drafted.data(),
+      config.max_tokens);
+  assert(count >= 0 && count <= config.max_tokens);
+  drafted.resize(static_cast<size_t>(count));
+  if (count > 0) {
     llama_dart_speculative_accept(speculative, 0, 0);
   }
   llama_dart_speculative_free(speculative);
   llama_free(target);
-  return count == 1 ? drafted : LLAMA_TOKEN_NULL;
+  return drafted;
 }
 
 // Biases reach the logits that a draft model's drafter samples: a strong
@@ -771,13 +780,23 @@ static void expect_draft_logit_bias(llama_model *model, llama_model *draft_model
   const auto with = [&](std::vector<llama_logit_bias> biases, bool ignore_eos) {
     config.biases = std::move(biases);
     config.ignore_eos = ignore_eos;
-    return first_draft(model, draft_model, config);
+    const auto drafted = draft_with_bias(model, draft_model, config);
+    if (drafted.empty()) {
+      return LLAMA_TOKEN_NULL;
+    }
+    assert(drafted.size() > 1 || config.max_tokens == 1);
+    return drafted.front();
   };
   const llama_token natural = with({}, false);
   assert(natural != LLAMA_TOKEN_NULL);
   assert(std::find(eog.begin(), eog.end(), natural) == eog.end());
+  assert(config.natural_token == LLAMA_TOKEN_NULL ||
+         natural == config.natural_token);
 
-  const llama_token favored = natural == 7 ? 8 : 7;
+  const llama_token favored = config.favored_token != LLAMA_TOKEN_NULL
+                                  ? config.favored_token
+                                  : natural == 7 ? 8 : 7;
+  assert(natural != favored);
   assert(with({{favored, 1000.0f}}, false) == favored);
 
   const llama_token replacement = with({{natural, -INFINITY}}, false);
@@ -908,7 +927,7 @@ static void test_ngram_draft_suppression(llama_model *model, llama_token eog) {
 
 static void test_draft_bias(const char *eog_model_path) {
   llama_backend_init();
-  auto *model = load_cpu_model(eog_model_path);
+  auto *model = load_bias_model(eog_model_path);
   const auto *vocab = llama_model_get_vocab(model);
   std::vector<llama_token> eog;
   for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
@@ -930,8 +949,8 @@ static void test_draft_bias(const char *eog_model_path) {
 static void test_draft_bias_short_vocab(const char *target_path,
                                         const char *draft_path) {
   llama_backend_init();
-  auto *model = load_cpu_model(target_path);
-  auto *draft_model = load_cpu_model(draft_path);
+  auto *model = load_bias_model(target_path);
+  auto *draft_model = load_bias_model(draft_path);
   const auto vocab_size = [](const llama_model *m) {
     return llama_vocab_n_tokens(llama_model_get_vocab(m));
   };
@@ -956,10 +975,18 @@ static void test_draft_bias_short_vocab(const char *target_path,
   llama_backend_free();
 }
 
-static void test_mtp_draft_bias(const char *target_path, const char *mtp_path) {
+static void test_mtp_draft_bias(const char *target_path, const char *mtp_path,
+                                bool metal = false) {
   llama_backend_init();
-  auto *model = load_cpu_model(target_path);
-  auto *draft_model = load_cpu_model(mtp_path, true);
+  ggml_backend_dev_t gpu = nullptr;
+  if (metal) {
+    const auto backend = ggml_backend_reg_by_name("MTL");
+    assert(backend != nullptr && ggml_backend_reg_dev_count(backend) > 0);
+    gpu = ggml_backend_reg_dev_get(backend, 0);
+    assert(gpu != nullptr);
+  }
+  auto *model = load_bias_model(target_path, false, gpu);
+  auto *draft_model = load_bias_model(mtp_path, true, gpu);
   const auto *vocab = llama_model_get_vocab(model);
   std::vector<llama_token> eog;
   for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
@@ -976,10 +1003,69 @@ static void test_mtp_draft_bias(const char *target_path, const char *mtp_path) {
   llama_model_free(draft_model);
   llama_model_free(model);
   llama_backend_free();
-  std::puts("MTP draft biases passed");
+  std::puts(metal ? "MTP draft biases passed on Metal"
+                  : "MTP draft biases passed on CPU");
+}
+
+static void test_arch_draft_bias(const char *type, const char *target_path,
+                                 const char *draft_path) {
+  llama_backend_init();
+  auto *model = load_bias_model(target_path);
+  auto *draft_model = load_bias_model(draft_path);
+  const auto *vocab = llama_model_get_vocab(model);
+  const llama_token eos = llama_vocab_eos(vocab);
+  assert(llama_vocab_is_eog(vocab, eos));
+
+  draft_bias_case config;
+  config.type_names = type;
+  config.max_tokens = 4;
+  // Both IDs are mapped by d2t beyond the 64 rows in the reduced head.
+  config.favored_token = 197;
+  config.natural_token = 192;
+  config.supports_logit_sampler = std::strcmp(type, "draft-dflash2") != 0 &&
+                                  std::strcmp(type, "draft-lilicorr") != 0;
+  for (const bool backend_sampling : {false, true}) {
+    config.backend_sampling = backend_sampling;
+    if (config.supports_logit_sampler) {
+      expect_draft_logit_bias(model, draft_model, config, {eos});
+      continue;
+    }
+    config.biases.clear();
+    config.ignore_eos = false;
+    const auto natural = draft_with_bias(model, draft_model, config);
+    assert(natural.size() > 1 && natural.front() == eos);
+    config.biases = {{config.favored_token, 1000.0f}};
+    assert(draft_with_bias(model, draft_model, config) == natural);
+    config.biases = {{eos, -INFINITY}};
+    assert(draft_with_bias(model, draft_model, config).empty());
+    config.biases.clear();
+    config.ignore_eos = true;
+    assert(draft_with_bias(model, draft_model, config).empty());
+  }
+
+  llama_model_free(draft_model);
+  llama_model_free(model);
+  llama_backend_free();
+  std::printf("%s draft biases passed\n", type);
 }
 
 int main(int argc, char **argv) {
+  if (argc == 5 && std::strcmp(argv[1], "--draft-bias-arch") == 0) {
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+    assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+    test_arch_draft_bias(argv[2], argv[3], argv[4]);
+    return 0;
+  }
+  if ((argc == 4 || argc == 5) &&
+      std::strcmp(argv[1], "--draft-bias-shared-mtp") == 0) {
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+    assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+    assert(argc == 4 || std::strcmp(argv[4], "--gpu") == 0);
+    test_mtp_draft_bias(argv[2], argv[3], argc == 5);
+    return 0;
+  }
   if (argc == 4 && std::strcmp(argv[1], "--draft-bias-short-vocab") == 0) {
 #if defined(LLAMADART_TEST_CPU_BACKEND)
     assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
