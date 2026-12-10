@@ -1195,6 +1195,86 @@ int test_model_asr_mrope_refusal(const char *path) {
   return 0;
 }
 
+int test_model_asr_step_sync(const char *path) {
+  model_options options;
+  options.cpu_only = true;
+  const auto fixture = load_model(path, options);
+  llama_context *ctx = fixture.context;
+  llama_set_n_threads(ctx, 1, 1);
+  // The performance counters report a floor of one evaluated row.
+  constexpr int32_t rows = 2;
+  const std::vector<float> embedding(
+      rows * llama_model_n_embd_inp(fixture.model), 0.25f);
+  const size_t chunk = llama_dart_asr_stream_step_samples(
+      LLAMA_DART_ASR_STREAM_MODE_PROMPTED_CHUNKS);
+  const std::vector<float> audio(2 * chunk, 0.25f);
+
+  for (bool throw_after_decode : {false, true}) {
+    struct observations {
+      llama_context *ctx;
+      bool throw_after_decode;
+      bool decoded = false;
+      bool synchronized = false;
+      int32_t prompt_evals_before_sync = 0;
+    } observed{ctx, throw_after_decode};
+    const llama_dart_asr_test_input input{
+        &observed,
+        [](void *, const float *, size_t) { return 0; },
+        [](void *) { return 0; },
+        [](void *) { return rows; },
+        embedding.data(),
+        false,
+        [](void *data) {
+          auto &state = *static_cast<observations *>(data);
+          assert(llama_dart_test_exit_in_flight_calls() == 1);
+          assert(llama_memory_seq_pos_max(llama_get_memory(state.ctx), 0) ==
+                 rows - 1);
+          state.decoded = true;
+          state.prompt_evals_before_sync =
+              llama_perf_context(state.ctx).n_p_eval;
+          if (state.throw_after_decode) {
+            throw std::runtime_error("injected ASR decode exception");
+          }
+        },
+        [](void *data) {
+          auto &state = *static_cast<observations *>(data);
+          assert(state.decoded && !state.synchronized);
+          assert(llama_dart_test_exit_in_flight_calls() == 1);
+          assert(llama_perf_context(state.ctx).n_p_eval >
+                 state.prompt_evals_before_sync);
+          state.synchronized = true;
+        },
+    };
+    auto *stream = llama_dart_test_asr_input_stream(&input, ctx);
+    size_t accepted = 0;
+    assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size(),
+                                      &accepted) == LLAMA_DART_ASR_STREAM_STATUS_OK);
+    assert(accepted == audio.size());
+    llama_dart_asr_stream_progress progress{};
+    progress.struct_size = sizeof(progress);
+    const auto status = llama_dart_asr_stream_step(stream, &progress);
+    assert(observed.decoded && observed.synchronized);
+    assert(llama_dart_test_exit_in_flight_calls() == 0);
+    if (throw_after_decode) {
+      assert(status == LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR);
+      assert(std::strstr(llama_dart_asr_stream_last_error(stream),
+                         "injected ASR decode exception") != nullptr);
+      assert(llama_memory_seq_pos_max(llama_get_memory(ctx), 0) == -1);
+      assert(llama_dart_asr_stream_step(stream, &progress) ==
+             LLAMA_DART_ASR_STREAM_STATUS_INVALID_STATE);
+      assert(progress.state == LLAMA_DART_ASR_STREAM_STATE_FAILED);
+      assert(progress.samples_buffered == 0);
+    } else {
+      assert(status == LLAMA_DART_ASR_STREAM_STATUS_OK);
+      assert(progress.tokens_sampled == 1);
+    }
+    llama_dart_asr_stream_free(stream);
+  }
+  llama_dart_exit_free(ctx);
+  llama_dart_exit_free(fixture.model);
+  return 0;
+}
+
 #if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
 int test_model_tts_context_info(const char *without_template,
                                 const char *with_template) {
@@ -4775,6 +4855,9 @@ int main(int argc, char **argv) {
     }
     if (scenario == "model-asr-mrope-refusal") {
       return test_model_asr_mrope_refusal(first);
+    }
+    if (scenario == "model-asr-step-sync") {
+      return test_model_asr_step_sync(first);
     }
     if (scenario == "make-short-vocabulary-model") {
       return make_model(first, false, true, false, false, {}, 255);

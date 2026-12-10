@@ -1916,6 +1916,12 @@ LLAMADART_API void llama_dart_exit_set_wait_ms(int32_t wait_ms) {
 LLAMADART_API bool llama_dart_test_exit_teardown_started() {
   return llama_dart_exit_state().torn_down.load();
 }
+
+LLAMADART_API int32_t llama_dart_test_exit_in_flight_calls() {
+  auto &registry = llama_dart_exit_state();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  return registry.calls;
+}
 #endif
 
 LLAMADART_API void llama_dart_exit_teardown(void) {
@@ -4915,12 +4921,18 @@ static bool llama_dart_asr_is_test_projector(const mtmd_context *mtmd) {
 }
 
 llama_dart_asr_stream *
-llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input) {
+llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input,
+                                llama_context *ctx) {
   const auto mode = LLAMA_DART_ASR_STREAM_MODE_PROMPTED_CHUNKS;
   auto stream = std::make_unique<llama_dart_asr_stream>(
       3 * llama_dart_asr_stream_step_samples(mode),
       llama_dart_asr_stream_step_samples(mode));
   stream->test_input = *input;
+  if (ctx != nullptr) {
+    stream->llama = ctx;
+    stream->sampler = llama_sampler_init_greedy();
+    stream->sequence_started = true;
+  }
   return stream.release();
 }
 #endif
@@ -5573,7 +5585,11 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
     break;
   }
 
-  if (mtmd_audio_stream_is_seq_start(stream->upstream)) {
+  if (
+#if defined(LLAMADART_TESTING)
+      stream->upstream != nullptr &&
+#endif
+      mtmd_audio_stream_is_seq_start(stream->upstream)) {
     llama_memory_seq_rm(llama_get_memory(stream->llama), stream->sequence_id, 0,
                         -1);
     stream->n_past = 0;
@@ -5608,21 +5624,36 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
   }
 
   auto decode = llama_dart_asr_prepare_decode(stream, rows);
+  const auto synchronize = [stream] {
+    llama_synchronize(stream->llama);
+#if defined(LLAMADART_TESTING)
+    if (stream->test_input.after_synchronize != nullptr) {
+      stream->test_input.after_synchronize(stream->test_input.data);
+    }
+#endif
+  };
   int32_t decoded = 0;
   llama_token sampled = LLAMA_TOKEN_NULL;
+  // Keep decode and sampling under the step's exit guard through sync.
+  // The outer ASR barrier needs the original exception to fail the session.
   try {
     decoded = decode();
+#if defined(LLAMADART_TESTING)
+    if (stream->test_input.after_decode != nullptr) {
+      stream->test_input.after_decode(stream->test_input.data);
+    }
+#endif
     if (decoded == 0) {
       sampled = llama_sampler_sample(stream->sampler, stream->llama, -1);
     }
   } catch (...) {
     try {
-      llama_synchronize(stream->llama);
+      synchronize();
     } catch (...) {
     }
     throw;
   }
-  llama_synchronize(stream->llama);
+  synchronize();
   if (decoded == 1) {
     return done(llama_dart_asr_end(
         stream, LLAMA_DART_ASR_STREAM_STATE_FINISHED,
