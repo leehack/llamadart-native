@@ -292,6 +292,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 //   it.
 // - A model whose adapter failed to load (llama_dart_adapter_lora_init): free
 //   it.
+// - A llama context after llama_dart_set_control_vectors returns
+//   CONTEXT_UNUSABLE: free it. After REJECTED it is unchanged.
 // - Speculative, MTP and n-gram state: free it.
 // - A TTS task: it is FAILED. Free it and the llama context it ran on.
 // - A live ASR session: it is FAILED. Free it and the llama context it ran on.
@@ -744,6 +746,34 @@ LLAMADART_API int32_t llama_dart_context_attach_threadpool(
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
     const char * mmproj_fname, int32_t max_tokens);
 
+enum llama_dart_image_token_budget_status {
+    // Read error or invalid arguments; llama_dart_last_error describes it.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_ERROR = -1,
+    // The projector type, or its metadata, makes mtmd ignore a requested
+    // bound, or the metadata this probe needs is missing or malformed.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_UNSUPPORTED = 0,
+    // mtmd applies every requested bound and accepts the resulting range.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_SUPPORTED = 1,
+    // The projector takes the bounds, but mtmd would reject the range at
+    // init (the maximum ends up below the minimum, counting the projector's
+    // default for an unset bound) or change a value to fit its own limits.
+    LLAMA_DART_IMAGE_TOKEN_BUDGET_OUT_OF_RANGE = 2,
+};
+
+// Capability probe for explicit mtmd_context_params.image_min_tokens and
+// image_max_tokens. A bound <= 0 is unset and keeps the projector's default;
+// at least one must be positive. Reads projector metadata only; does not
+// load weights or initialize a GPU. Returns a
+// llama_dart_image_token_budget_status. It follows mtmd's hparams loading
+// for the pinned llama.cpp (docs/image_token_budget.md lists the projector
+// types), except that Gemma 4 keeps the maximum of 1120 of
+// llama_dart_mtmd_supports_image_token_limit. Some projectors have no
+// default maximum (idefics3, lightonocr): a minimum alone is OUT_OF_RANGE.
+// Like image_max_tokens alone, the budget steers resizing and is not a
+// ceiling on image-chunk tokens. Blocks after exit teardown.
+LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
+    const char * mmproj_fname, int32_t min_tokens, int32_t max_tokens);
+
 // GPU memory fit, API v1. Wraps llama.cpp's common_fit_params, which is not
 // part of libllama's C API, and measures what the fitted parameters need per
 // device. Bindings must check llama_dart_fit_api_version() before use.
@@ -1062,6 +1092,49 @@ LLAMADART_API size_t llama_dart_state_seq_set_data_ext(
 LLAMADART_API struct llama_adapter_lora * llama_dart_adapter_lora_init(
     struct llama_model * model,
     const char * path_lora);
+
+// One GGUF control-vector file and the factor its directions are scaled by.
+struct llama_dart_control_vector {
+    const char * path;
+    float strength;
+};
+
+enum llama_dart_control_vector_status {
+    LLAMA_DART_CONTROL_VECTOR_STATUS_OK = 0,
+    // Nothing was applied: ctx keeps the control vector it had and stays
+    // usable. llama_dart_last_error describes the reason.
+    LLAMA_DART_CONTROL_VECTOR_STATUS_REJECTED = -1,
+    // llama_set_adapter_cvec failed or threw. Do not pass ctx to
+    // llama_dart_set_control_vectors again; free it. At this llama.cpp pin
+    // the control vector is inactive afterwards.
+    LLAMA_DART_CONTROL_VECTOR_STATUS_CONTEXT_UNUSABLE = -2,
+};
+
+// Replaces the control vector of ctx with the sum of the given files, each
+// scaled by its strength, over layers [layer_start, layer_end] (inclusive,
+// 1-based). Layers that no file names are set to zero, so no direction of an
+// earlier call stays active. n_vectors == 0 disables the control vector and
+// ignores the range. layer_start <= 0 means 1 and layer_end <= 0 means
+// llama_model_n_layer. llama.cpp steers layers 1 .. n_layer - 1: a direction
+// for layer n_layer loads and has no effect.
+// REJECTED: ctx is NULL; vectors is NULL with n_vectors > 0; a path is NULL
+// or empty; a strength is not finite; the model has fewer than 2 layers; the
+// range is not 1 <= start <= end <= n_layer with start <= n_layer - 1; a
+// file cannot be read, is malformed or declares tensor data past its end, has
+// no direction tensor, has a tensor that is not a 1-D F32 direction for a
+// layer in [1, n_layer]; its size is not the model's n_embd; or the scaled sum
+// is not finite (NaN or Inf in a file, or overflow). An exception caught before
+// the apply step is REJECTED too.
+// Tokens decoded earlier keep the steering they were decoded with: clear the
+// memory of ctx and decode again to apply new steering to those tokens.
+// Blocks after exit teardown. Concurrent calls on one ctx, and calls during a
+// decode on ctx, are unsupported.
+LLAMADART_API int32_t llama_dart_set_control_vectors(
+    struct llama_context * ctx,
+    const struct llama_dart_control_vector * vectors,
+    size_t n_vectors,
+    int32_t layer_start,
+    int32_t layer_end);
 
 // The mtmd constructors of an audio or image input, which allocate what they
 // decode. Each returns the bitmap, or NULL when the input cannot be decoded
