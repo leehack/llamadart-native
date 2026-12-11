@@ -1450,6 +1450,78 @@ int test_model_asr_step_sync(const char *path) {
   return 0;
 }
 
+int test_model_asr_step_exception_teardown(const char *path) {
+  model_options options;
+  options.cpu_only = true;
+  // Keep the decoder alive so a guard regression can be observed safely.
+  options.tracked = false;
+  const auto fixture = load_model(path, options);
+  llama_context *ctx = fixture.context;
+  llama_set_n_threads(ctx, 1, 1);
+  static constexpr int32_t rows = 2;
+  const std::vector<float> embedding(
+      rows * llama_model_n_embd_inp(fixture.model), 0.25f);
+  const size_t chunk = llama_dart_asr_stream_step_samples(
+      LLAMA_DART_ASR_STREAM_MODE_PROMPTED_CHUNKS);
+  const std::vector<float> audio(chunk, 0.25f);
+
+  std::atomic<bool> reporting{false};
+  struct step_error : std::runtime_error {
+    explicit step_error(std::atomic<bool> &reporting)
+        : std::runtime_error("injected ASR decode exception"),
+          reporting(reporting) {}
+
+    const char *what() const noexcept override {
+      assert(llama_dart_test_exit_in_flight_calls() == 0);
+      // The original guard would park on unwind if teardown started earlier.
+      reporting.store(true);
+      while (!llama_dart_test_exit_teardown_started()) {
+        sleep_ms(1);
+      }
+      return std::runtime_error::what();
+    }
+
+    std::atomic<bool> &reporting;
+  };
+  const llama_dart_asr_test_input input{
+      &reporting,
+      [](void *, const float *, size_t) { return 0; },
+      [](void *) { return 0; },
+      [](void *) { return rows; },
+      embedding.data(),
+      false,
+      [](void *data) {
+        throw step_error(*static_cast<std::atomic<bool> *>(data));
+      },
+  };
+  auto *stream = llama_dart_test_asr_input_stream(&input, ctx);
+  size_t accepted = 0;
+  assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size(),
+                                    &accepted) == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  assert(accepted == audio.size());
+
+  std::atomic<bool> parked{false};
+  std::thread([stream, &parked] {
+    llama_dart_test_set_exit_park_hook(
+        [](void *data) { static_cast<std::atomic<bool> *>(data)->store(true); },
+        &parked);
+    llama_dart_asr_stream_progress progress{};
+    progress.struct_size = sizeof(progress);
+    llama_dart_asr_stream_step(stream, &progress);
+    fprintf(stderr, "ASR exception barrier returned during teardown\n");
+    std::_Exit(EXIT_FAILURE);
+  }).detach();
+  while (!reporting.load()) {
+    sleep_ms(1);
+  }
+  llama_dart_exit_teardown();
+  while (!parked.load()) {
+    sleep_ms(1);
+  }
+  assert(llama_memory_seq_pos_max(llama_get_memory(ctx), 0) == rows - 1);
+  std::_Exit(EXIT_SUCCESS);
+}
+
 #if LLAMADART_MTMD_HAS_LFM3A_GEN && LLAMADART_MTMD_HAS_CHATTERBOX && LLAMADART_MTMD_HAS_GEN_VOICES
 int test_model_tts_context_info(const char *without_template,
                                 const char *with_template) {
@@ -5033,6 +5105,9 @@ int main(int argc, char **argv) {
     }
     if (scenario == "model-asr-step-sync") {
       return test_model_asr_step_sync(first);
+    }
+    if (scenario == "model-asr-step-exception-teardown") {
+      return test_model_asr_step_exception_teardown(first);
     }
     if (scenario == "make-short-vocabulary-model") {
       return make_model(first, false, true, false, false, {}, 255);
