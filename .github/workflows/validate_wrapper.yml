@@ -612,20 +612,26 @@ jobs:
           cmake --build build/speculative-asan --target \
             llamadart_speculative_api_test llamadart_exit_teardown_test ggml-cpu --parallel 4
           selection='^llamadart_(speculative_|exit_teardown_make-|make-shared-mtp-|exit_teardown_model-speculative-draft-bias$)'
-          listed=$(ctest --test-dir build/speculative-asan -N -R "$selection")
+          report=build/speculative-asan/ctest.log
+          ctest --test-dir build/speculative-asan -R "$selection" \
+            --timeout 300 --output-on-failure --no-tests=error | tee "$report"
           for expected in \
             llamadart_speculative_api_test \
             llamadart_speculative_draft_bias \
             llamadart_speculative_draft_bias_short_vocab \
+            llamadart_speculative_eagle3_draft_bias \
+            llamadart_speculative_dflash_draft_bias \
+            llamadart_speculative_dspark_draft_bias \
+            llamadart_speculative_dflash2_draft_bias \
+            llamadart_speculative_lilicorr_draft_bias \
             llamadart_speculative_mtp_draft_bias \
+            llamadart_speculative_shared_mtp_draft_bias \
             llamadart_exit_teardown_model-speculative-draft-bias; do
-            if ! grep -Eq "Test +#[0-9]+: ${expected}$" <<<"$listed"; then
-              echo "Missing sanitizer test: $expected" >&2
+            if ! grep -Eq "Test +#[0-9]+: ${expected} +\.+ +Passed " "$report"; then
+              echo "Required sanitizer test did not pass: $expected" >&2
               exit 1
             fi
           done
-          ctest --test-dir build/speculative-asan -R "$selection" \
-            --timeout 300 --output-on-failure --no-tests=error
       - name: Run OpenMP threadpool contract tests
         run: |
           cmake -S . -B build/threadpool-openmp -G Ninja -DCMAKE_BUILD_TYPE=Debug \

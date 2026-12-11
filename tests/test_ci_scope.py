@@ -213,20 +213,28 @@ class ScopeTests(unittest.TestCase):
             self.assertIn(f'-DCMAKE_{flag}="-fsanitize=address,leak', body)
         self.assertIn('ASAN_OPTIONS: detect_leaks=1', body)
         self.assertIn('LSAN_OPTIONS: exitcode=23', body)
-        listing = body.index('ctest --test-dir build/speculative-asan -N')
         execution = body.index('ctest --test-dir build/speculative-asan -R')
-        guard = body[listing:execution]
+        guard_start = body.index('for expected in')
+        guard = body[guard_start:]
         for test in (
             'llamadart_speculative_api_test',
             'llamadart_speculative_draft_bias',
             'llamadart_speculative_draft_bias_short_vocab',
+            'llamadart_speculative_eagle3_draft_bias',
+            'llamadart_speculative_dflash_draft_bias',
+            'llamadart_speculative_dspark_draft_bias',
+            'llamadart_speculative_dflash2_draft_bias',
+            'llamadart_speculative_lilicorr_draft_bias',
             'llamadart_speculative_mtp_draft_bias',
+            'llamadart_speculative_shared_mtp_draft_bias',
             'llamadart_exit_teardown_model-speculative-draft-bias',
         ):
             with self.subTest(test=test):
                 self.assertRegex(guard, rf'(?m)^ +{test}(?: \\|; do)$')
+        self.assertLess(execution, guard_start)
+        self.assertIn('--no-tests=error | tee "$report"', body[execution:guard_start])
         self.assertIn('grep -Eq', guard)
-        self.assertIn('--no-tests=error', body[execution:])
+        self.assertIn(' +Passed " "$report"', guard)
 
     def test_the_pin_is_exactly_one_upstream_row(self):
         self.assertEqual(upstream_rows('{"v1.1.0": "a"}', 'a'), (['v1.1.0'], 'v1.1.0'))

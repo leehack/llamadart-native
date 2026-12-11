@@ -1145,6 +1145,11 @@ static bool llama_dart_session_destroy(void *object,
 
 static thread_local bool llama_dart_exit_teardown_thread = false;
 
+#if defined(LLAMADART_TESTING)
+static thread_local void (*llama_dart_test_exit_park_hook)(void *) = nullptr;
+static thread_local void *llama_dart_test_exit_park_data = nullptr;
+#endif
+
 // Calls in flight on this thread. The registry counts the outermost one.
 static thread_local int32_t llama_dart_exit_call_depth = 0;
 
@@ -1166,6 +1171,11 @@ static bool llama_dart_exit_admit(llama_dart_exit_registry &registry,
     return true;
   }
   lock.unlock();
+#if defined(LLAMADART_TESTING)
+  if (llama_dart_test_exit_park_hook != nullptr) {
+    llama_dart_test_exit_park_hook(llama_dart_test_exit_park_data);
+  }
+#endif
   for (;;) {
     std::this_thread::sleep_for(std::chrono::hours(1));
   }
@@ -1924,6 +1934,12 @@ LLAMADART_API int32_t llama_dart_test_exit_in_flight_calls() {
   auto &registry = llama_dart_exit_state();
   std::lock_guard<std::mutex> lock(registry.mutex);
   return registry.calls;
+}
+
+LLAMADART_API void
+llama_dart_test_set_exit_park_hook(void (*hook)(void *), void *data) {
+  llama_dart_test_exit_park_hook = hook;
+  llama_dart_test_exit_park_data = data;
 }
 #endif
 
