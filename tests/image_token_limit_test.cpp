@@ -1,6 +1,7 @@
-#include "llama_dart_wrapper.h"
 #include "ggml-backend.h"
 #include "gguf.h"
+#include "gguf_file_test_support.h"
+#include "llama_dart_wrapper.h"
 #include "mtmd-impl.h"
 
 #include <cassert>
@@ -479,17 +480,97 @@ void test_budget_fixed_expectations(const char *path) {
   assert(llama_dart_last_error() == nullptr);
 }
 
+namespace ft = gguf_file_test;
+
+constexpr const char *kPathMarker = "proj-secret-marker-7c2b";
+
+void reject_file(const char *path) {
+  assert(llama_dart_mtmd_supports_image_token_budget(path, 0, 256) == -1);
+  const char *error = llama_dart_last_error();
+  assert(error && std::strstr(error, "GGUF metadata"));
+  ft::check_private(error, kPathMarker, "projector budget error");
+  assert(llama_dart_mtmd_supports_image_token_limit(path, 256) == -1);
+  error = llama_dart_last_error();
+  assert(error && std::strstr(error, "GGUF metadata"));
+  ft::check_private(error, kPathMarker, "projector limit error");
+}
+
+void test_path_diagnostics(const ft::fs::path &dir) {
+  const auto path = [&](const char *suffix) {
+    return dir / (std::string(kPathMarker) + suffix);
+  };
+  const auto missing = path("-missing.gguf").u8string();
+  const auto unreadable = path("-unreadable.gguf");
+  const auto directory = path("-directory");
+  const auto bad = path("-invalid.gguf");
+  const auto bad_path = bad.u8string();
+  assert(ft::fs::create_directory(directory));
+  const auto probe = [&] {
+    reject_file(missing.c_str());
+    ft::with_unreadable_file(unreadable, reject_file);
+    reject_file(directory.u8string().c_str());
+#ifdef _WIN32
+    reject_file("NUL");
+    ft::with_named_pipe(dir, reject_file);
+#else
+    reject_file("/dev/null");
+#endif
+    ft::write_bytes(bad, "NOT_GGUF");
+    reject_file(bad_path.c_str());
+    ft::write_bytes(bad, std::string("GGUF") + std::string(12, '\0'));
+    reject_file(bad_path.c_str());
+  };
+
+  for (int level : {3, 1}) {
+    llama_dart_set_log_level(level);
+    const auto log = ft::capture_stderr(dir / "stderr.log", probe);
+    ft::check_private(log, kPathMarker,
+                      level == 3 ? "projector warn stderr"
+                                 : "projector debug stderr");
+  }
+  std::string log;
+  ggml_log_set(ft::capture_log, &log);
+  llama_log_set(ft::capture_log, &log);
+  probe();
+  llama_dart_set_log_level(3);
+  ft::check_private(log, kPathMarker, "projector log callback");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
 #ifdef LLAMADART_TEST_CPU_BACKEND
   assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
 #endif
+#ifndef _WIN32
+  if (argc == 3 && std::strcmp(argv[1], "--fifo-probe") == 0) {
+    std::string log;
+    ggml_log_set(ft::capture_log, &log);
+    llama_log_set(ft::capture_log, &log);
+    reject_file(argv[2]);
+    llama_dart_set_log_level(3);
+    assert(log.empty());
+    assert(!llama_dart_open_regular_file(argv[2]).file);
+    return 0;
+  }
+#endif
   if (argc == 3 || argc == 4) {
     const int limit = argc == 4 ? std::atoi(argv[3]) : 512;
     real_image_limit(argv[1], argv[2], limit, argc == 4);
     return 0;
   }
+  const ft::temp_directory dir("llamadart-image-token");
+  test_path_diagnostics(dir.path);
+  assert(llama_dart_image_token_budget_api_version() == 1);
+  const auto regular = dir.path / "gemma4v.gguf";
+  write_projector(regular.u8string().c_str(), "gemma4v", 16, {});
+  ft::check_special_files(
+      argv[0], dir.path, regular,
+      [](const char *path) {
+        assert(llama_dart_mtmd_supports_image_token_budget(path, 0, 256) == 1);
+        assert(llama_dart_mtmd_supports_image_token_limit(path, 256) == 1);
+      },
+      reject_file);
   const char *path = "image_token_limit_metadata.gguf";
   const auto check = [path](const char *key, const char *type, int limit, int expected) {
     gguf_context *metadata = gguf_init_empty();

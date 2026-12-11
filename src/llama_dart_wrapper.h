@@ -264,18 +264,18 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // llama_dart_clear_last_error first to learn whether a free threw.
 //
 // The functions without a barrier are llama_dart_build_identity,
-// the llama_dart_file_sha256 functions, llama_dart_last_error, llama_dart_clear_last_error,
-// llama_dart_set_log_level, the
-// llama_dart_exit_ functions other than llama_dart_exit_track and
-// llama_dart_exit_free, the draft context getter and
-// llama_dart_speculative_need_embd_nextn,
+// the llama_dart_file_sha256 functions, llama_dart_last_error,
+// llama_dart_clear_last_error, llama_dart_set_log_level, the llama_dart_exit_
+// functions other than llama_dart_exit_track and llama_dart_exit_free, the
+// draft context getter and llama_dart_speculative_need_embd_nextn,
 // llama_dart_tts_eval_callback, llama_dart_mtmd_eval_callback,
 // llama_dart_cancel_flag_abort_callback, the llama_dart_vulkan_ functions,
 // which report through their own status, and the llama_dart_tts_ functions
 // that only read or set fields of the task (api_version, request_default,
 // supported_model_types, cancel, get_output_info, read_pcm, last_error), and
 // the llama_dart_asr_stream_ functions api_version, supported_modes,
-// params_default, cancel and last_error.
+// params_default, cancel and last_error, and the control-vector and
+// image-token-budget api_version functions.
 // They leave the last error unchanged.
 //
 // After a caught exception, the objects that were passed to the call may be
@@ -735,6 +735,7 @@ LLAMADART_API int32_t llama_dart_context_attach_threadpool(
 
 // Capability probe for an explicit mtmd_context_params.image_max_tokens.
 // Reads projector metadata only; does not load weights or initialize a GPU.
+// Shares the budget probe's regular-file check and path argument handling.
 // Returns 1 for a Gemma 4 vision projector (gemma4v/gemma4uv) and a limit
 // in [70, 1120], 0 for an unsupported projector/limit, -1 for a read error
 // or invalid arguments (llama_dart_last_error describes the error).
@@ -745,6 +746,9 @@ LLAMADART_API int32_t llama_dart_context_attach_threadpool(
 // are unchanged unless the caller explicitly sets image_max_tokens.
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
     const char * mmproj_fname, int32_t max_tokens);
+
+#define LLAMA_DART_IMAGE_TOKEN_BUDGET_API_VERSION 1
+LLAMADART_API uint32_t llama_dart_image_token_budget_api_version(void);
 
 enum llama_dart_image_token_budget_status {
     // Read error or invalid arguments; llama_dart_last_error describes it.
@@ -770,7 +774,9 @@ enum llama_dart_image_token_budget_status {
 // llama_dart_mtmd_supports_image_token_limit. Some projectors have no
 // default maximum (idefics3, lightonocr): a minimum alone is OUT_OF_RANGE.
 // Like image_max_tokens alone, the budget steers resizing and is not a
-// ceiling on image-chunk tokens. Blocks after exit teardown.
+// ceiling on image-chunk tokens. The probe only reads regular files and
+// refuses pipes without waiting for data. Diagnostics omit mmproj_fname.
+// Blocks after exit teardown.
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
     const char * mmproj_fname, int32_t min_tokens, int32_t max_tokens);
 
@@ -1093,6 +1099,9 @@ LLAMADART_API struct llama_adapter_lora * llama_dart_adapter_lora_init(
     struct llama_model * model,
     const char * path_lora);
 
+#define LLAMA_DART_CONTROL_VECTOR_API_VERSION 1
+LLAMADART_API uint32_t llama_dart_control_vector_api_version(void);
+
 // One GGUF control-vector file and the factor its directions are scaled by.
 struct llama_dart_control_vector {
     const char * path;
@@ -1124,7 +1133,9 @@ enum llama_dart_control_vector_status {
 // no direction tensor, has a tensor that is not a 1-D F32 direction for a
 // layer in [1, n_layer]; its size is not the model's n_embd; or the scaled sum
 // is not finite (NaN or Inf in a file, or overflow). An exception caught before
-// the apply step is REJECTED too.
+// the apply step is REJECTED too. The loader reads only regular files and
+// refuses pipes without waiting for data. Diagnostics omit path arguments.
+// Layer suffixes consist of decimal digits, with optional leading zeros.
 // Tokens decoded earlier keep the steering they were decoded with: clear the
 // memory of ctx and decode again to apply new steering to those tokens.
 // Blocks after exit teardown. Concurrent calls on one ctx, and calls during a

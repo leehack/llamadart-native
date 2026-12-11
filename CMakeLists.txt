@@ -677,7 +677,8 @@ if (LLAMADART_BUILD_TESTS)
     add_executable(llamadart_control_vector_test tests/control_vector_test.cpp)
     target_compile_features(llamadart_control_vector_test PRIVATE cxx_std_17)
     target_include_directories(llamadart_control_vector_test PRIVATE
-        src third_party/llama.cpp/include third_party/llama.cpp/ggml/include)
+        src third_party/llama.cpp/include third_party/llama.cpp/ggml/include
+        third_party/llama.cpp/common)
     target_compile_definitions(llamadart_control_vector_test PRIVATE LLAMADART_TESTING=1)
     target_link_libraries(llamadart_control_vector_test PRIVATE llamadart_lib)
     if (GGML_BACKEND_DL AND NOT APPLE)

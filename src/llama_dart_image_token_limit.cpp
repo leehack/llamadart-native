@@ -1,38 +1,36 @@
 #include "llama_dart_image_token_limit_internal.h"
+#include "llama_dart_gguf_internal.h"
 #include "llama_dart_wrapper.h"
 #if __has_include("mtmd-impl.h")
 #include "mtmd-impl.h"
 #else
 #include "clip-impl.h"
 #endif
-#include "gguf.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <stdexcept>
 
 int32_t llama_dart_image_token_limit_supported(const char *mmproj_fname,
                                              int32_t max_tokens) {
-  const gguf_init_params params{true, nullptr};
-  std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
-      gguf_init_from_file(mmproj_fname, params), gguf_free);
-  if (!metadata) {
+  const auto opened = llama_dart_open_gguf_metadata(mmproj_fname);
+  if (!opened.gguf) {
     throw std::runtime_error("could not read projector GGUF metadata");
   }
-  auto key = gguf_find_key(metadata.get(), "clip.projector_type");
-  if (key >= 0 && gguf_get_kv_type(metadata.get(), key) != GGUF_TYPE_STRING) {
+  const gguf_context *meta = opened.gguf.get();
+  auto key = gguf_find_key(meta, "clip.projector_type");
+  if (key >= 0 && gguf_get_kv_type(meta, key) != GGUF_TYPE_STRING) {
     return 0;
   }
-  if (key < 0 || std::strlen(gguf_get_val_str(metadata.get(), key)) == 0) {
-    key = gguf_find_key(metadata.get(), "clip.vision.projector_type");
+  if (key < 0 || std::strlen(gguf_get_val_str(meta, key)) == 0) {
+    key = gguf_find_key(meta, "clip.vision.projector_type");
   }
-  if (key < 0 || gguf_get_kv_type(metadata.get(), key) != GGUF_TYPE_STRING) {
+  if (key < 0 || gguf_get_kv_type(meta, key) != GGUF_TYPE_STRING) {
     return 0;
   }
-  const char *type = gguf_get_val_str(metadata.get(), key);
+  const char *type = gguf_get_val_str(meta, key);
 #if __has_include("mtmd-impl.h")
   if (projector_type_from_string(type) == PROJECTOR_TYPE_UNKNOWN) {
 #else
@@ -75,12 +73,10 @@ int read_u32(const gguf_context *meta, const char *key, int64_t &out) {
 int32_t llama_dart_image_token_budget_status(const char *path,
                                              int32_t min_tokens,
                                              int32_t max_tokens) {
-  const gguf_init_params params{true, nullptr};
-  std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
-      gguf_init_from_file(path, params), gguf_free);
-  if (!metadata)
+  const auto opened = llama_dart_open_gguf_metadata(path);
+  if (!opened.gguf)
     throw std::runtime_error("could not read projector GGUF metadata");
-  const gguf_context *meta = metadata.get();
+  const gguf_context *meta = opened.gguf.get();
 
   // Same key precedence as llama_dart_image_token_limit_supported.
   auto key = gguf_find_key(meta, "clip.projector_type");

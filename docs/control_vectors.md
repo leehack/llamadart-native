@@ -20,6 +20,12 @@ rejected. Clearing ignores the bounds.
 Each file's header is checked before its data is loaded: malformed files,
 tensor data past the end of the file, tensors that are not F32 directions of at
 most `n_embd` elements, and a non-finite scaled sum are `REJECTED`.
+The layer suffix uses decimal digits with optional leading zeros.
+
+Require `llama_dart_control_vector_api_version() >= 1` for regular-file
+validation and path-argument handling. The wrapper opens each file once and
+refuses pipes without waiting for data. Errors and log callbacks omit the
+filename argument when a file is missing, unreadable or invalid.
 
 The call is guarded against exit teardown. Concurrent calls on one context, and
 calls during a decode on it, are unsupported. Tokens already decoded keep their previous steering. Clear the
