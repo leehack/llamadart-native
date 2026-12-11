@@ -5,6 +5,7 @@
 #include "llama_dart_device_memory.h"
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
+#include "llama_dart_control_vector_test_hooks.h"
 #include "llama_dart_exit_test_hooks.h"
 #include "llama_dart_fit_test_hooks.h"
 #include "llama_dart_grammar_top_k_test_hooks.h"
@@ -32,6 +33,8 @@
 #include "chat.h"
 #include "common.h"
 #include "fit.h"
+#include "ggml.h"
+#include "gguf.h"
 #include "llama-ext.h"
 #include "log.h"
 #include "mtmd.h"
@@ -2256,6 +2259,20 @@ LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
   });
 }
 
+LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
+    const char *mmproj_fname, int32_t min_tokens, int32_t max_tokens) {
+  return llama_dart_barrier<int32_t>(
+      LLAMA_DART_IMAGE_TOKEN_BUDGET_ERROR, [=]() -> int32_t {
+        llama_dart_exit_creating_call call;
+        if (mmproj_fname == nullptr || (min_tokens <= 0 && max_tokens <= 0)) {
+          throw std::invalid_argument("image token budget needs a projector "
+                                      "and a positive minimum or maximum");
+        }
+        return llama_dart_image_token_budget_status(mmproj_fname, min_tokens,
+                                                    max_tokens);
+      });
+}
+
 LLAMADART_API uint32_t llama_dart_fit_api_version(void) { return 1; }
 
 #if LLAMADART_FIT_HAS_PATH_LIST
@@ -3184,6 +3201,146 @@ llama_dart_adapter_lora_init(struct llama_model *model,
     llama_dart_exit_call call;
     return llama_adapter_lora_init(model, path_lora);
   });
+}
+
+#if defined(LLAMADART_TESTING)
+static std::atomic<bool> g_test_fail_control_vector_apply{false};
+LLAMADART_API void llama_dart_test_fail_next_control_vector_apply(void) {
+  g_test_fail_control_vector_apply.store(true);
+}
+#endif
+
+static int64_t llama_dart_file_size(const char *path) {
+  const std::unique_ptr<FILE, int (*)(FILE *)> file(ggml_fopen(path, "rb"),
+                                                    std::fclose);
+  if (!file)
+    return -1;
+#if defined(_WIN32)
+  if (_fseeki64(file.get(), 0, SEEK_END) != 0)
+    return -1;
+  return _ftelli64(file.get());
+#else
+  if (fseeko(file.get(), 0, SEEK_END) != 0)
+    return -1;
+  return ftello(file.get());
+#endif
+}
+
+// llama.cpp's loader allocates what the header declares before it reads, and
+// aborts when that allocation fails, so the header is checked first.
+static void llama_dart_check_control_vector_file(const char *path,
+                                                 int32_t n_embd,
+                                                 const std::string &name) {
+  const std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
+      gguf_init_from_file(path, {/*no_alloc=*/true, /*ctx=*/nullptr}),
+      gguf_free);
+  const int64_t file_size = gguf ? llama_dart_file_size(path) : -1;
+  if (file_size < 0) {
+    throw std::runtime_error(
+        name + " could not be read: not a readable, well-formed GGUF file");
+  }
+  const uint64_t data_start = gguf_get_data_offset(gguf.get());
+  for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
+    const uint64_t size = gguf_get_tensor_size(gguf.get(), i);
+    if (std::strncmp(gguf_get_tensor_name(gguf.get(), i), "direction.", 10) !=
+            0 ||
+        gguf_get_tensor_type(gguf.get(), i) != GGML_TYPE_F32 ||
+        size > static_cast<uint64_t>(n_embd) * sizeof(float)) {
+      throw std::runtime_error(
+          name + " has a tensor that is not an F32 direction of at most " +
+          std::to_string(n_embd) + " elements");
+    }
+    const uint64_t offset = gguf_get_tensor_offset(gguf.get(), i);
+    const uint64_t length = static_cast<uint64_t>(file_size);
+    if (data_start > length || offset > length - data_start ||
+        size > length - data_start - offset) {
+      throw std::runtime_error(name +
+                               " has tensor data past the end of the file");
+    }
+  }
+}
+
+LLAMADART_API int32_t llama_dart_set_control_vectors(
+    struct llama_context *ctx, const struct llama_dart_control_vector *vectors,
+    size_t n_vectors, int32_t layer_start, int32_t layer_end) {
+  bool applying = false;
+  const int32_t status = llama_dart_barrier<int32_t>(
+      LLAMA_DART_CONTROL_VECTOR_STATUS_REJECTED, [&]() -> int32_t {
+        llama_dart_exit_call call;
+        if (ctx == nullptr)
+          throw std::invalid_argument("context is NULL");
+        const auto apply = [&](const float *data, size_t len, int32_t n_embd,
+                               int32_t start, int32_t end) {
+          applying = true;
+#if defined(LLAMADART_TESTING)
+          if (g_test_fail_control_vector_apply.exchange(false)) {
+            throw std::runtime_error("injected control vector apply failure");
+          }
+#endif
+          if (llama_set_adapter_cvec(ctx, data, len, n_embd, start, end) != 0) {
+            throw std::runtime_error("llama_set_adapter_cvec failed");
+          }
+          applying = false;
+        };
+        if (n_vectors == 0) {
+          apply(nullptr, 0, 0, 0, 0);
+          return LLAMA_DART_CONTROL_VECTOR_STATUS_OK;
+        }
+        if (vectors == nullptr)
+          throw std::invalid_argument("control vectors are NULL");
+        const llama_model *model = llama_get_model(ctx);
+        const int32_t n_layer = llama_model_n_layer(model);
+        const int32_t n_embd = llama_model_n_embd(model);
+        if (n_layer < 2 || n_embd <= 0) {
+          throw std::invalid_argument(
+              "the model has no layer a control vector can steer");
+        }
+        const int32_t start = layer_start <= 0 ? 1 : layer_start;
+        const int32_t end = layer_end <= 0 ? n_layer : layer_end;
+        if (start > end || end > n_layer || start > n_layer - 1) {
+          throw std::invalid_argument(
+              "control vector layer range [" + std::to_string(start) + ", " +
+              std::to_string(end) + "] must lie in [1, " +
+              std::to_string(n_layer) + "] and include a layer below " +
+              std::to_string(n_layer));
+        }
+        // Full range: llama.cpp keeps the layers that a shorter buffer omits.
+        std::vector<float> data(static_cast<size_t>(n_embd) * n_layer, 0.0f);
+        for (size_t i = 0; i < n_vectors; ++i) {
+          const std::string name = "control vector " + std::to_string(i + 1);
+          if (vectors[i].path == nullptr || vectors[i].path[0] == '\0') {
+            throw std::invalid_argument(name + " has no path");
+          }
+          if (!std::isfinite(vectors[i].strength)) {
+            throw std::invalid_argument(name +
+                                        " has a strength that is not finite");
+          }
+          llama_dart_check_control_vector_file(vectors[i].path, n_embd, name);
+          const common_control_vector_data one = common_control_vector_load(
+              {{vectors[i].strength, vectors[i].path}}, n_layer);
+          if (one.n_embd == -1) {
+            throw std::runtime_error(
+                name +
+                " could not be loaded: the file is unreadable, or a direction "
+                "tensor is missing, not 1-D F32, or not for a layer in [1, " +
+                std::to_string(n_layer) + "]");
+          }
+          if (one.n_embd != n_embd || one.data.size() > data.size()) {
+            throw std::runtime_error(
+                name + " has n_embd " + std::to_string(one.n_embd) +
+                ", the model has " + std::to_string(n_embd));
+          }
+          for (size_t j = 0; j < one.data.size(); ++j) {
+            data[j] += one.data[j];
+            if (!std::isfinite(data[j])) {
+              throw std::runtime_error(name + " makes the sum non-finite");
+            }
+          }
+        }
+        apply(data.data(), data.size(), n_embd, start, end);
+        return LLAMA_DART_CONTROL_VECTOR_STATUS_OK;
+      });
+  return applying ? LLAMA_DART_CONTROL_VECTOR_STATUS_CONTEXT_UNUSABLE : status;
 }
 
 LLAMADART_API struct mtmd_bitmap *
