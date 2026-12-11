@@ -4,4 +4,5 @@
 #include "llama_dart_wrapper.h"
 
 extern "C" LLAMADART_API bool llama_dart_test_exit_teardown_started();
+extern "C" LLAMADART_API int32_t llama_dart_test_exit_in_flight_calls();
 #endif

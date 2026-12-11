@@ -329,10 +329,34 @@ int main(int argc, char **argv) {
     if (takes_language) {
         // The unconditional sequence needs a second sequence in the context.
         context_ptr single = make_context(model.get(), 1);
+        if (single == nullptr) {
+            return die("failed to create the one-sequence Chatterbox Multilingual context");
+        }
+        // llama_dart_wrapper.h specifies that context refusal preserves the model type.
+        llama_dart_tts_info probed = info;
+        if (llama_dart_tts_get_info_for_context(single.get(), mtmd.get(), bit, &probed) !=
+                LLAMA_DART_TTS_STATUS_UNSUPPORTED ||
+            probed.model_type != LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX ||
+            probed.capabilities != 0 || probed.sample_rate != 0 || probed.channels != 0) {
+            return die("Chatterbox Multilingual context probe did not refuse the one-sequence context");
+        }
         status = LLAMA_DART_TTS_STATUS_OK;
-        if (single == nullptr || llama_dart_tts_init_ext(single.get(), mtmd.get(), bit, &status) != nullptr ||
-            status != LLAMA_DART_TTS_STATUS_UNSUPPORTED) {
+        tts_ptr unexpected(llama_dart_tts_init_ext(single.get(), mtmd.get(), bit, &status), llama_dart_tts_free);
+        if (unexpected != nullptr || status != LLAMA_DART_TTS_STATUS_UNSUPPORTED) {
             return die("Chatterbox Multilingual accepted a context without a paired sequence");
+        }
+        single.reset();
+
+        context_ptr paired = make_context(model.get(), 2);
+        if (paired == nullptr) {
+            return die("failed to create the two-sequence Chatterbox Multilingual context");
+        }
+        if (llama_dart_tts_get_info_for_context(paired.get(), mtmd.get(), bit, &probed) !=
+                LLAMA_DART_TTS_STATUS_OK ||
+            probed.api_version != info.api_version || probed.model_type != info.model_type ||
+            probed.capabilities != info.capabilities || probed.sample_rate != info.sample_rate ||
+            probed.channels != info.channels) {
+            return die("Chatterbox Multilingual context probe did not accept the two-sequence context with full metadata");
         }
     }
 

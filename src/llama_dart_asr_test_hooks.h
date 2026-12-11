@@ -5,7 +5,13 @@
 #include "llama_dart_wrapper.h"
 
 #include <limits>
+#include <string>
 #include <string_view>
+
+struct llama_dart_asr_test_projector {
+  bool mrope = false;
+  std::string probe_reason;
+};
 
 struct llama_dart_asr_test_hooks {
   void *data = nullptr;
@@ -24,6 +30,8 @@ struct llama_dart_asr_test_input {
   int32_t (*step)(void *);
   const float *embeddings = nullptr;
   bool fail_fill = false;
+  void (*after_decode)(void *) = nullptr;
+  void (*after_synchronize)(void *) = nullptr;
 };
 
 extern "C" {
@@ -31,8 +39,11 @@ extern "C" {
 // The calling thread borrows the hooks until they are cleared.
 LLAMADART_API void
 llama_dart_test_asr_set_hooks(const llama_dart_asr_test_hooks *hooks);
+LLAMADART_API mtmd_context *
+llama_dart_test_asr_set_projector(llama_dart_asr_test_projector *projector);
 LLAMADART_API llama_dart_asr_stream *
-llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input);
+llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input,
+                                llama_context *ctx = nullptr);
 #if LLAMADART_HAS_BATCH_EXT
 LLAMADART_API int32_t llama_dart_test_asr_decode_rows(
     llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,

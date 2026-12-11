@@ -832,6 +832,16 @@ if (LLAMADART_BUILD_TESTS)
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_exit_teardown_make-vocabulary-model
         PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_vocabulary_model)
+    llamadart_add_backend_test(llamadart_asr_stream_mrope_refusal
+        llamadart_exit_teardown_test model-asr-mrope-refusal
+            "${exit_teardown_vocabulary_model}")
+    set_tests_properties(llamadart_asr_stream_mrope_refusal PROPERTIES
+        FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+    llamadart_add_backend_test(llamadart_asr_stream_step_sync
+        llamadart_exit_teardown_test model-asr-step-sync
+            "${exit_teardown_vocabulary_model}")
+    set_tests_properties(llamadart_asr_stream_step_sync PROPERTIES
+        FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
 
     add_executable(llamadart_grammar_top_k_test tests/grammar_top_k_test.cpp)
     target_compile_features(llamadart_grammar_top_k_test PRIVATE cxx_std_17)
@@ -922,9 +932,12 @@ if (LLAMADART_BUILD_TESTS)
         "GGUF model for the exit teardown tests instead of the generated one")
     set(LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ "" CACHE FILEPATH
         "GGUF multimodal projector of that model for the mtmd exit teardown tests")
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if (GGML_BACKEND_DL)
         target_compile_definitions(llamadart_exit_teardown_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_exit_teardown_test ggml-cpu)
+    endif()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(llamadart_owner_api_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
         target_compile_definitions(llamadart_owner_reentrancy_test PRIVATE

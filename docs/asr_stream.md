@@ -40,6 +40,11 @@ waits for at most one step. On `TOKEN_DELAY` (Voxtral Realtime), the first
 producing step decodes the 39-row prefix in one batch (~0.69 s on an
 M4 Max CPU, or about 2 s on a CPU roughly three times slower).
 
+The step holds one `llama_dart_exit_call` through audio encoding, decoder
+evaluation, sampling and `llama_synchronize`. A decode or sampling exception
+also synchronizes before that guard ends. The ASR exception barrier then
+re-enters the guard to mark the session failed and release its resources.
+
 Exit teardown waits up to 5 s by default for calls in flight. The measured
 2.3–2.7 s cold LFM3-Audio steps on an NVIDIA L4 (Vulkan) fit within that
 budget. Automatic teardown at C `exit()` runs only on Apple platforms.
@@ -145,6 +150,8 @@ no `asr` template, and a model that had one would fail in `init` with
 | --- | --- | --- |
 | `llamadart_asr_stream_api_test` | nothing | Version, mode mask, defaults, null handles, wrong `struct_size`, no-op `free` and `cancel`. |
 | `llamadart_asr_stream_meter_test` | nothing | Mode classification, size formulas, queue and UTF-8 boundaries, and public `step` with scripted upstream calls. |
+| `llamadart_asr_stream_mrope_refusal` | synthetic model | The capability probe and session initialization refuse a live M-RoPE decoder with the same reason. |
+| `llamadart_asr_stream_step_sync` | synthetic model | The step synchronizes under the exit guard on return and on a decode exception, and the exception ends the session. |
 | `llamadart_exit_teardown_test model-asr-stream`, `-untracked`, `-refused` | models, see below | The session is tracked and freed before the mtmd context, untracked contexts leave it alone, a projector without a stream is refused and tracks nothing. |
 | `llamadart_exit_teardown_test model-asr-stream-owner-close` | streaming model | Closing an owner after construction drains the session and both dependencies. |
 | `llamadart_exit_teardown_test model-asr-stream-capacity-and-reset` | streaming model | Public capacity limit, queue allocation failure, and cancellation during reset. |
