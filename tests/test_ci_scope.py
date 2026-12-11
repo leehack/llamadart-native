@@ -196,9 +196,37 @@ class ScopeTests(unittest.TestCase):
             content=(ROOT/'.github/workflows'/filename).read_text()
             triggers=content.split('permissions:')[0]
             self.assertNotIn('paths:',triggers)
-            self.assertNotIn('draft',content)
+            self.assertNotIn('github.event.pull_request.draft',content)
             self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}",content)
             self.assertIn('github.event.pull_request.number || github.run_id',content)
+
+    def test_linux_wrapper_contract_leak_checks_speculative_sessions(self):
+        workflow = (ROOT / '.github/workflows/validate_wrapper.yml').read_text()
+        wrapper = workflow_job(workflow, 'wrapper-contract')
+        step = re.search(
+            r'^      - name: Leak-check speculative sessions\n((?:        .*\n)+)',
+            wrapper, re.MULTILINE,
+        )
+        self.assertIsNotNone(step)
+        body = step[1]
+        for flag in ('C_FLAGS', 'CXX_FLAGS', 'SHARED_LINKER_FLAGS', 'EXE_LINKER_FLAGS'):
+            self.assertIn(f'-DCMAKE_{flag}="-fsanitize=address,leak', body)
+        self.assertIn('ASAN_OPTIONS: detect_leaks=1', body)
+        self.assertIn('LSAN_OPTIONS: exitcode=23', body)
+        listing = body.index('ctest --test-dir build/speculative-asan -N')
+        execution = body.index('ctest --test-dir build/speculative-asan -R')
+        guard = body[listing:execution]
+        for test in (
+            'llamadart_speculative_api_test',
+            'llamadart_speculative_draft_bias',
+            'llamadart_speculative_draft_bias_short_vocab',
+            'llamadart_speculative_mtp_draft_bias',
+            'llamadart_exit_teardown_model-speculative-draft-bias',
+        ):
+            with self.subTest(test=test):
+                self.assertRegex(guard, rf'(?m)^ +{test}(?: \\|; do)$')
+        self.assertIn('grep -Eq', guard)
+        self.assertIn('--no-tests=error', body[execution:])
 
     def test_the_pin_is_exactly_one_upstream_row(self):
         self.assertEqual(upstream_rows('{"v1.1.0": "a"}', 'a'), (['v1.1.0'], 'v1.1.0'))

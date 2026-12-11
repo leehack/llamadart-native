@@ -1098,6 +1098,25 @@ if (LLAMADART_BUILD_TESTS)
                 "${exit_teardown_eog_model}")
         set_tests_properties(llamadart_speculative_draft_bias PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_eog_model TIMEOUT 60)
+        set(draft_bias_architectures eagle3 dflash dspark)
+        if (LLAMADART_SPECULATIVE_HAS_DFLASH2)
+            list(APPEND draft_bias_architectures dflash2 lilicorr)
+        endif()
+        foreach(arch IN LISTS draft_bias_architectures)
+            set(draft_fixture "llamadart_speculative_${arch}_model")
+            set(draft_model "${CMAKE_CURRENT_BINARY_DIR}/speculative_${arch}.gguf")
+            add_test(NAME llamadart_exit_teardown_make-${arch}-draft
+                COMMAND llamadart_exit_teardown_test make-speculative-draft
+                    "${draft_model}" draft-${arch})
+            set_tests_properties(llamadart_exit_teardown_make-${arch}-draft
+                PROPERTIES FIXTURES_SETUP "${draft_fixture}")
+            llamadart_add_backend_test(llamadart_speculative_${arch}_draft_bias
+                llamadart_speculative_api_test --draft-bias-arch draft-${arch}
+                    "${exit_teardown_vocabulary_model}" "${draft_model}")
+            set_tests_properties(llamadart_speculative_${arch}_draft_bias PROPERTIES
+                FIXTURES_REQUIRED "llamadart_exit_teardown_vocabulary_model;${draft_fixture}"
+                TIMEOUT 60)
+        endforeach()
         llamadart_add_backend_test(llamadart_exit_teardown_model-speculative-draft-bias
             llamadart_exit_teardown_test model-speculative-draft-bias
                 "${exit_teardown_eog_model}")
@@ -1158,6 +1177,21 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_speculative_shared_mtp_generation PROPERTIES
                 FIXTURES_REQUIRED "llamadart_shared_mtp_target;llamadart_shared_mtp_head"
                 TIMEOUT 30)
+            llamadart_add_backend_test(llamadart_speculative_shared_mtp_draft_bias
+                llamadart_speculative_api_test --draft-bias-shared-mtp
+                    "${shared_mtp_target}" "${shared_mtp_head}")
+            set_tests_properties(llamadart_speculative_shared_mtp_draft_bias PROPERTIES
+                FIXTURES_REQUIRED "llamadart_shared_mtp_target;llamadart_shared_mtp_head"
+                TIMEOUT 60)
+            if (APPLE AND GGML_METAL)
+                llamadart_add_backend_test(llamadart_speculative_shared_mtp_metal_draft_bias
+                    llamadart_speculative_api_test --draft-bias-shared-mtp
+                        "${shared_mtp_target}" "${shared_mtp_head}" --gpu)
+                set_tests_properties(llamadart_speculative_shared_mtp_metal_draft_bias
+                    PROPERTIES
+                    FIXTURES_REQUIRED "llamadart_shared_mtp_target;llamadart_shared_mtp_head"
+                    TIMEOUT 300)
+            endif()
             foreach(scenario model-speculative-moe-cache model-mtp-moe-cache)
                 llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
                     llamadart_exit_teardown_test ${scenario}
