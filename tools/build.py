@@ -108,16 +108,13 @@ def android_arm64_cpu_variant_libs() -> tuple[str, ...]:
 # the highest-scoring libggml-cpu-*.so the CPU supports and falls back to that
 # baseline when none scores. SVE variants are left out until their ggml SVE
 # paths and KleidiAI dispatch have their own audit.
+# An I8MM build disables llamafile SGEMM, which regresses F16 and F32 prefill
+# (#137). KleidiAI can still use I8MM kernels via its runtime feature probe.
 LINUX_ARM64_CPU_VARIANTS = (
     (
         "linux_armv8.2_2",
         "armv8.2-a+dotprod+fp16",
         ("GGML_USE_DOTPROD", "GGML_USE_FP16_VECTOR_ARITHMETIC"),
-    ),
-    (
-        "linux_armv8.6_1",
-        "armv8.6-a+dotprod+fp16+i8mm",
-        ("GGML_USE_DOTPROD", "GGML_USE_FP16_VECTOR_ARITHMETIC", "GGML_USE_MATMUL_INT8"),
     ),
 )
 # Lanes whose payload ships libggml-cpu.so; the others package one backend module.

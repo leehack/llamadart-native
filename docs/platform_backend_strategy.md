@@ -28,9 +28,9 @@ separate opt-in CPU + HTP configuration and qualification archive.
 - Apple (iOS/macOS): consolidate Metal+CPU into a single `libllamadart`.
 - Apple defaults keep BLAS and Kleidi disabled for a simpler compatibility path.
 - Kleidi is enabled on Linux arm64 and Windows arm64 in this pipeline.
-- Linux arm64 adds DOTPROD+FP16 and I8MM CPU variants beside the ARMv8.0
-  `libggml-cpu.so`, each built in its own configuration and selected by
-  `ggml_backend_score`. See `docs/linux_arm64_cpu_variants.md`.
+- Linux arm64 ships the ARMv8.0 baseline `libggml-cpu.so` and a separately
+  built DOTPROD+FP16 module selected by `ggml_backend_score`. See
+  [Linux arm64 CPU variants](linux_arm64_cpu_variants.md).
 - Android arm64 keeps Kleidi on by building each CPU variant in its own
   isolated configuration so higher-tier ISA flags do not leak into lower-tier
   ggml code. With llama.cpp v0.4.0, standalone KleidiAI also contains kernels

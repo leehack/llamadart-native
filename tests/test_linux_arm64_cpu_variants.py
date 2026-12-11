@@ -46,11 +46,12 @@ OUTLINE_GUARD = (
 
 DOTPROD = "GGML_USE_DOTPROD"
 FP16 = "GGML_USE_FP16_VECTOR_ARITHMETIC"
-I8MM = "GGML_USE_MATMUL_INT8"
 EXPECTED_VARIANTS = (
     ("linux_armv8.2_2", "armv8.2-a+dotprod+fp16", (DOTPROD, FP16)),
-    ("linux_armv8.6_1", "armv8.6-a+dotprod+fp16+i8mm", (DOTPROD, FP16, I8MM)),
 )
+BASELINE_LIB = "libggml-cpu.so"
+OPTIMIZED_LIB = "libggml-cpu-linux_armv8.2_2.so"
+RETIRED_LIB = "libggml-cpu-linux_armv8.6_1.so"
 
 
 class VariantListTest(unittest.TestCase):
@@ -62,7 +63,7 @@ class VariantListTest(unittest.TestCase):
             check=True,
         )
         self.assertEqual(
-            ["libggml-cpu-linux_armv8.2_2.so", "libggml-cpu-linux_armv8.6_1.so"],
+            [OPTIMIZED_LIB],
             result.stdout.splitlines(),
         )
 
@@ -71,7 +72,7 @@ class VariantListTest(unittest.TestCase):
         self.assertEqual(("full", "cpu", "vulkan"), build.LINUX_ARM64_CPU_VARIANT_BACKENDS)
 
     def test_scored_features_match_the_march_extensions(self) -> None:
-        extension_features = {"dotprod": DOTPROD, "fp16": FP16, "i8mm": I8MM}
+        extension_features = {"dotprod": DOTPROD, "fp16": FP16, "i8mm": "GGML_USE_MATMUL_INT8"}
         for name, march, features in build.LINUX_ARM64_CPU_VARIANTS:
             with self.subTest(variant=name):
                 extensions = set(march.split("+")[1:])
@@ -289,7 +290,7 @@ class ValidateTest(unittest.TestCase):
             with self.subTest(family=family), self.assertRaisesRegex(ValueError, rf"\({family}\)"):
                 self.validate("baseline", [KAI, GGML], line, RET)
 
-    def test_variants_allow_exactly_the_lse_and_rcpc_families_of_their_march(self) -> None:
+    def test_optimized_variant_allows_lse_but_rejects_rcpc_and_crc(self) -> None:
         guarded = (*OUTLINE_GUARD, LDADD)
         self.assertIn("lse=1/0", self.validate("linux_armv8.2_2", [KAI, GGML, SCORE], FMLA_8H, SDOT, LDADD, RET))
         self.assertIn("lse=1/0", self.validate("linux_armv8.2_2", [KAI, GGML, SCORE], FMLA_8H, SDOT, *guarded, RET))
@@ -298,28 +299,6 @@ class ValidateTest(unittest.TestCase):
                 ValueError, rf"\({family}\)"
             ):
                 self.validate("linux_armv8.2_2", [KAI, GGML, SCORE], FMLA_8H, SDOT, line, RET)
-        result = self.validate(
-            "linux_armv8.6_1",
-            [KAI, GGML, SCORE],
-            FMLA_8H,
-            SDOT,
-            "208: 4e82a420 smmla v0.4s, v1.16b, v2.16b",
-            LDADD,
-            LDAPR,
-            STLUR,
-            RET,
-        )
-        self.assertIn("lse=1/0, rcpc=1/0, rcpc2=1/0", result)
-        with self.assertRaisesRegex(ValueError, r"\(crc\)"):
-            self.validate(
-                "linux_armv8.6_1",
-                [KAI, GGML, SCORE],
-                FMLA_8H,
-                SDOT,
-                "208: 4e82a420 smmla v0.4s, v1.16b, v2.16b",
-                CRC32W,
-                RET,
-            )
 
     def test_baseline_rejects_unsized_code_using_an_extension(self) -> None:
         with self.assertRaisesRegex(ValueError, "dotprod"):
@@ -344,18 +323,24 @@ class ValidateTest(unittest.TestCase):
             self.validate("baseline", [KAI, GGML], "200: 2518e3e0 ptrue p0.b", RET)
 
     def test_unknown_variant_is_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "Unknown Linux arm64 CPU variant"):
-            isa.variant_spec("linux_armv9.2_1")
+        for variant in ("linux_armv8.6_1", "linux_armv9.2_1"):
+            with self.subTest(variant=variant), self.assertRaisesRegex(
+                ValueError, "Unknown Linux arm64 CPU variant"
+            ):
+                isa.variant_spec(variant)
 
 
-class CommandLineFlagWiringTest(unittest.TestCase):
-    """main() must read the flag from .symtab and carry it down to the audit."""
+class CommandLineAuditTest(unittest.TestCase):
 
-    def run_audit(self, symtab: str) -> subprocess.CompletedProcess[str]:
+    def run_audit(
+        self, symtab: str, *, bundle_members: tuple[str, ...] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            library = root / "libggml-cpu.so"
-            library.write_bytes(b"")
+            library = root / BASELINE_LIB
+            members = (BASELINE_LIB,) if bundle_members is None else bundle_members
+            for name in members:
+                (root / name).touch()
             (root / "dynsym.txt").write_text(GGML + "\n")
             (root / "symtab.txt").write_text(symtab + "\n")
             (root / "disassembly.txt").write_text(disassembly(*OUTLINE_GUARD, LDADD, RET) + "\n")
@@ -368,17 +353,20 @@ class CommandLineFlagWiringTest(unittest.TestCase):
             objdump.write_text(f'#!/bin/sh\ncat "{root}/disassembly.txt"\n')
             readelf.chmod(0o755)
             objdump.chmod(0o755)
+            command = [
+                sys.executable,
+                str(ROOT / "tools/validate_linux_arm64_cpu_isa.py"),
+                "--objdump", str(objdump),
+                "--readelf", str(readelf),
+                "--llama-source", directory,
+                "--kleidiai-source", directory,
+                "--variant", "baseline",
+                str(library),
+            ]
+            if bundle_members is not None:
+                command.append("--check-bundle-inventory")
             return subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "tools/validate_linux_arm64_cpu_isa.py"),
-                    "--objdump", str(objdump),
-                    "--readelf", str(readelf),
-                    "--llama-source", directory,
-                    "--kleidiai-source", directory,
-                    "--variant", "baseline",
-                    str(library),
-                ],
+                command,
                 capture_output=True,
                 text=True,
             )
@@ -400,6 +388,22 @@ class CommandLineFlagWiringTest(unittest.TestCase):
     def test_a_stripped_library_falls_back_to_guard_agreement(self) -> None:
         result = self.run_audit("  1: 0000000000000000 0 NOTYPE LOCAL DEFAULT UND")
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_bundle_contains_baseline_and_optimized_modules(self) -> None:
+        result = self.run_audit(self.flag_symbol(0x1000), bundle_members=(BASELINE_LIB, OPTIMIZED_LIB))
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_bundle_rejects_retired_cpu_module(self) -> None:
+        result = self.run_audit(self.flag_symbol(0x1000), bundle_members=(BASELINE_LIB, OPTIMIZED_LIB, RETIRED_LIB))
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(f"Unexpected CPU module: {RETIRED_LIB}", result.stderr)
+
+    def test_bundle_rejects_missing_cpu_modules(self) -> None:
+        for present, missing in ((BASELINE_LIB, OPTIMIZED_LIB), (OPTIMIZED_LIB, BASELINE_LIB)):
+            with self.subTest(missing=missing):
+                result = self.run_audit(self.flag_symbol(0x1000), bundle_members=(present,))
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f"Missing CPU module: {missing}", result.stderr)
 
 
 class WorkflowWiringTest(unittest.TestCase):
@@ -444,6 +448,7 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertIn("if: ${{ matrix.arch == 'arm64' && matrix.include_core }}", release_job)
         script = (ROOT / "tools/check_linux_arm64_cpu_variants.sh").read_text()
         self.assertIn('check-linux-arm64-cpu --dir "$BUNDLE"', script)
+        self.assertIn("audit baseline linux-arm64-full libggml-cpu.so --check-bundle-inventory", script)
         self.assertIn("tools/build.py\" list --linux-arm64-cpu-variant-libs", script)
         for name, _march, _features in build.LINUX_ARM64_CPU_VARIANTS:
             self.assertIn(f"libggml-cpu-{name}.so", script)
@@ -473,11 +478,12 @@ class WorkflowWiringTest(unittest.TestCase):
                 "cortex-a53 libggml-cpu.so",
                 "cortex-a72 libggml-cpu.so",
                 "neoverse-n1 libggml-cpu-linux_armv8.2_2.so",
-                "neoverse-v1 libggml-cpu-linux_armv8.6_1.so",
-                "neoverse-n2 libggml-cpu-linux_armv8.6_1.so",
+                "neoverse-v1 libggml-cpu-linux_armv8.2_2.so",
+                "neoverse-n2 libggml-cpu-linux_armv8.2_2.so",
             ],
             cpus,
         )
+        self.assertIn('run_smoke neoverse-n2 "$work/baseline-only" libggml-cpu.so', script)
 
 
 if __name__ == "__main__":
