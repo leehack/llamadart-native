@@ -15,3 +15,15 @@ Sync the header and regenerate bindings when adopting the rebuild. Map
 
 - [Control-vector contract](control_vectors.md)
 - [Image-token budget contract](image_token_budget.md)
+
+## Other consumer changes
+
+- Linux ARM64 bundles ship `libggml-cpu.so` and
+  `libggml-cpu-linux_armv8.2_2.so`. The separate ARMv8.6 module was retired.
+  [CPU variants](linux_arm64_cpu_variants.md) · [#318](https://github.com/leehack/llamadart-native/pull/318)
+- The default exit-teardown wait for in-flight guarded calls rose from
+  2,000 ms to 5,000 ms. `llama_dart_exit_set_wait_ms` overrides the default.
+  [#309](https://github.com/leehack/llamadart-native/pull/309)
+- `llama_dart_model_load_from_fd` closes its duplicate descriptor before
+  constructing diagnostics for setup failures.
+  [Descriptor ownership](model_load_from_fd.md) · [#303](https://github.com/leehack/llamadart-native/pull/303)

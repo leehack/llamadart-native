@@ -17,6 +17,11 @@ The legacy `llama_dart_mtmd_supports_image_token_limit` retains its Gemma 4
 maximum-only behavior and accepts 70 through 1120. The new probe also caps the
 Gemma 4 maximum at 1120. llama.cpp itself permits larger maxima.
 
+`llama_dart_image_token_budget_api_version() >= 1` identifies the rebuild
+where both probes open only regular files and refuse pipes without waiting
+for data. Errors and log callbacks omit the filename argument when a file is
+missing, unreadable or invalid.
+
 After a supported result, set the requested fields of `mtmd_context_params`
 and leave the other fields at their defaults. The probe checks the image
 hyperparameters only. Projector initialization still requires valid weights

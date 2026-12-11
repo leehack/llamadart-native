@@ -1,7 +1,10 @@
+#include "common.h"
 #include "ggml-backend.h"
 #include "gguf.h"
+#include "gguf_file_test_support.h"
 #include "llama_dart_control_vector_test_hooks.h"
 #include "llama_dart_wrapper.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cassert>
@@ -87,10 +90,11 @@ struct direction {
   ggml_type type = GGML_TYPE_F32;
   int64_t width = kEmbd;
   int64_t rows = 0;
+  int64_t planes = 0;
 };
 
-void make_vectors(const char *path,
-                  std::initializer_list<direction> directions) {
+void make_vectors(const char *path, std::initializer_list<direction> directions,
+                  bool exact = false) {
   gguf_context *gguf = gguf_init_empty();
   gguf_set_val_str(gguf, "general.architecture", "controlvector");
   ggml_init_params params{};
@@ -98,14 +102,19 @@ void make_vectors(const char *path,
   ggml_context *ggml = ggml_init(params);
   assert(ggml != nullptr);
   for (const auto &d : directions) {
-    auto *tensor = d.rows == 0
-                       ? ggml_new_tensor_1d(ggml, d.type, d.width)
-                       : ggml_new_tensor_2d(ggml, d.type, d.width, d.rows);
+    ggml_tensor *tensor;
+    if (d.planes != 0) {
+      tensor = ggml_new_tensor_3d(ggml, d.type, d.width, d.rows, d.planes);
+    } else if (d.rows != 0) {
+      tensor = ggml_new_tensor_2d(ggml, d.type, d.width, d.rows);
+    } else {
+      tensor = ggml_new_tensor_1d(ggml, d.type, d.width);
+    }
     ggml_set_name(tensor, d.name);
     if (d.type == GGML_TYPE_F32) {
       auto *data = static_cast<float *>(tensor->data);
       for (int64_t i = 0; i < ggml_nelements(tensor); ++i) {
-        data[i] = (i % 2 ? d.value : -d.value) * (1 + i % 5);
+        data[i] = exact ? d.value : (i % 2 ? d.value : -d.value) * (1 + i % 5);
       }
     } else {
       std::memset(tensor->data, 0, ggml_nbytes(tensor));
@@ -144,6 +153,42 @@ void make_header_only(const char *path, uint64_t elements) {
   bytes.resize(128);
   std::ofstream file(path, std::ios::binary);
   assert(file.write(bytes.data(), bytes.size()));
+}
+
+namespace ft = gguf_file_test;
+
+void make_raw_vector(const ft::fs::path &path, const char *name,
+                     uint32_t alignment, std::initializer_list<uint64_t> shape,
+                     float value, size_t trailing_pad_bytes) {
+  std::string bytes = "GGUF";
+  const auto number = [&](auto value) {
+    bytes.append(reinterpret_cast<const char *>(&value), sizeof(value));
+  };
+  const auto text = [&](const std::string &value) {
+    number(static_cast<uint64_t>(value.size()));
+    bytes += value;
+  };
+  number(uint32_t{3});
+  number(uint64_t{1}); // tensors
+  number(uint64_t{1}); // key-value pairs
+  text("general.alignment");
+  number(static_cast<uint32_t>(GGUF_TYPE_UINT32));
+  number(alignment);
+  text(name);
+  number(static_cast<uint32_t>(shape.size()));
+  uint64_t elements = 1;
+  for (const uint64_t extent : shape) {
+    number(extent);
+    elements *= extent;
+  }
+  number(static_cast<uint32_t>(GGML_TYPE_F32));
+  number(uint64_t{0}); // tensor offset
+  bytes.resize((bytes.size() + alignment - 1) / alignment * alignment);
+  for (uint64_t i = 0; i < elements; ++i) {
+    number(value);
+  }
+  bytes.resize(bytes.size() + trailing_pad_bytes);
+  ft::write_bytes(path, bytes);
 }
 
 using model_ptr = std::unique_ptr<llama_model, decltype(&llama_dart_exit_free)>;
@@ -216,13 +261,251 @@ int32_t set(llama_context *ctx,
                                         start, end);
 }
 
+constexpr const char *kPathMarker = "cvec-secret-marker-9f4a";
+
+void reject_file(llama_context *ctx, const char *path) {
+  assert(set(ctx, {{path, 1.0f}}) == LLAMA_DART_CONTROL_VECTOR_STATUS_REJECTED);
+  const char *error = llama_dart_last_error();
+  assert(error);
+  ft::check_private(error, kPathMarker, "control vector error");
+}
+
+void stderr_probe(const ft::fs::path &dir) {
+  const auto model_path = (dir / "model.gguf").u8string();
+  make_model(model_path.c_str(), 4);
+  llama_dart_set_log_level(0);
+  auto model = load_model(model_path.c_str());
+  auto ctx = make_context(model.get());
+  const auto path = [&](const char *suffix) {
+    return dir / (std::string(kPathMarker) + suffix);
+  };
+  const auto missing = path("-missing.gguf").u8string();
+  const auto unreadable = path("-unreadable.gguf");
+  const auto directory = path("-directory");
+  const auto bad = path("-invalid.gguf");
+  const auto bad_path = bad.u8string();
+  ft::fs::create_directory(directory);
+  const auto probe = [&] {
+    reject_file(ctx.get(), missing.c_str());
+    ft::with_unreadable_file(unreadable,
+                             [&](const char *p) { reject_file(ctx.get(), p); });
+    reject_file(ctx.get(), directory.u8string().c_str());
+#ifdef _WIN32
+    reject_file(ctx.get(), "NUL");
+    ft::with_named_pipe(dir, [&](const char *p) { reject_file(ctx.get(), p); });
+#else
+    reject_file(ctx.get(), "/dev/null");
+#endif
+    for (const direction d :
+         {direction{"direction.0"}, direction{"direction.5"},
+          direction{"direction.1", 0.0f, GGML_TYPE_F32, 32, 2},
+          direction{"foo"}}) {
+      make_vectors(bad_path.c_str(), {d});
+      reject_file(ctx.get(), bad_path.c_str());
+    }
+    make_vectors(bad_path.c_str(), {});
+    reject_file(ctx.get(), bad_path.c_str());
+    make_raw_vector(bad, "direction.1", 512, {kEmbd}, 1.0f, 0);
+    reject_file(ctx.get(), bad_path.c_str());
+    ft::write_bytes(bad, "NOT_GGUF_DATA");
+    reject_file(ctx.get(), bad_path.c_str());
+    ft::write_bytes(bad, std::string("GGUF") + std::string(12, '\0'));
+    reject_file(ctx.get(), bad_path.c_str());
+  };
+
+  for (int level : {3, 1}) {
+    llama_dart_set_log_level(level);
+    probe();
+    common_log_flush(common_log_main());
+    assert(std::fflush(stderr) == 0);
+  }
+  std::string log;
+  ggml_log_set(ft::capture_log, &log);
+  llama_log_set(ft::capture_log, &log);
+  probe();
+  common_log_flush(common_log_main());
+  llama_dart_set_log_level(3);
+  ft::check_private(log, kPathMarker, "control vector log callback");
+}
+
+void observe_vector(const float *data, size_t len, int32_t n_embd,
+                    int32_t start, int32_t end, void *context) {
+  assert(data && len == kEmbd * 4 && n_embd == kEmbd && start == 1 && end == 4);
+  static_cast<std::vector<float> *>(context)->assign(data, data + len);
+}
+
+std::vector<float>
+assert_vector_parity(const char *scenario, llama_context *ctx,
+                     std::initializer_list<llama_dart_control_vector> vectors) {
+  std::vector<common_control_vector_load_info> infos;
+  for (const auto &input : vectors) {
+    infos.push_back({input.strength, input.path});
+  }
+  auto expected = common_control_vector_load(infos, 4);
+  assert(expected.n_embd == kEmbd);
+  expected.data.resize(kEmbd * 4, 0.0f);
+  std::vector<float> observed;
+  llama_dart_test_set_control_vector_observer(observe_vector, &observed);
+  const int32_t status = set(ctx, vectors);
+  llama_dart_test_set_control_vector_observer(nullptr, nullptr);
+  if (status != LLAMA_DART_CONTROL_VECTOR_STATUS_OK ||
+      observed.size() != expected.data.size() ||
+      std::memcmp(observed.data(), expected.data.data(),
+                  expected.data.size() * sizeof(float)) != 0) {
+    std::fprintf(stderr, "%s: control vector differs from the pinned loader\n",
+                 scenario);
+    std::abort();
+  }
+  return expected.data;
+}
+
+void expect_file_rejection(llama_context *ctx, const char *path,
+                           const char *reason) {
+  const int32_t status = set(ctx, {{path, 1.0f}});
+  const char *error = llama_dart_last_error();
+  if (status != LLAMA_DART_CONTROL_VECTOR_STATUS_REJECTED || !error ||
+      !std::strstr(error, reason)) {
+    std::fprintf(stderr, "Expected '%s', got status %d and '%s'\n", reason,
+                 status, error ? error : "");
+    std::abort();
+  }
+}
+
+void test_vector_parity(llama_context *ctx, llama_context *reference,
+                        const ft::fs::path &dir) {
+  const auto first = (dir / "first.gguf").u8string();
+  const auto second = (dir / "second.gguf").u8string();
+  const auto third = (dir / "third.gguf").u8string();
+  const auto raw = dir / "raw.gguf";
+  const auto raw_path = raw.u8string();
+
+  make_vectors(first.c_str(), {{"direction.1", 1.0f}}, true);
+  make_vectors(second.c_str(),
+               {{"direction.1", 5.0e-8f}, {"direction.01", 5.0e-8f}}, true);
+  const auto rounded =
+      assert_vector_parity("same-layer rounding", ctx,
+                           {{first.c_str(), 1.0f}, {second.c_str(), 1.0f}});
+  assert(rounded.front() == std::nextafter(1.0f, 2.0f));
+
+  make_vectors(first.c_str(), {{"direction.1", 2.5e38f}}, true);
+  make_vectors(second.c_str(),
+               {{"direction.1", 1.5e38f}, {"direction.01", -1.5e38f}}, true);
+  const auto cancelled =
+      assert_vector_parity("same-file cancellation", ctx,
+                           {{first.c_str(), 1.0f}, {second.c_str(), 1.0f}});
+  assert(cancelled.front() == 2.5e38f);
+
+  make_vectors(first.c_str(),
+               {{"direction.1", 2.0e38f},
+                {"direction.01", 2.0e38f},
+                {"direction.001", -2.0e38f}},
+               true);
+  expect_file_rejection(ctx, first.c_str(), "makes the sum non-finite");
+
+  const float tiny = std::numeric_limits<float>::denorm_min();
+  make_vectors(
+      first.c_str(),
+      {{"direction.4", 1.0f}, {"direction.2", tiny}, {"direction.1", 0.173f}},
+      true);
+  make_vectors(second.c_str(),
+               {{"direction.1", 0.127f},
+                {"direction.01", -0.231f},
+                {"direction.001", tiny}},
+               true);
+  make_vectors(third.c_str(), {{"direction.2", 1.0f}}, true);
+  make_raw_vector(raw, "direction.1", 512, {kEmbd}, 0.219f, 256);
+  const auto mixed =
+      assert_vector_parity("weighted sparse aliases and custom alignment", ctx,
+                           {{first.c_str(), 0.37f},
+                            {second.c_str(), -1.13f},
+                            {third.c_str(), 0.0f},
+                            {raw_path.c_str(), 0.37f}});
+  assert(llama_set_adapter_cvec(reference, mixed.data(), mixed.size(), kEmbd, 1,
+                                4) == 0);
+  assert_same("pinned loader logits", logits(ctx), logits(reference));
+
+  make_raw_vector(raw, "direction.1", 32, {kEmbd, 1}, 0.375f, 0);
+  assert_vector_parity("trailing dimension of one", ctx,
+                       {{raw_path.c_str(), 1.0f}});
+
+  for (size_t padding : {0, 255}) {
+    make_raw_vector(raw, "direction.1", 512, {kEmbd}, 1.0f, padding);
+    assert(common_control_vector_load({{1.0f, raw_path}}, 4).n_embd == -1);
+    expect_file_rejection(ctx, raw_path.c_str(), "could not be loaded");
+  }
+  make_raw_vector(raw, "direction.1", 512, {32}, 1.0f, 0);
+  assert(common_control_vector_load({{1.0f, raw_path}}, 4).n_embd == -1);
+  expect_file_rejection(ctx, raw_path.c_str(), "could not be loaded");
+
+  for (const direction d :
+       {direction{"direction.1", 0.0f, GGML_TYPE_F32, 32, 2},
+        direction{"direction.1", 0.0f, GGML_TYPE_F32, 16, 2, 2}}) {
+    make_vectors(first.c_str(), {d}, true);
+    expect_file_rejection(ctx, first.c_str(), "could not be loaded");
+  }
+  for (size_t trailing_zeros : {256, 0}) {
+    make_raw_vector(raw, "direction.1", 32, {32}, 1.0f, trailing_zeros);
+    expect_file_rejection(ctx, raw_path.c_str(),
+                          "has n_embd 32, the model has 64");
+  }
+  make_raw_vector(raw, "direction.1", 32, {0}, 0.0f, 0);
+  expect_file_rejection(ctx, raw_path.c_str(),
+                        "has n_embd 0, the model has 64");
+  make_raw_vector(raw, "direction.1", 32, {kEmbd, 0}, 0.0f, 0);
+  expect_file_rejection(ctx, raw_path.c_str(),
+                        "has n_embd 0, the model has 64");
+  make_vectors(
+      first.c_str(),
+      {{"direction.1", 0.0f, GGML_TYPE_F32, 32}, {"direction.2", 0.0f}}, true);
+  expect_file_rejection(ctx, first.c_str(), "could not be loaded");
+  for (const char *name :
+       {"direction.", "direction.-1", "direction.abc", "direction.99999999999",
+        "direction.1x0", "direction.+1", "direction. 1"}) {
+    make_vectors(first.c_str(), {{name}}, true);
+    expect_file_rejection(ctx, first.c_str(), "could not be loaded");
+  }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
 #ifdef LLAMADART_TEST_CPU_BACKEND
   assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
 #endif
   llama_backend_init();
+#ifndef _WIN32
+  if (argc == 3 && std::strcmp(argv[1], "--fifo-probe") == 0) {
+    const ft::fs::path path(argv[2]);
+    const auto model_path = (path.parent_path() / "fifo-model.gguf").u8string();
+    make_model(model_path.c_str(), 4);
+    llama_dart_set_log_level(0);
+    auto model = load_model(model_path.c_str());
+    auto ctx = make_context(model.get());
+    std::string log;
+    ggml_log_set(ft::capture_log, &log);
+    llama_log_set(ft::capture_log, &log);
+    reject_file(ctx.get(), path.c_str());
+    llama_dart_set_log_level(3);
+    assert(log.empty());
+    assert(!llama_dart_open_regular_file(path.c_str()).file);
+    return 0;
+  }
+#endif
+  if (argc == 3 && std::strcmp(argv[1], "--stderr-probe") == 0) {
+    stderr_probe(ft::fs::u8path(argv[2]));
+    return 0;
+  }
+  const ft::temp_directory dir("llamadart-control-vector");
+#ifdef _WIN32
+  common_log_flush(common_log_main());
+  const auto stderr_log = ft::capture_stderr(dir.path / "stderr.log",
+                                             [&] { stderr_probe(dir.path); });
+#else
+  const auto stderr_log =
+      ft::capture_child_stderr(argv[0], "--stderr-probe", dir.path.c_str());
+#endif
+  ft::check_private(stderr_log, kPathMarker, "control vector stderr");
+  assert(llama_dart_control_vector_api_version() == 1);
   const char *model_path = "control_vector_model.gguf";
   const char *one_layer_path = "control_vector_one_layer.gguf";
   const char *a = "control_vector_a.gguf";
@@ -351,6 +634,16 @@ int main() {
   llama_dart_test_fail_next_control_vector_apply();
   expect_error(set(ctx.get(), {{b, 1.0f}}),
                LLAMA_DART_CONTROL_VECTOR_STATUS_CONTEXT_UNUSABLE, "injected");
+  test_vector_parity(ctx.get(), reference.get(), dir.path);
+  ft::check_special_files(
+      argv[0], dir.path, ft::fs::absolute(b),
+      [&](const char *path) {
+        assert(set(ctx.get(), {{path, 1.0f}}) ==
+               LLAMA_DART_CONTROL_VECTOR_STATUS_OK);
+        assert_same("regular file through alternate path", logits(ctx.get()),
+                    only_b);
+      },
+      [&](const char *path) { reject_file(ctx.get(), path); });
   ctx.reset();
   reference.reset();
   one_layer_ctx.reset();

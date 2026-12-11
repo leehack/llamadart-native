@@ -16,6 +16,7 @@
 #include "llama_dart_vocab_test_hooks.h"
 #endif
 #include "llama_dart_evaluate_internal.h"
+#include "llama_dart_gguf_internal.h"
 #include "llama_dart_image_token_limit_internal.h"
 #include "llama_dart_mtmd_compat.h"
 #include "llama_dart_speculative_compat.h"
@@ -34,7 +35,6 @@
 #include "common.h"
 #include "fit.h"
 #include "ggml.h"
-#include "gguf.h"
 #include "llama-ext.h"
 #include "log.h"
 #include "mtmd.h"
@@ -2265,6 +2265,10 @@ LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_limit(
   });
 }
 
+LLAMADART_API uint32_t llama_dart_image_token_budget_api_version(void) {
+  return LLAMA_DART_IMAGE_TOKEN_BUDGET_API_VERSION;
+}
+
 LLAMADART_API int32_t llama_dart_mtmd_supports_image_token_budget(
     const char *mmproj_fname, int32_t min_tokens, int32_t max_tokens) {
   return llama_dart_barrier<int32_t>(
@@ -3214,56 +3218,155 @@ static std::atomic<bool> g_test_fail_control_vector_apply{false};
 LLAMADART_API void llama_dart_test_fail_next_control_vector_apply(void) {
   g_test_fail_control_vector_apply.store(true);
 }
+
+using control_vector_observer = void (*)(const float *, size_t, int32_t,
+                                         int32_t, int32_t, void *);
+static thread_local control_vector_observer g_test_control_vector_observer =
+    nullptr;
+static thread_local void *g_test_control_vector_observer_data = nullptr;
+
+LLAMADART_API void
+llama_dart_test_set_control_vector_observer(control_vector_observer observer,
+                                            void *user_data) {
+  g_test_control_vector_observer = observer;
+  g_test_control_vector_observer_data = user_data;
+}
 #endif
 
-static int64_t llama_dart_file_size(const char *path) {
-  const std::unique_ptr<FILE, int (*)(FILE *)> file(ggml_fopen(path, "rb"),
-                                                    std::fclose);
-  if (!file)
-    return -1;
-#if defined(_WIN32)
-  if (_fseeki64(file.get(), 0, SEEK_END) != 0)
-    return -1;
-  return _ftelli64(file.get());
-#else
-  if (fseeko(file.get(), 0, SEEK_END) != 0)
-    return -1;
-  return ftello(file.get());
-#endif
+LLAMADART_API uint32_t llama_dart_control_vector_api_version(void) {
+  return LLAMA_DART_CONTROL_VECTOR_API_VERSION;
 }
 
-// llama.cpp's loader allocates what the header declares before it reads, and
-// aborts when that allocation fails, so the header is checked first.
-static void llama_dart_check_control_vector_file(const char *path,
-                                                 int32_t n_embd,
-                                                 const std::string &name) {
-  const std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
-      gguf_init_from_file(path, {/*no_alloc=*/true, /*ctx=*/nullptr}),
-      gguf_free);
-  const int64_t file_size = gguf ? llama_dart_file_size(path) : -1;
-  if (file_size < 0) {
-    throw std::runtime_error(
-        name + " could not be read: not a readable, well-formed GGUF file");
+static int32_t llama_dart_parse_control_vector_layer(const char *name,
+                                                     int32_t n_layer) {
+  if (name == nullptr || std::strncmp(name, "direction.", 10) != 0) {
+    return -1;
   }
-  const uint64_t data_start = gguf_get_data_offset(gguf.get());
-  for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
-    const uint64_t size = gguf_get_tensor_size(gguf.get(), i);
-    if (std::strncmp(gguf_get_tensor_name(gguf.get(), i), "direction.", 10) !=
-            0 ||
-        gguf_get_tensor_type(gguf.get(), i) != GGML_TYPE_F32 ||
+  int64_t layer = 0;
+  for (const char *p = name + 10; *p != '\0'; ++p) {
+    if (*p < '0' || *p > '9') {
+      return -1;
+    }
+    layer = layer * 10 + (*p - '0');
+    if (layer > n_layer) {
+      return -1;
+    }
+  }
+  return layer > 0 ? static_cast<int32_t>(layer) : -1;
+}
+
+static std::vector<float>
+llama_dart_load_control_vector_file(const char *path, float strength,
+                                    int32_t n_layer, int32_t n_embd,
+                                    const std::string &name) {
+  const auto unreadable = [&] {
+    return std::runtime_error(
+        name + " could not be read: not a readable, well-formed GGUF file");
+  };
+  const auto unloadable = [&] {
+    return std::runtime_error(
+        name +
+        " could not be loaded: the file is unreadable, or a direction "
+        "tensor is missing, not 1-D F32, or not for a layer in [1, " +
+        std::to_string(n_layer) + "]");
+  };
+
+  const auto opened = llama_dart_open_gguf_metadata(path);
+  if (!opened.gguf) {
+    throw unreadable();
+  }
+  const auto *gguf = opened.gguf.get();
+  const int64_t n_tensors = gguf_get_n_tensors(gguf);
+  const uint64_t data_start = gguf_get_data_offset(gguf);
+  const uint64_t length = static_cast<uint64_t>(opened.size);
+  for (int64_t i = 0; i < n_tensors; ++i) {
+    const uint64_t size = gguf_get_tensor_size(gguf, i);
+    if (std::strncmp(gguf_get_tensor_name(gguf, i), "direction.", 10) != 0 ||
+        gguf_get_tensor_type(gguf, i) != GGML_TYPE_F32 ||
         size > static_cast<uint64_t>(n_embd) * sizeof(float)) {
       throw std::runtime_error(
           name + " has a tensor that is not an F32 direction of at most " +
           std::to_string(n_embd) + " elements");
     }
-    const uint64_t offset = gguf_get_tensor_offset(gguf.get(), i);
-    const uint64_t length = static_cast<uint64_t>(file_size);
+    const uint64_t offset = gguf_get_tensor_offset(gguf, i);
     if (data_start > length || offset > length - data_start ||
         size > length - data_start - offset) {
       throw std::runtime_error(name +
                                " has tensor data past the end of the file");
     }
   }
+
+  if (n_tensors <= 0) {
+    throw unloadable();
+  }
+  // The pinned loader reads the last tensor's padding with the tensor data.
+  const uint64_t alignment = gguf_get_alignment(gguf);
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+    throw unloadable();
+  }
+  const int64_t last = n_tensors - 1;
+  const uint64_t last_offset = gguf_get_tensor_offset(gguf, last);
+  const uint64_t last_size = gguf_get_tensor_size(gguf, last);
+  const uint64_t remainder = last_size % alignment;
+  const uint64_t padding = remainder == 0 ? 0 : alignment - remainder;
+  if (data_start > length || last_offset > length - data_start ||
+      last_size > length - data_start - last_offset ||
+      padding > length - data_start - last_offset - last_size) {
+    throw unloadable();
+  }
+
+  struct tensor_read {
+    int32_t layer;
+    uint64_t offset;
+  };
+  std::vector<tensor_read> tensors;
+  int32_t max_layer = 0;
+  int64_t file_n_embd = -1;
+  for (int64_t i = 0; i < n_tensors; ++i) {
+    const int32_t layer = llama_dart_parse_control_vector_layer(
+        gguf_get_tensor_name(gguf, i), n_layer);
+    if (layer < 0) {
+      throw unloadable();
+    }
+    const int64_t *ne = gguf_get_tensor_ne(gguf, i);
+    int64_t elements = ne[0];
+    for (int d = 1; d < GGML_MAX_DIMS; ++d) {
+      if (ne[d] > 1) {
+        throw unloadable();
+      }
+      elements *= ne[d];
+    }
+    if (file_n_embd == -1) {
+      file_n_embd = elements;
+    } else if (file_n_embd != elements) {
+      throw unloadable();
+    }
+    max_layer = std::max(max_layer, layer);
+    tensors.push_back({layer, data_start + gguf_get_tensor_offset(gguf, i)});
+  }
+  if (file_n_embd != n_embd) {
+    throw std::runtime_error(name + " has n_embd " +
+                             std::to_string(file_n_embd) + ", the model has " +
+                             std::to_string(n_embd));
+  }
+
+  // Sum same-layer directions within each file before adding across files.
+  std::vector<float> file_data(static_cast<size_t>(n_embd) * max_layer, 0.0f);
+  std::vector<float> buffer(static_cast<size_t>(n_embd));
+  for (const auto &tensor : tensors) {
+    FILE *file = opened.file.get();
+    if (!llama_dart_seek_file(file, tensor.offset) ||
+        std::fread(buffer.data(), sizeof(float), buffer.size(), file) !=
+            buffer.size()) {
+      throw unreadable();
+    }
+    float *dst =
+        file_data.data() + static_cast<size_t>(n_embd) * (tensor.layer - 1);
+    for (int32_t j = 0; j < n_embd; ++j) {
+      dst[j] += buffer[j] * strength;
+    }
+  }
+  return file_data;
 }
 
 LLAMADART_API int32_t llama_dart_set_control_vectors(
@@ -3281,6 +3384,10 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
 #if defined(LLAMADART_TESTING)
           if (g_test_fail_control_vector_apply.exchange(false)) {
             throw std::runtime_error("injected control vector apply failure");
+          }
+          if (g_test_control_vector_observer) {
+            g_test_control_vector_observer(data, len, n_embd, start, end,
+                                           g_test_control_vector_observer_data);
           }
 #endif
           if (llama_set_adapter_cvec(ctx, data, len, n_embd, start, end) != 0) {
@@ -3321,23 +3428,10 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
             throw std::invalid_argument(name +
                                         " has a strength that is not finite");
           }
-          llama_dart_check_control_vector_file(vectors[i].path, n_embd, name);
-          const common_control_vector_data one = common_control_vector_load(
-              {{vectors[i].strength, vectors[i].path}}, n_layer);
-          if (one.n_embd == -1) {
-            throw std::runtime_error(
-                name +
-                " could not be loaded: the file is unreadable, or a direction "
-                "tensor is missing, not 1-D F32, or not for a layer in [1, " +
-                std::to_string(n_layer) + "]");
-          }
-          if (one.n_embd != n_embd || one.data.size() > data.size()) {
-            throw std::runtime_error(
-                name + " has n_embd " + std::to_string(one.n_embd) +
-                ", the model has " + std::to_string(n_embd));
-          }
-          for (size_t j = 0; j < one.data.size(); ++j) {
-            data[j] += one.data[j];
+          const auto one = llama_dart_load_control_vector_file(
+              vectors[i].path, vectors[i].strength, n_layer, n_embd, name);
+          for (size_t j = 0; j < one.size(); ++j) {
+            data[j] += one[j];
             if (!std::isfinite(data[j])) {
               throw std::runtime_error(name + " makes the sum non-finite");
             }

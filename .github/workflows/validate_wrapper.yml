@@ -762,13 +762,14 @@ jobs:
           llamadart_asr_stream_meter_test
           llamadart_tts_stream_test
           llamadart_image_token_limit_test
+          llamadart_control_vector_test
       - name: Run the barrier and Vulkan probe tests
         shell: pwsh
         run: |
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |
