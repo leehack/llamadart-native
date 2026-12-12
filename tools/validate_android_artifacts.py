@@ -129,9 +129,14 @@ def exception_runtime_errors(symbols: dict[str, tuple[set[str], set[str]]]) -> l
     return errors
 
 
+def android_cpu_arch(libraries: list[Path]) -> str:
+    # The arm64 package uses named CPU variants, including its baseline.
+    return "arm64" if any(lib.name.startswith("libggml-cpu-android_") for lib in libraries) else "x86_64"
+
+
 def cpu_variant_errors(libraries: list[Path]) -> list[str]:
     names = {library.name for library in libraries}
-    if not any(name.startswith("libggml-cpu-android_") for name in names):
+    if android_cpu_arch(libraries) != "arm64":
         return [] if llama_cpp_patches.CPU_LIBRARY in names else [
             f"{llama_cpp_patches.CPU_LIBRARY}: not in the bundle"
         ]
@@ -159,7 +164,7 @@ def validate_directory(args: argparse.Namespace) -> None:
         android_hexagon.validate_core_layout(args.out_dir)
     errors.extend(exception_runtime_errors(symbols))
     errors.extend(llama_cpp_patches.android_marker_errors(
-        args.out_dir, include_cpu=not args.backend_only))
+        args.out_dir, include_cpu=not args.backend_only, cpu_arch=android_cpu_arch(libraries)))
     if not args.backend_only:
         errors.extend(cpu_variant_errors(libraries))
     for symbol in EXCEPTION_RUNTIME_SYMBOLS:

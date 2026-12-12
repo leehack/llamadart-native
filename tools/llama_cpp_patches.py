@@ -23,7 +23,8 @@ SERIES_KEYS = frozenset({
     "file", "tracking", "upstream", "android_markers", "apple_markers", "upstream_fix",
     "upstream_fix_path", "required_text",
 })
-MARKER_KEYS = frozenset({"library", "text"})
+MARKER_REQUIRED_KEYS = frozenset({"library", "text"})
+MARKER_KEYS = MARKER_REQUIRED_KEYS | {"arch"}
 
 
 class PatchError(Exception):
@@ -78,20 +79,26 @@ def load_series(patches_dir: Path = PATCHES_DIR) -> list[dict]:
                 raise PatchError(f"{series_path}: {name}: \"{key}\" must be an https URL")
         # The artifact check is what keeps a release from losing a patch, so
         # every patch must give it something to find.
-        marker_lists = [entry[key] for key in ("android_markers", "apple_markers") if key in entry]
+        marker_lists = {key: entry[key] for key in ("android_markers", "apple_markers") if key in entry}
         if not marker_lists or not all(
             isinstance(markers, list) and markers and all(
                 isinstance(marker, dict)
-                and set(marker) == MARKER_KEYS
-                and all(isinstance(value, str) and value for value in marker.values())
+                and MARKER_REQUIRED_KEYS <= marker.keys() <= MARKER_KEYS
+                and all(isinstance(marker[key], str) and marker[key] for key in MARKER_REQUIRED_KEYS)
                 for marker in markers
             )
-            for markers in marker_lists
+            for markers in marker_lists.values()
         ):
             raise PatchError(
                 f"{series_path}: {name}: \"android_markers\" or \"apple_markers\" must list "
                 "at least one {library, text}"
             )
+        for key, markers in marker_lists.items():
+            if any("arch" in marker and (key != "android_markers" or marker["arch"] != "arm64")
+                   for marker in markers):
+                raise PatchError(
+                    f'{series_path}: {name}: "arch" must be "arm64" on an Android marker'
+                )
         fix = entry.get("upstream_fix")
         if fix is not None and not (isinstance(fix, str) and fix.strip()):
             raise PatchError(f"{series_path}: {name}: \"upstream_fix\" must be source text")
@@ -278,11 +285,14 @@ def marker_errors(
     require_library: bool = False,
     cpu_modules: list[str] | None = None,
     only_cpu: bool = False,
+    cpu_arch: str | None = None,
 ) -> list[str]:
     """Names each bundled library that lacks the text a carried patch compiles in."""
     errors: list[str] = []
     for entry in required_series(upstream, patches_dir):
         for marker in entry.get(key, []):
+            if "arch" in marker and marker["arch"] != cpu_arch:
+                continue
             library_name = marker["library"]
             if only_cpu and library_name != CPU_LIBRARY:
                 continue
@@ -303,11 +313,11 @@ def marker_errors(
 
 def android_marker_errors(
     out_dir: Path, patches_dir: Path = PATCHES_DIR, upstream: Path = UPSTREAM_DIR,
-    *, include_cpu: bool = True,
+    *, include_cpu: bool = True, cpu_arch: str | None = None,
 ) -> list[str]:
     return marker_errors(
         "android_markers", out_dir, patches_dir, upstream,
-        cpu_modules=_cpu_modules(out_dir) if include_cpu else [])
+        cpu_modules=_cpu_modules(out_dir) if include_cpu else [], cpu_arch=cpu_arch)
 
 
 def linux_arm64_cpu_marker_errors(
@@ -316,7 +326,7 @@ def linux_arm64_cpu_marker_errors(
     # Linux arm64 compiles the same CPU sources as Android arm64.
     return marker_errors(
         "android_markers", out_dir, patches_dir, upstream,
-        cpu_modules=_cpu_modules(out_dir), only_cpu=True)
+        cpu_modules=_cpu_modules(out_dir), only_cpu=True, cpu_arch="arm64")
 
 
 def apple_marker_errors(
