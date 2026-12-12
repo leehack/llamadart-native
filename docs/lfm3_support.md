@@ -61,7 +61,8 @@ The generator differs from Qwen3-TTS in ways an allowlist entry cannot cover:
 - Each frame is decoded to PCM inside its step, so a cancel lands within one
   frame and there is no long final decode.
 
-`llamadart_tts_lfm3_smoke` is the local check. With
+`llamadart_tts_lfm3_smoke --check-backend` checks CPU backend discovery
+without loading model weights. With
 [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF)
 at `02355c1a`, `LFM3-Audio-2B-Q4_K_M.gguf` (sha256 `9a773289…5be2`) and
 `mmproj-LFM3-Audio-2B-Q8_0.gguf` (`2b6648b1…e365`) pass on macOS arm64 CPU and

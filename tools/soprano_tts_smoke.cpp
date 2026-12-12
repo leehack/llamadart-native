@@ -1,4 +1,5 @@
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 #include "tts_cancel_smoke_check.h"
 
 #include "llama.h"
@@ -70,7 +71,7 @@ static bool write_wav(const std::string &path, const std::vector<float> &pcm, in
 }
 
 struct llama_backend_guard {
-    llama_backend_guard() { llama_backend_init(); }
+    llama_backend_guard() { llamadart_smoke_backend_init(); }
     ~llama_backend_guard() { llama_backend_free(); }
 };
 

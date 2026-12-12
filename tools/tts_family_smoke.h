@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 #include "tts_stream_smoke_check.h"
 
 #include "llama.h"
@@ -28,7 +29,7 @@ constexpr uint32_t older_types =
     (1u << LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS);
 
 struct backend_guard {
-    backend_guard() { llama_backend_init(); }
+    backend_guard() { llamadart_smoke_backend_init(); }
     ~backend_guard() { llama_backend_free(); }
 };
 

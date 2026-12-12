@@ -1,4 +1,5 @@
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 #include "tts_stream_smoke_check.h"
 
 #include "llama.h"
@@ -23,7 +24,7 @@ static constexpr uint32_t qwen3_bit = 1u << LLAMA_DART_TTS_MODEL_TYPE_QWEN3;
 static constexpr uint32_t lfm3_bit = 1u << LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO;
 
 struct llama_backend_guard {
-    llama_backend_guard() { llama_backend_init(); }
+    llama_backend_guard() { llamadart_smoke_backend_init(); }
     ~llama_backend_guard() { llama_backend_free(); }
 };
 
@@ -176,6 +177,14 @@ static std::string transcribe(llama_context *context, mtmd_context *mtmd, const 
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--check-backend") == 0) {
+        const llama_backend_guard backend;
+        if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+            std::fprintf(stderr, "CPU backend is not loaded\n");
+            return 1;
+        }
+        return 0;
+    }
     const bool use_gpu = argc > 1 && std::strcmp(argv[argc - 1], "--gpu") == 0;
     const int value_argc = argc - (use_gpu ? 1 : 0);
     const bool check_missing_template = value_argc == 6 && std::strcmp(argv[4], "--no-tts-model") == 0;
