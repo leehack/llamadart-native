@@ -61,7 +61,7 @@ def model_type_values(wrapper_header: Path) -> dict[str, int]:
     return {
         name: int(value)
         for name, value in re.findall(
-            r"LLAMA_DART_TTS_MODEL_TYPE_(\w+)\s*=\s*(\d+)", wrapper_header.read_text()
+            r"LLAMA_DART_TTS_MODEL_TYPE_(\w+)\s*=\s*(\d+)", wrapper_header.read_text(encoding="utf-8")
         )
     }
 
@@ -90,14 +90,14 @@ def expected_model_types(
 ) -> int:
     floor = minimum_model_types(llama_cpp, require_floor=require_floor)
     values = model_type_values(wrapper_header)
-    mtmd = (llama_cpp / "tools/mtmd/mtmd.h").read_text()
+    mtmd = (llama_cpp / "tools/mtmd/mtmd.h").read_text(encoding="utf-8")
     # An anchor, so that a moved header cannot pass as "no optional types".
     if "MTMD_GEN_AUDIO_TYPE_QWEN3TTS" not in mtmd:
         raise SystemExit(f"{llama_cpp}: MTMD_GEN_AUDIO_TYPE_QWEN3TTS not found in mtmd.h")
     mask = 1 << values["QWEN3"]
     for name, needles in FEATURES:
         if all(
-            re.search(pattern, (llama_cpp / header).read_text(), re.MULTILINE)
+            re.search(pattern, (llama_cpp / header).read_text(encoding="utf-8"), re.MULTILINE)
             for header, pattern in needles
         ):
             mask |= 1 << values[name]
