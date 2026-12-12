@@ -44,6 +44,9 @@ The test also requires selector mask 69 for Q4_0, Q8_0 and Q6_K and checks GEMV
 and GEMM against a scalar reference.
 
 Windows ARM64, Android release disassembly, Android device execution and
-SME-enabled execution have separate controls. The new ggml Q6_K repack path
-still needs numerical and performance qualification on physical SVE128 and
-SVE256 hardware.
+SME-enabled execution have separate controls. The shipped v1.1.1-4 Linux
+ARM64 bundle has ARMv8.0 and ARMv8.2 DOTPROD/FP16 modules. Neither compiles
+the new ggml SVE GEMV route, so the planned SVE128 Q6_K × Q8_K row was
+`NOT_RUN`. Physical SVE256 was unavailable. Numerical and performance
+qualification on either vector length needs an SVE-enabled build and
+matching hardware. See the [published results](v111_qualification.md#not_run).
