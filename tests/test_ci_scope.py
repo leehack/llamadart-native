@@ -115,6 +115,16 @@ class ScopeTests(unittest.TestCase):
                     ['README.md', 'tools/package_linux_artifact.py', path], 'pull_request'))
         self.assertTrue(apple_native_required([], 'pull_request'))
 
+    def test_macos_exit_teardown_builds_and_runs_tts_api_test(self):
+        workflow = (ROOT / '.github/workflows/validate_wrapper.yml').read_text(encoding='utf-8')
+        macos = workflow_job(workflow, 'macos-exit-teardown')
+        build = macos.split('- name: Build the exit teardown test\n', 1)[1].split('- name:', 1)[0]
+        self.assertRegex(build, r'\bllamadart_tts_api_test\b')
+        run = macos.split('- name: Run the exit teardown scenarios\n', 1)[1].split('- name:', 1)[0]
+        selection = re.search(r'ctest --test-dir \$\{\{ matrix\.build_dir \}\} -R "([^"]+)"', run)
+        self.assertIsNotNone(selection)
+        self.assertIn('tts_api', selection[1].split('|'))
+
     def test_android_linux_and_windows_only_inputs_skip_the_macos_lane_on_pull_requests(self):
         paths = sorted(NON_APPLE) + [
             '.github/actions/openvino-sidecar-build/action.yml',
