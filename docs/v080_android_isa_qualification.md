@@ -114,7 +114,9 @@ plus QEMU lane could not run locally: this host has no `qemu-aarch64`, no
 - The hosted `kleidiai-dispatch-emulated` job exercises the SVE256+I8MM
   kernels in the [current upstream row](v111_android_isa_qualification.md).
   QEMU must report 32-byte SVE vectors and SVE I8MM with SME disabled. The
-  test requires mask 69 for Q8_0, Q6_K and Q4_0 before checking their matmuls.
+  test's `--require-sve256-i8mm` mode checks production initialization logs
+  via `ggml_log_set` for SVE selection on Q4 and Q8 with SME disabled. It then
+  requires selector mask 69 for Q8_0, Q6_K and Q4_0 before checking their matmuls.
   Android SVE devices with 128-bit vectors never select these kernels.
   Physical SVE256 hardware, Android device runs and SME-enabled execution
   require separate validation.
