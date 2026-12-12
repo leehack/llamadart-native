@@ -24,6 +24,22 @@ APPLE_JOBS = ('macos-exit-teardown',)
 
 
 class ScopeTests(unittest.TestCase):
+    def test_contributing_cmake_floor_covers_presets_and_cmakelists(self):
+        contributing = (ROOT / 'CONTRIBUTING.md').read_text(encoding='utf-8')
+        cmakelists = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        presets = json.loads((ROOT / 'CMakePresets.json').read_text(encoding='utf-8'))['cmakeMinimumRequired']
+        version = r'(\d+\.\d+(?:\.\d+)?)'
+        documented = re.search(rf'^- CMake {version} or newer\b', contributing, re.MULTILINE)
+        direct = re.search(rf'^cmake_minimum_required\(VERSION {version}\b', cmakelists, re.MULTILINE)
+        self.assertIsNotNone(documented, 'CONTRIBUTING.md is missing a CMake version floor')
+        self.assertIsNotNone(direct, 'CMakeLists.txt is missing a CMake version floor')
+
+        def parts(text):
+            return tuple(map(int, (text + '.0').split('.')[:3]))
+
+        preset_floor = (presets['major'], presets['minor'], presets['patch'])
+        self.assertGreaterEqual(parts(documented[1]), max(preset_floor, parts(direct[1])))
+
     def test_known_tooling_and_docs_avoid_compilation(self):
         for path in ('docs/release_version_policy.md', 'README.md',
                      'scripts/release_publication.py', 'tests/test_release_contract.py'):

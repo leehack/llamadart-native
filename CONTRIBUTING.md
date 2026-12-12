@@ -10,7 +10,7 @@ Thanks for contributing.
 ## Prerequisites
 
 - Python 3
-- CMake 3.22 or newer and Ninja
+- CMake 3.23 or newer and Ninja
 - Platform toolchains (Android NDK, Xcode, MSVC, etc.)
 - Git submodules initialized
 
