@@ -24,6 +24,22 @@ APPLE_JOBS = ('macos-exit-teardown',)
 
 
 class ScopeTests(unittest.TestCase):
+    def test_contributing_cmake_floor_covers_presets_and_cmakelists(self):
+        contributing = (ROOT / 'CONTRIBUTING.md').read_text(encoding='utf-8')
+        cmakelists = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        presets = json.loads((ROOT / 'CMakePresets.json').read_text(encoding='utf-8'))['cmakeMinimumRequired']
+        version = r'(\d+\.\d+(?:\.\d+)?)'
+        documented = re.search(rf'^- CMake {version} or newer\b', contributing, re.MULTILINE)
+        direct = re.search(rf'^cmake_minimum_required\(VERSION {version}\b', cmakelists, re.MULTILINE)
+        self.assertIsNotNone(documented, 'CONTRIBUTING.md is missing a CMake version floor')
+        self.assertIsNotNone(direct, 'CMakeLists.txt is missing a CMake version floor')
+
+        def parts(text):
+            return tuple(map(int, (text + '.0').split('.')[:3]))
+
+        preset_floor = (presets['major'], presets['minor'], presets['patch'])
+        self.assertGreaterEqual(parts(documented[1]), max(preset_floor, parts(direct[1])))
+
     def test_known_tooling_and_docs_avoid_compilation(self):
         for path in ('docs/release_version_policy.md', 'README.md',
                      'scripts/release_publication.py', 'tests/test_release_contract.py'):
@@ -114,6 +130,16 @@ class ScopeTests(unittest.TestCase):
                 self.assertTrue(apple_native_required(
                     ['README.md', 'tools/package_linux_artifact.py', path], 'pull_request'))
         self.assertTrue(apple_native_required([], 'pull_request'))
+
+    def test_macos_exit_teardown_builds_and_runs_tts_api_test(self):
+        workflow = (ROOT / '.github/workflows/validate_wrapper.yml').read_text(encoding='utf-8')
+        macos = workflow_job(workflow, 'macos-exit-teardown')
+        build = macos.split('- name: Build the exit teardown test\n', 1)[1].split('- name:', 1)[0]
+        self.assertRegex(build, r'\bllamadart_tts_api_test\b')
+        run = macos.split('- name: Run the exit teardown scenarios\n', 1)[1].split('- name:', 1)[0]
+        selection = re.search(r'ctest --test-dir \$\{\{ matrix\.build_dir \}\} -R "([^"]+)"', run)
+        self.assertIsNotNone(selection)
+        self.assertIn('tts_api', selection[1].split('|'))
 
     def test_android_linux_and_windows_only_inputs_skip_the_macos_lane_on_pull_requests(self):
         paths = sorted(NON_APPLE) + [

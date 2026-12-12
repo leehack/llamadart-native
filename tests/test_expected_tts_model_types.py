@@ -3,10 +3,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / 'tools'))
+import build
 import expected_tts_model_types as expected
+from workflow_text import job_block, step_keys, step_name, step_running, steps
 
 HEADER = ROOT / 'src/llama_dart_wrapper.h'
 QWEN3, LFM3, SOPRANO, CHATTERBOX, POCKET = 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5
@@ -139,6 +143,80 @@ class ExpectedTtsModelTypesTest(unittest.TestCase):
             out = subprocess.run([sys.executable, str(ROOT / 'tools/expected_tts_model_types.py'), str(root)],
                                  check=True, capture_output=True, text=True).stdout
         self.assertEqual('0xa\n', out)
+
+    def test_reads_every_input_as_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = checkout(Path(tmp), version=(1, 1, 1), soprano=True, lfm3_enum=True,
+                            helper=True, prompt=True, pocket_enum=True, chatterbox_enum=True,
+                            voices=True, read_tensor=True, kokoro_enum=True, voxcpm2_enum=True)
+            header = root / HEADER.name
+            header.write_bytes(HEADER.read_bytes())
+            inputs = {header, root / 'CMakeLists.txt', root / 'tools/mtmd/mtmd.h',
+                      root / 'tools/mtmd/mtmd-helper.h', root / 'common/chat.h'}
+            for path in inputs:
+                with path.open('a', encoding='utf-8') as stream:
+                    comment = '# café\n' if path.name == 'CMakeLists.txt' else '// café\n'
+                    stream.write(comment)
+
+            read_text = Path.read_text
+            reads = set()
+
+            def tracked_read(path: Path, *, encoding: str | None = None) -> str:
+                self.assertEqual('utf-8', encoding, str(path))
+                reads.add(path)
+                return read_text(path, encoding=encoding)
+
+            with patch.object(Path, 'read_text', tracked_read):
+                self.assertEqual(0xFE, expected.expected_model_types(root, header, require_floor=True))
+            self.assertEqual(inputs, reads)
+
+    def test_wrapper_and_cmake_enforce_expected_tts_model_types_at_compile_time(self) -> None:
+        cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        wrapper = (ROOT / 'src/llama_dart_wrapper.cpp').read_text(encoding='utf-8')
+        self.assertRegex(
+            cmake,
+            r'if\s*\(DEFINED LLAMADART_EXPECTED_TTS_MODEL_TYPES\)\s*'
+            r'target_compile_definitions\(llamadart_lib PRIVATE\s+'
+            r'LLAMADART_EXPECTED_TTS_MODEL_TYPES=\$\{LLAMADART_EXPECTED_TTS_MODEL_TYPES\}\)\s*endif\(\)',
+        )
+        self.assertRegex(
+            wrapper,
+            r'#ifdef LLAMADART_EXPECTED_TTS_MODEL_TYPES\s+'
+            r'static_assert\(llama_dart_tts_build_model_types\s*==\s*LLAMADART_EXPECTED_TTS_MODEL_TYPES,'
+            r'\s*"[^"]+"\);\s*#endif',
+        )
+
+    def test_build_py_passes_expected_tts_model_types_in_both_configure_paths(self) -> None:
+        build_dir = Path('/tmp/fake-build')
+        cases = (
+            (build.configure_and_build, 'macos-arm64-full', {'extra_cmake_args': ['-DEXTRA=1']}),
+            (build.configure_and_build_dir, build_dir, {'cmake_args': ['-DANDROID_ABI=arm64-v8a']}),
+        )
+        for configure, target, kwargs in cases:
+            with self.subTest(configure=configure.__name__):
+                with patch.object(build, 'run') as run, \
+                     patch.object(build, 'resolve_build_dir_for_preset', return_value=build_dir), \
+                     patch.object(build.expected_tts_model_types, 'expected_model_types', return_value=0xFE) as mask:
+                    configure(target, jobs=2, **kwargs)
+                mask.assert_called_once_with(build.THIRD_PARTY_DIR / 'llama.cpp',
+                                             build.REPO_ROOT / 'src/llama_dart_wrapper.h', require_floor=True)
+                self.assertIn('-DLLAMADART_EXPECTED_TTS_MODEL_TYPES=0xfe', run.call_args_list[0].args[0])
+
+    def test_native_release_checks_packaged_macos_tts_model_types(self) -> None:
+        apple = job_block('native_release.yml', 'build-apple')
+        check = step_running(apple, 'llama_dart_tts_supported_model_types')
+        self.assertIn("if: matrix.target == 'macos-arm64'", check)
+        self.assertIn('run', step_keys(check))
+        self.assertNotIn('continue-on-error', step_keys(check))
+        self.assertIn('EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py --require-floor)"', check)
+        self.assertIn('python3 - "bin/${{ matrix.out_dir }}/libllamadart.dylib" "$EXPECTED_TTS_MODEL_TYPES"', check)
+        self.assertIn('ctypes.CDLL(sys.argv[1]).llama_dart_tts_supported_model_types', check)
+        self.assertRegex(check, r'if actual != expected:\n\s+raise SystemExit\(')
+
+        names = [step_name(step) for step in steps(apple)]
+        position = names.index(step_name(check))
+        self.assertLess(names.index('Validate Apple wrapper exports'), position)
+        self.assertLess(position, names.index('Upload'))
 
 
 class PinnedCheckoutTest(unittest.TestCase):

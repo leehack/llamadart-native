@@ -38,8 +38,10 @@ inside the same 22 exact audited functions. Module SHA-256
 The hosted `kleidiai-dispatch-emulated` job checks compiled selectors and
 non-SVE QEMU profiles. It also runs QEMU with
 `-cpu max,sve-default-vector-length=32,sme=off`. With `GGML_KLEIDIAI_SME` unset
-and set to `1`, the test requires mask 69 for Q4_0, Q8_0 and Q6_K, then checks
-GEMV and GEMM against a scalar reference.
+and set to `1`, `--require-sve256-i8mm` checks the production initialization
+logs via `ggml_log_set` for SVE selection on Q4 and Q8 with SME disabled.
+The test also requires selector mask 69 for Q4_0, Q8_0 and Q6_K and checks GEMV
+and GEMM against a scalar reference.
 
 Windows ARM64, Android release disassembly, Android device execution and
 SME-enabled execution have separate controls. The new ggml Q6_K repack path

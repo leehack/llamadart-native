@@ -8,10 +8,12 @@
 #include "kernels.h"
 #include "kleidiai.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -140,6 +142,22 @@ static void check_sve256_selection(cpu_feature mask, const ggml_tensor * output,
             "selected SVE256+I8MM kernel has no matmul implementation");
 }
 
+struct kleidiai_log_capture {
+    std::vector<std::string> lines;
+
+    bool contains(const char * line) const {
+        return std::find(lines.begin(), lines.end(), line) != lines.end();
+    }
+};
+
+static void capture_kleidiai_log(ggml_log_level level, const char * text, void * data) {
+    std::fputs(text, stderr);
+    std::fflush(stderr);
+    if (level == GGML_LOG_LEVEL_INFO) {
+        static_cast<kleidiai_log_capture *>(data)->lines.emplace_back(text);
+    }
+}
+
 static void matmul_test(ggml_type type, int columns, bool use_kleidiai, cpu_feature sve256_mask) {
     const int k = (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q6_K) ? 256 : 64;
     constexpr int rows = 16;
@@ -223,6 +241,17 @@ int main(int argc, char ** argv) {
         require(kHasSveI8mm && runtime.has_dotprod && runtime.has_sve && sve_i8mm != CPU_FEATURE_NONE &&
                 runtime.sve_cnt == 32 && !runtime.has_sme, "runtime lacks SVE256+I8MM with SME disabled");
         require(LLAMADART_KLEIDIAI_HAS_KQUANTS, "Q6_K KleidiAI support is unavailable");
+        kleidiai_log_capture logs;
+        ggml_log_set(capture_kleidiai_log, &logs);
+        const auto kleidiai_buft = ggml_backend_cpu_kleidiai_buffer_type();
+        ggml_log_set(nullptr, nullptr);
+        require(kleidiai_buft != nullptr, "KleidiAI buffer type unavailable");
+        require(logs.contains("kleidiai: primary q4 kernel feature SVE\n"),
+                "production KleidiAI context did not select SVE for q4");
+        require(logs.contains("kleidiai: primary q8 kernel feature SVE\n"),
+                "production KleidiAI context did not select SVE for q8");
+        require(logs.contains("kleidiai: SME disabled\n"),
+                "production KleidiAI context did not report SME disabled");
         sve256_mask = CPU_FEATURE_DOTPROD | CPU_FEATURE_SVE | sve_i8mm;
         if (runtime.has_i8mm) sve256_mask |= CPU_FEATURE_I8MM;
         if (runtime.has_fp16) sve256_mask |= CPU_FEATURE_FP16;
