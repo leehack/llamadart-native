@@ -35,7 +35,13 @@ admitted, it checked 272,015 instructions and found 3,130 SVE/SME instructions
 inside the same 22 exact audited functions. Module SHA-256
 `2259a944db75536438cd9d71fe3c11d43eeede6d2e2a0b21b7264164c625d486`.
 
-The hosted compiled selectors, Windows ARM64, non-SVE emulation, Android
-release disassembly and real Android device execution are separate controls.
-Run the Q6_K path on SVE128 and SVE256 hardware before claiming numerical or
-performance qualification for those new kernels.
+The hosted `kleidiai-dispatch-emulated` job checks compiled selectors and
+non-SVE QEMU profiles. It also runs QEMU with
+`-cpu max,sve-default-vector-length=32,sme=off`. With `GGML_KLEIDIAI_SME` unset
+and set to `1`, the test requires mask 69 for Q4_0, Q8_0 and Q6_K, then checks
+GEMV and GEMM against a scalar reference.
+
+Windows ARM64, Android release disassembly, Android device execution and
+SME-enabled execution have separate controls. The new ggml Q6_K repack path
+still needs numerical and performance qualification on physical SVE128 and
+SVE256 hardware.
