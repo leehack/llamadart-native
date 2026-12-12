@@ -172,6 +172,19 @@ class ApplyTests(unittest.TestCase):
         (bundle / "libthing.dylib").write_bytes(b"b2 marker")
         self.assertEqual([], patches.apple_marker_errors(bundle, fixture.patches))
 
+    def test_only_android_markers_can_require_arm64(self) -> None:
+        fixture = self.fixture(**{"0001_edit_b": EDIT_B})
+        marker = fixture.series[0]["android_markers"][0]
+        for arch in ("x86_64", "", None, 64):
+            with self.subTest(arch=arch):
+                marker["arch"] = arch
+                fixture.write_series()
+                self.assert_rejected(fixture, '"arch" must be "arm64" on an Android marker')
+        marker["arch"] = "arm64"
+        fixture.series[0]["apple_markers"] = fixture.series[0].pop("android_markers")
+        fixture.write_series()
+        self.assert_rejected(fixture, '"arch" must be "arm64" on an Android marker')
+
     def test_an_upstream_fix_in_another_file_retires_the_patch(self) -> None:
         fixture = self.fixture(**{"0001_edit_b": EDIT_B})
         entry = fixture.series[0]
@@ -260,6 +273,7 @@ class ApplyTests(unittest.TestCase):
         fixture = self.fixture(**{"0001_edit_b": EDIT_B})
         fixture.series[0]["android_markers"] = [
             {"library": "libggml-cpu.so", "text": "CPU marker"},
+            {"library": "libggml-cpu.so", "text": "KleidiAI marker", "arch": "arm64"},
             {"library": "libggml-vulkan.so", "text": "Android marker"},
         ]
         fixture.write_series()
@@ -267,7 +281,7 @@ class ApplyTests(unittest.TestCase):
         (fixture.output / "libggml-vulkan.so").write_bytes(b"Linux Vulkan module")
         cpu_names = ["libggml-cpu.so", *build.linux_arm64_cpu_variant_libs()]
         for name in cpu_names:
-            (fixture.output / name).write_bytes(b"CPU marker")
+            (fixture.output / name).write_bytes(b"CPU marker\0KleidiAI marker")
         command = [
             sys.executable, str(ROOT / "tools/llama_cpp_patches.py"),
             "--patches", str(fixture.patches), "check-linux-arm64-cpu",
@@ -276,13 +290,15 @@ class ApplyTests(unittest.TestCase):
         good = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(0, good.returncode, good.stderr)
         for name in cpu_names:
-            with self.subTest(library=name):
-                module = fixture.output / name
-                module.write_bytes(b"without it")
-                bad = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(1, bad.returncode, bad.stderr)
-                self.assertIn(f"{name}: built without 0001-edit-b.patch", bad.stderr)
-                module.write_bytes(b"CPU marker")
+            module = fixture.output / name
+            for missing, present in (("CPU marker", "KleidiAI marker"), ("KleidiAI marker", "CPU marker")):
+                with self.subTest(library=name, missing=missing):
+                    module.write_bytes(present.encode())
+                    bad = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(1, bad.returncode, bad.stderr)
+                    self.assertIn(
+                        f"{name}: built without 0001-edit-b.patch (no {missing!r})", bad.stderr)
+            module.write_bytes(b"CPU marker\0KleidiAI marker")
 
     def test_an_unchanged_copy_keeps_its_timestamp(self) -> None:
         fixture = self.fixture(**{"0001_edit_b": EDIT_B})
@@ -415,7 +431,17 @@ class CarriedSeriesTests(unittest.TestCase):
             with self.subTest(patch=name):
                 self.check_exact_source_patch(name, marker, context)
 
-    def check_exact_source_patch(self, name: str, marker: str, context: str) -> None:
+    @unittest.skipUnless((UPSTREAM / "CMakeLists.txt").is_file(),
+                         "third_party/llama.cpp is not checked out")
+    def test_kleidiai_guard_applies_only_to_the_exact_source_and_retires_when_fixed(self) -> None:
+        self.check_exact_source_patch(
+            "0011-kleidiai-f16-reject-4d-batch.patch", "llamadart KleidiAI F16 4D guard",
+            "std::array<ggml_kleidiai_kernels *, GGML_KLEIDIAI_MAX_KERNEL_SLOTS> kernel_chain;",
+            upstream_fix="    // Synthetic upstream 4-D F16 matmul fix.")
+
+    def check_exact_source_patch(
+        self, name: str, marker: str, context: str, *, upstream_fix: str | None = None,
+    ) -> None:
         entry = next(entry for entry in patches.load_series() if entry["file"] == name)
         patch_text = (patches.PATCHES_DIR / name).read_text(encoding="utf-8")
         parsed = patches.parse_patch(name, patch_text)
@@ -445,6 +471,20 @@ class CarriedSeriesTests(unittest.TestCase):
             with self.assertRaises(patches.PatchError):
                 patches.apply_series(fixture / "upstream", patch_dir)
             self.assertEqual(rejected, source.read_text(encoding="utf-8"))
+            if upstream_fix:
+                entry["upstream_fix"] = upstream_fix
+                (patch_dir / "series.json").write_text(
+                    json.dumps({"patches": [entry]}), encoding="utf-8")
+                bundle = fixture / "bundle"
+                bundle.mkdir()
+                (bundle / "libggml-cpu-android_armv8.0_1.so").write_bytes(b"unpatched")
+                self.assertIn(name, patches.android_marker_errors(
+                    bundle, patch_dir, fixture / "upstream", cpu_arch="arm64")[0])
+                source.write_text(rejected + "\n" + upstream_fix + "\n", encoding="utf-8")
+                self.assertEqual([], patches.required_series(fixture / "upstream", patch_dir))
+                self.assertEqual(({}, []), patches.apply_available(fixture / "upstream", patch_dir))
+                self.assertEqual([], patches.android_marker_errors(
+                    bundle, patch_dir, fixture / "upstream", cpu_arch="arm64"))
         self.assertEqual(original, (UPSTREAM / parsed.path).read_text(encoding="utf-8"))
 
     @unittest.skipUnless((UPSTREAM / "CMakeLists.txt").is_file(),

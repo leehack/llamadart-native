@@ -79,13 +79,29 @@ This exception does not extend eligibility to other patches.
 
 Remove 0010 when upstream stops aborting during startup rollback.
 
+## KleidiAI F16 batches
+
+Patch 0011 fixes [native #331](https://github.com/leehack/llamadart-native/issues/331).
+On SME2, KleidiAI accepts 4-D F16 × F32 matrix multiplication but only
+writes the first batch along dimension 3. The guard declines this shape
+during graph planning so the generic CPU kernel computes every batch.
+The 3-D F16 path still uses KleidiAI on SME2.
+
+The issue was reproduced on Pixel 11 and an SME2 Mac. The dispatch test
+checks the result of every batch and verifies that KleidiAI still accepts
+the 3-D control when SME2 is enabled. Remove 0011 when pinned upstream
+handles all dimension-3 batches or declines the shape, and the same
+regression test passes on unpatched upstream with SME2 enabled.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the
   patch `file`, the `tracking` issue, the `upstream` pull request or issue to
   watch (a permalink to the upstream lines when there is none), and
   `android_markers`: a `library` of the Android bundle and a `text` that only
-  the patched source compiles into it. A patch of an Apple-only source has
+  the patched source compiles into it. An Android marker can set
+  `"arch": "arm64"` for code compiled only into arm64 bundles.
+  A patch of an Apple-only source has
   `apple_markers` instead, for the Apple bundles. An optional `upstream_fix`
   is exact text that the upstream repair puts in the patched source, or in the
   file named by `upstream_fix_path` when it repairs another one; see "Retiring
@@ -113,7 +129,9 @@ marker checks below catch missing patches.
 library lacks the `text` of an `android_markers` entry. It reads the built
 library, so it does not matter why the patch is missing. A marker on
 `libggml-cpu.so` is checked in every `libggml-cpu*.so` of the bundle (Android
-arm64 ships only the `libggml-cpu-android_*.so` variants). Android core bundles
+arm64 ships only the `libggml-cpu-android_*.so` variants). The KleidiAI 0011
+marker is required in Android arm64 and Linux arm64 CPU modules. Android
+x86_64 and Apple builds omit KleidiAI. Android core bundles
 must contain CPU modules even when all CPU marker patches are retired. The
 backend-only OpenCL release lanes skip CPU packaging checks because their
 payload contains only the OpenCL library. The Linux arm64 bundle audit

@@ -1,0 +1,13 @@
+diff --git a/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp b/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
+index 57a4a5662..0be69713f 100644
+--- a/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
++++ b/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
+@@ -1879,4 +1879,8 @@
+                     return nullptr;
+                 }
++                if (op->src[0]->ne[3] > 1 || op->src[1]->ne[3] > 1) {
++                    GGML_LOG_DEBUG("kleidiai: llamadart KleidiAI F16 4D guard: declining ne[3] > 1\n");
++                    return nullptr;
++                }
+                 std::array<ggml_kleidiai_kernels *, GGML_KLEIDIAI_MAX_KERNEL_SLOTS> kernel_chain;
+                 const int slot_total = kleidiai_collect_kernel_chain(op, kernel_chain);

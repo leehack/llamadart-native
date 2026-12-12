@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "ggml-cpu/traits.h"
 #include "ggml-cpu.h"
 #include "ggml-feats.h"
 #include "kernels.h"
@@ -224,6 +225,78 @@ static void matmul_test(ggml_type type, int columns, bool use_kleidiai, cpu_feat
     ggml_backend_free(backend);
 }
 
+static bool f16_batched_matmul_test(ggml::cpu::extra_buffer_type * kleidiai, bool sme2,
+                                    int k, int m, int n, int ne02, int ne03, int r2, int r3) {
+    const int ne12 = ne02 * r2;
+    const int ne13 = ne03 * r3;
+    constexpr float sentinel = -12345.0f;
+    auto backend = ggml_backend_cpu_init();
+    require(backend != nullptr, "CPU backend unavailable");
+    ggml_backend_cpu_set_n_threads(backend, 4);
+    auto ctx = ggml_init({ 1024 * 1024, nullptr, true });
+    require(ctx != nullptr, "context allocation failed");
+    auto weights = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, k, m, ne02, ne03);
+    auto input = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, k, n, ne12, ne13);
+    auto output = ggml_mul_mat(ctx, weights, input);
+    auto graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, output);
+    auto buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    require(buffer != nullptr, "CPU buffer unavailable");
+
+    // These binary fractions are exact in FP16 and in KleidiAI's BF16 packing.
+    std::vector<ggml_fp16_t> weight_data(ggml_nelements(weights));
+    std::vector<float> input_data(ggml_nelements(input));
+    for (size_t i = 0; i < weight_data.size(); ++i) {
+        weight_data[i] = ggml_fp32_to_fp16((static_cast<int>(i * 13 % 9) - 4) / 16.0f);
+    }
+    for (size_t i = 0; i < input_data.size(); ++i) {
+        input_data[i] = (static_cast<int>(i * 7 % 11) - 5) / 16.0f;
+    }
+    std::vector<float> actual(ggml_nelements(output), sentinel);
+    ggml_backend_tensor_set(weights, weight_data.data(), 0, ggml_nbytes(weights));
+    ggml_backend_tensor_set(input, input_data.data(), 0, ggml_nbytes(input));
+    ggml_backend_tensor_set(output, actual.data(), 0, ggml_nbytes(output));
+
+    const bool accelerated = kleidiai->get_tensor_traits(output) != nullptr;
+    const bool expected_acceleration = sme2 && ne13 == 1;
+    const bool dispatch_ok = accelerated == expected_acceleration;
+    require(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "F16 batched matmul compute failed");
+    ggml_backend_tensor_get(output, actual.data(), 0, ggml_nbytes(output));
+
+    bool values_ok = true;
+    for (int i13 = 0; i13 < ne13; ++i13) {
+        int untouched = 0;
+        int mismatched = 0;
+        for (int i12 = 0; i12 < ne12; ++i12) {
+            for (int col = 0; col < n; ++col) {
+                for (int row = 0; row < m; ++row) {
+                    const size_t w = (((i13 / r3) * ne02 + i12 / r2) * m + row) * k;
+                    const size_t x = ((i13 * ne12 + i12) * n + col) * k;
+                    const float result = actual[((i13 * ne12 + i12) * n + col) * m + row];
+                    double expected = 0.0;
+                    for (int i = 0; i < k; ++i) {
+                        expected += static_cast<double>(ggml_fp16_to_fp32(weight_data[w + i])) * input_data[x + i];
+                    }
+                    untouched += result == sentinel;
+                    mismatched += !std::isfinite(result) || std::fabs(result - expected) > 0.001;
+                }
+            }
+        }
+        if (untouched || mismatched) {
+            std::fprintf(stderr, "F16 batch i13=%d: %d/%d untouched, %d mismatched\n",
+                         i13, untouched, ne12 * n * m, mismatched);
+            values_ok = false;
+        }
+    }
+    std::printf("%s: F16 matmul k=%d m=%d n=%d weights batches=%dx%d input batches=%dx%d "
+                "KleidiAI=%d expected=%d\n", dispatch_ok && values_ok ? "PASS" : "FAIL",
+                k, m, n, ne02, ne03, ne12, ne13, accelerated, expected_acceleration);
+    ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    return dispatch_ok && values_ok;
+}
+
 int main(int argc, char ** argv) {
     const bool selectors_only = argc == 2 && std::strcmp(argv[1], "--selectors-only") == 0;
     const bool require_sve256_i8mm = argc == 2 && std::strcmp(argv[1], "--require-sve256-i8mm") == 0;
@@ -236,16 +309,16 @@ int main(int argc, char ** argv) {
     std::printf("Runtime: dotprod=%d i8mm=%d sve=%d svei8mm=%d sve_cnt=%d sme=%d sme2=%d\n",
                 runtime.has_dotprod, runtime.has_i8mm, runtime.has_sve, sve_i8mm != CPU_FEATURE_NONE,
                 runtime.sve_cnt, runtime.has_sme, runtime.has_sme2);
+    kleidiai_log_capture logs;
+    ggml_log_set(capture_kleidiai_log, &logs);
+    const auto kleidiai_buft = ggml_backend_cpu_kleidiai_buffer_type();
+    ggml_log_set(nullptr, nullptr);
+    require(kleidiai_buft != nullptr, "KleidiAI buffer type unavailable");
     auto sve256_mask = CPU_FEATURE_NONE;
     if (require_sve256_i8mm) {
         require(kHasSveI8mm && runtime.has_dotprod && runtime.has_sve && sve_i8mm != CPU_FEATURE_NONE &&
                 runtime.sve_cnt == 32 && !runtime.has_sme, "runtime lacks SVE256+I8MM with SME disabled");
         require(LLAMADART_KLEIDIAI_HAS_KQUANTS, "Q6_K KleidiAI support is unavailable");
-        kleidiai_log_capture logs;
-        ggml_log_set(capture_kleidiai_log, &logs);
-        const auto kleidiai_buft = ggml_backend_cpu_kleidiai_buffer_type();
-        ggml_log_set(nullptr, nullptr);
-        require(kleidiai_buft != nullptr, "KleidiAI buffer type unavailable");
         require(logs.contains("kleidiai: primary q4 kernel feature SVE\n"),
                 "production KleidiAI context did not select SVE for q4");
         require(logs.contains("kleidiai: primary q8 kernel feature SVE\n"),
@@ -269,5 +342,13 @@ int main(int argc, char ** argv) {
         const auto required_mask = type == GGML_TYPE_Q6_K ? sve256_mask : CPU_FEATURE_NONE;
         for (int columns : { 1, 4, 9 }) matmul_test(type, columns, optimized, required_mask);
     }
+    auto kleidiai = static_cast<ggml::cpu::extra_buffer_type *>(kleidiai_buft->context);
+    require(kleidiai != nullptr, "KleidiAI tensor traits unavailable");
+    const bool sme2 = runtime.has_sme2 && !logs.contains("kleidiai: SME disabled\n");
+    bool f16_ok = f16_batched_matmul_test(kleidiai, sme2, 256, 16, 16, 1, 1, 1, 2);
+    f16_ok &= f16_batched_matmul_test(kleidiai, sme2, 256, 16, 16, 3, 2, 1, 1);
+    f16_ok &= f16_batched_matmul_test(kleidiai, sme2, 64, 8, 33, 2, 3, 2, 1);
+    f16_ok &= f16_batched_matmul_test(kleidiai, sme2, 256, 16, 16, 2, 1, 2, 1);
+    require(f16_ok, "F16 batched matmul dispatch or result mismatch");
     return 0;
 }
