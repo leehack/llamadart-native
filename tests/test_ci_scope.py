@@ -214,6 +214,7 @@ class ScopeTests(unittest.TestCase):
         self.assertIn('ASAN_OPTIONS: detect_leaks=1', body)
         self.assertIn('LSAN_OPTIONS: exitcode=23', body)
         execution = body.index('ctest --test-dir build/speculative-asan -R')
+        self.assertIn('\n          set -o pipefail\n', body[:execution])
         guard_start = body.index('for expected in')
         guard = body[guard_start:]
         for test in (
