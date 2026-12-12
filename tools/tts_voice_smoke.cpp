@@ -1,6 +1,7 @@
 // Local check of the opt-in Chatterbox and Pocket TTS generators and their
 // predefined voices against real weights; see docs/tts_voices.md.
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 #include "tts_stream_smoke_check.h"
 
 #include "llama.h"
@@ -30,7 +31,7 @@ static constexpr uint32_t all_bits = qwen3_bit | (1u << LLAMA_DART_TTS_MODEL_TYP
                                      pocket_bit;
 
 struct llama_backend_guard {
-    llama_backend_guard() { llama_backend_init(); }
+    llama_backend_guard() { llamadart_smoke_backend_init(); }
     ~llama_backend_guard() { llama_backend_free(); }
 };
 

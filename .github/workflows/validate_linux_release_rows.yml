@@ -263,7 +263,7 @@ jobs:
           EXTRACT_DIR="${RUNNER_TEMP}/llamadart-clean-${{ matrix.arch }}"
           mkdir -p "$EXTRACT_DIR"
           tar -xzf artifact_payload/runtime.tar.gz -C "$EXTRACT_DIR"
-          EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py)"
+          EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py --require-floor)"
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             aarch64-linux-gnu-gcc tools/linux_dlopen_smoke.c -o "${RUNNER_TEMP}/linux-dlopen-smoke-arm64" -ldl
             env -u LD_LIBRARY_PATH qemu-aarch64 -L /usr/aarch64-linux-gnu \

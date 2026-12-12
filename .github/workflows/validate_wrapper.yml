@@ -468,7 +468,7 @@ jobs:
           EXTRACT_DIR="${RUNNER_TEMP}/llamadart-clean-${{ matrix.arch }}"
           mkdir -p "$EXTRACT_DIR"
           tar -xzf "linux-${{ matrix.arch }}.tar.gz" -C "$EXTRACT_DIR"
-          EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py)"
+          EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py --require-floor)"
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             aarch64-linux-gnu-gcc tools/linux_dlopen_smoke.c -o "${RUNNER_TEMP}/linux-dlopen-smoke-arm64" -ldl
             env -u LD_LIBRARY_PATH qemu-aarch64 -L /usr/aarch64-linux-gnu \
@@ -855,7 +855,7 @@ jobs:
           llamadart_f16_dot_accumulation_test
           llamadart_upstream_abi_test llamadart_mtmd_compat_test
           llamadart_asr_stream_api_test llamadart_asr_stream_meter_test
-          llamadart_kv_isolation_test
+          llamadart_kv_isolation_test llamadart_tts_api_test
       - name: Validate wrapper exports and the static destructor binding
         run: >-
           python3 tools/validate_exports.py --format nm --tool nm
@@ -866,7 +866,7 @@ jobs:
       # the Metal library, which takes most of a minute.
       - name: Run the exit teardown scenarios
         run: >-
-          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|fit_api|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|^llamadart_speculative_"
+          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|fit_api|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|tts_api|^llamadart_speculative_"
           --timeout 300 --output-on-failure
       # Apple CPUs have FHM, so the shipped build takes the FMLAL branch of
       # patch 0005. ARMv8.2-A with FP16 compiles its conversion branch, as on

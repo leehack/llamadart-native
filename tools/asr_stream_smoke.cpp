@@ -1,4 +1,5 @@
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
@@ -265,7 +266,7 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  llama_backend_init();
+  llamadart_smoke_backend_init();
   llama_dart_set_log_level(4);
   mtmd_log_set(quiet_log, nullptr);
   mtmd_helper_log_set(quiet_log, nullptr);

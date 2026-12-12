@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import android_hexagon
+import expected_tts_model_types
 import openvino_sdk
 import windows_runtime
 
@@ -187,6 +188,13 @@ def clean_build_dir(preset: str, clean: bool) -> Path:
     return build_dir
 
 
+def expected_tts_model_types_arg() -> str:
+    mask = expected_tts_model_types.expected_model_types(
+        THIRD_PARTY_DIR / "llama.cpp", REPO_ROOT / "src/llama_dart_wrapper.h", require_floor=True,
+    )
+    return f"-DLLAMADART_EXPECTED_TTS_MODEL_TYPES=0x{mask:x}"
+
+
 def configure_and_build(
     preset: str,
     *,
@@ -194,7 +202,7 @@ def configure_and_build(
     extra_cmake_args: list[str] | None = None,
     env: dict[str, str] | None = None,
 ) -> Path:
-    configure_cmd = ["cmake", "--preset", preset]
+    configure_cmd = ["cmake", "--preset", preset, expected_tts_model_types_arg()]
     if extra_cmake_args:
         configure_cmd.extend(extra_cmake_args)
     run(configure_cmd, env=env)
@@ -215,7 +223,7 @@ def configure_and_build_dir(
     env: dict[str, str] | None = None,
 ) -> Path:
     configure_cmd = ["cmake", "-S", str(REPO_ROOT), "-B", str(build_dir), "-G", "Ninja"]
-    configure_cmd.extend(cmake_args)
+    configure_cmd.extend([expected_tts_model_types_arg(), *cmake_args])
     run(configure_cmd, env=env)
 
     build_cmd = ["cmake", "--build", str(build_dir)]

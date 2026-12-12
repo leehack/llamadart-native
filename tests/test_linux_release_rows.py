@@ -89,7 +89,7 @@ class ReleaseRowsMirrorTest(unittest.TestCase):
         # #146: a linked CMake probe compiled LFM3 speech out of the GCC bundles.
         for workflow, job in ((RELEASE, "build-linux"), (LANE, "build-linux"), ("validate_wrapper.yml", "linux-artifact-contract")):
             step = step_running(job_block(workflow, job), "tools/linux_dlopen_smoke.c")
-            self.assertIn('EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py)"', step, (workflow, job))
+            self.assertIn('EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py --require-floor)"', step, (workflow, job))
             self.assertEqual(2, step.count('libllamadart.so" "$EXPECTED_TTS_MODEL_TYPES"'), (workflow, job))
 
     def test_steps_are_not_skipped_or_allowed_to_fail(self) -> None:

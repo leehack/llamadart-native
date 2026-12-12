@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.22)
 project(llamadart_native)
 
 find_package(Threads REQUIRED)
@@ -401,6 +401,11 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_MTMD_AUDIO_HAS_TEMP=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_TEMP}>
     LLAMADART_MTMD_AUDIO_HAS_SPEED=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_SPEED}>)
 
+if (DEFINED LLAMADART_EXPECTED_TTS_MODEL_TYPES)
+    target_compile_definitions(llamadart_lib PRIVATE
+        LLAMADART_EXPECTED_TTS_MODEL_TYPES=${LLAMADART_EXPECTED_TTS_MODEL_TYPES})
+endif()
+
 if (MINGW)
     target_link_options(llamadart_lib PRIVATE -Wl,--export-all-symbols)
 endif()
@@ -562,14 +567,14 @@ if (LLAMADART_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_deprecated_batch_calls.py")
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" tools/expected_tts_model_types.py
+        COMMAND "${Python3_EXECUTABLE}" tools/expected_tts_model_types.py --require-floor
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        OUTPUT_VARIABLE LLAMADART_EXPECTED_TTS_MODEL_TYPES
+        OUTPUT_VARIABLE expected_tts_model_types
         OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
     add_test(NAME llamadart_tts_api_test COMMAND llamadart_tts_api_test)
     set_tests_properties(llamadart_tts_api_test PROPERTIES
-        ENVIRONMENT "LLAMADART_EXPECTED_TTS_MODEL_TYPES=${LLAMADART_EXPECTED_TTS_MODEL_TYPES}")
+        ENVIRONMENT "LLAMADART_EXPECTED_TTS_MODEL_TYPES=${expected_tts_model_types}")
 
     add_executable(llamadart_tts_types_test tests/tts_types_test.cpp)
     target_compile_features(llamadart_tts_types_test PRIVATE cxx_std_17)
@@ -1343,8 +1348,17 @@ int main() { return sizeof(decltype(ggml_kleidiai_select_kernels_q4_k(CPU_FEATUR
     add_test(NAME llamadart_kleidiai_dispatch_test COMMAND llamadart_kleidiai_dispatch_test)
 endif()
 
+function(llamadart_configure_smoke_backend target)
+    if (GGML_BACKEND_DL AND TARGET ggml-cpu)
+        target_compile_definitions(${target} PRIVATE
+            LLAMADART_SMOKE_BACKEND_DIR="$<TARGET_FILE_DIR:ggml-cpu>")
+        add_dependencies(${target} ggml-cpu)
+    endif()
+endfunction()
+
 if (LLAMADART_BUILD_TTS_SMOKE)
     add_executable(llamadart_tts_smoke tools/tts_smoke.cpp)
+    llamadart_configure_smoke_backend(llamadart_tts_smoke)
     target_compile_features(llamadart_tts_smoke PRIVATE cxx_std_17)
     target_link_libraries(llamadart_tts_smoke PRIVATE llamadart_lib)
     target_include_directories(llamadart_tts_smoke PRIVATE
@@ -1354,6 +1368,7 @@ if (LLAMADART_BUILD_TTS_SMOKE)
     )
 
     add_executable(llamadart_tts_lfm3_smoke tools/tts_lfm3_smoke.cpp)
+    llamadart_configure_smoke_backend(llamadart_tts_lfm3_smoke)
     target_compile_features(llamadart_tts_lfm3_smoke PRIVATE cxx_std_17)
     target_link_libraries(llamadart_tts_lfm3_smoke PRIVATE llamadart_lib)
     target_include_directories(llamadart_tts_lfm3_smoke PRIVATE
@@ -1363,6 +1378,7 @@ if (LLAMADART_BUILD_TTS_SMOKE)
     )
 
     add_executable(llamadart_soprano_tts_smoke tools/soprano_tts_smoke.cpp)
+    llamadart_configure_smoke_backend(llamadart_soprano_tts_smoke)
     target_compile_features(llamadart_soprano_tts_smoke PRIVATE cxx_std_17)
     target_link_libraries(llamadart_soprano_tts_smoke PRIVATE llamadart_lib)
     target_include_directories(llamadart_soprano_tts_smoke PRIVATE
@@ -1372,6 +1388,7 @@ if (LLAMADART_BUILD_TTS_SMOKE)
     )
 
     add_executable(llamadart_tts_voice_smoke tools/tts_voice_smoke.cpp)
+    llamadart_configure_smoke_backend(llamadart_tts_voice_smoke)
     target_compile_features(llamadart_tts_voice_smoke PRIVATE cxx_std_17)
     target_link_libraries(llamadart_tts_voice_smoke PRIVATE llamadart_lib)
     target_compile_definitions(llamadart_tts_voice_smoke PRIVATE
@@ -1384,6 +1401,7 @@ if (LLAMADART_BUILD_TTS_SMOKE)
 
     foreach(family kokoro voxcpm2)
         add_executable(llamadart_tts_${family}_smoke tools/tts_${family}_smoke.cpp)
+        llamadart_configure_smoke_backend(llamadart_tts_${family}_smoke)
         target_compile_features(llamadart_tts_${family}_smoke PRIVATE cxx_std_17)
         target_link_libraries(llamadart_tts_${family}_smoke PRIVATE llamadart_lib)
         target_compile_definitions(llamadart_tts_${family}_smoke PRIVATE
@@ -1394,10 +1412,19 @@ if (LLAMADART_BUILD_TTS_SMOKE)
             src
         )
     endforeach()
+
+    if (LLAMADART_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GGML_BACKEND_DL AND TARGET ggml-cpu)
+        add_test(NAME llamadart_tts_lfm3_smoke_backend COMMAND llamadart_tts_lfm3_smoke --check-backend)
+        set_tests_properties(llamadart_tts_lfm3_smoke_backend PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            ENVIRONMENT_MODIFICATION
+            "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:llama>;LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:llamadart_lib>")
+    endif()
 endif()
 
 if (LLAMADART_BUILD_ASR_STREAM_SMOKE)
     add_executable(llamadart_asr_stream_smoke tools/asr_stream_smoke.cpp)
+    llamadart_configure_smoke_backend(llamadart_asr_stream_smoke)
     target_compile_features(llamadart_asr_stream_smoke PRIVATE cxx_std_17)
     if (LLAMADART_BUILD_TESTS)
         target_compile_definitions(llamadart_asr_stream_smoke PRIVATE LLAMADART_TESTING=1)

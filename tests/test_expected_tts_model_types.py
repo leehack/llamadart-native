@@ -18,7 +18,7 @@ MTMD = 'enum mtmd_gen_audio_type {\n    MTMD_GEN_AUDIO_TYPE_NONE = 0,\n    MTMD_
 
 def checkout(root: Path, *, soprano=False, lfm3_enum=False, helper=False, prompt=False,
              pocket_enum=False, chatterbox_enum=False, voices=False, read_tensor=False,
-             kokoro_enum=False, voxcpm2_enum=False) -> Path:
+             kokoro_enum=False, voxcpm2_enum=False, version=None) -> Path:
     enums = ''.join(
         f'    MTMD_GEN_AUDIO_TYPE_{name},\n'
         for name, present in (('POCKETTTS', pocket_enum), ('SOPRANO', soprano), ('LFM3A', lfm3_enum),
@@ -36,6 +36,11 @@ def checkout(root: Path, *, soprano=False, lfm3_enum=False, helper=False, prompt
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    if version is not None:
+        (root / 'CMakeLists.txt').write_text(''.join(
+            f'set(LLAMA_VERSION_{part} {value})\n'
+            for part, value in zip(('MAJOR', 'MINOR', 'PATCH'), version)
+        ), encoding='utf-8')
     return root
 
 
@@ -85,6 +90,41 @@ class ExpectedTtsModelTypesTest(unittest.TestCase):
         self.assertEqual(0xFE, self.mask(soprano=True, lfm3_enum=True, helper=True, prompt=True, pocket_enum=True,
                                          chatterbox_enum=True, voices=True, read_tensor=True,
                                          kokoro_enum=True, voxcpm2_enum=True))
+
+    def test_version_floor_rejects_missing_known_types(self) -> None:
+        for version, floor in (
+            ((0, 8, 0), 0xE), ((0, 8, 2), 0xE), ((0, 9, 0), 0x3E),
+            ((1, 1, 1), 0xFE), ((1, 2, 0), 0xFE),
+        ):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(SystemExit, f'below.*floor 0x{floor:x}'):
+                    self.mask(version=version, soprano=True, lfm3_enum=True, helper=True,
+                              pocket_enum=True, chatterbox_enum=True, voices=True, read_tensor=True,
+                              kokoro_enum=True, voxcpm2_enum=True)
+
+    def test_the_floor_allows_known_versions_with_every_required_bit(self) -> None:
+        self.assertEqual(0xE, self.mask(version=(0, 8, 0), soprano=True, lfm3_enum=True,
+                                       helper=True, prompt=True))
+        self.assertEqual(0x3E, self.mask(version=(0, 9, 0), soprano=True, lfm3_enum=True,
+                                        helper=True, prompt=True, pocket_enum=True, chatterbox_enum=True,
+                                        voices=True, read_tensor=True))
+        self.assertEqual(0xFE, self.mask(version=(1, 1, 1), soprano=True, lfm3_enum=True,
+                                        helper=True, prompt=True, pocket_enum=True, chatterbox_enum=True,
+                                        voices=True, read_tensor=True, kokoro_enum=True, voxcpm2_enum=True))
+
+    def test_release_mode_requires_version_information(self) -> None:
+        command = [sys.executable, str(ROOT / 'tools/expected_tts_model_types.py'), '--require-floor']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = checkout(Path(tmp))
+            for metadata in (None, 'set(LLAMA_VERSION_MAJOR 1)\n'):
+                if metadata is not None:
+                    (root / 'CMakeLists.txt').write_text(metadata, encoding='utf-8')
+                result = subprocess.run([*command, str(root)], capture_output=True, text=True)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn('cannot determine llama.cpp version', result.stderr)
+            checkout(root, version=(0, 7, 0))
+            result = subprocess.run([*command, str(root)], check=True, capture_output=True, text=True)
+            self.assertEqual('0x2\n', result.stdout)
 
     def test_a_moved_mtmd_header_is_an_error_not_an_empty_answer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

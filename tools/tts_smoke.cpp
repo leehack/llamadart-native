@@ -1,4 +1,5 @@
 #include "llama_dart_wrapper.h"
+#include "smoke_backend.h"
 #include "tts_stream_smoke_check.h"
 
 #include "llama.h"
@@ -120,7 +121,7 @@ static std::vector<unsigned char> read_file(const char *path) {
 }
 
 struct llama_backend_guard {
-    llama_backend_guard() { llama_backend_init(); }
+    llama_backend_guard() { llamadart_smoke_backend_init(); }
     ~llama_backend_guard() { llama_backend_free(); }
 };
 

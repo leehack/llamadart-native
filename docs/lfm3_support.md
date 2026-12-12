@@ -5,8 +5,7 @@ text and VL ([#31252](https://github.com/ggml-org/llama.cpp/pull/31252)),
 Audio and Omni ([#31257](https://github.com/ggml-org/llama.cpp/pull/31257)),
 d1 decision models ([#31275](https://github.com/ggml-org/llama.cpp/pull/31275))
 and video input ([#31283](https://github.com/ggml-org/llama.cpp/pull/31283)).
-v0.7.0, the pinned submodule, has none of it. This page is the owner scope of
-issue #130; it claims no model, device or consumer qualification.
+v0.7.0 predates this family.
 
 ## What needs a wrapper change
 
@@ -31,10 +30,13 @@ A caller opts in with `llama_dart_tts_get_info_ext` and
 `llama_dart_tts_init_ext`, whose mask names
 `LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO`. `llama_dart_tts_supported_model_types`
 is the build probe: a wrapper built on v0.7.0 reports Qwen3 only, and an older
-wrapper lacks the symbols. CI compares the mask a built core reports with
-`tools/expected_tts_model_types.py`, which reads the upstream headers rather
-than the CMake probes, so a probe that wrongly compiles a type out fails the
-build ([#146](https://github.com/leehack/llamadart-native/issues/146)).
+wrapper lacks the symbols. The header-based expectation in
+`tools/expected_tts_model_types.py` enforces minimum masks of `0xe` from
+v0.8.0, `0x3e` from v0.9.0, and `0xfe` from v1.1.1. This catches a missing
+capability even when the CMake feature probe and the header scan both miss it.
+`tools/build.py` checks the compiled mask on Apple, Android, Linux, and Windows.
+CI also calls the export in the macOS wrapper tests and checks the packaged
+macOS arm64 and Linux cores ([#146](https://github.com/leehack/llamadart-native/issues/146)).
 
 The generator differs from Qwen3-TTS in ways an allowlist entry cannot cover:
 
@@ -59,7 +61,8 @@ The generator differs from Qwen3-TTS in ways an allowlist entry cannot cover:
 - Each frame is decoded to PCM inside its step, so a cancel lands within one
   frame and there is no long final decode.
 
-`llamadart_tts_lfm3_smoke` is the local check. With
+`llamadart_tts_lfm3_smoke --check-backend` checks CPU backend discovery
+without loading model weights. With
 [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF)
 at `02355c1a`, `LFM3-Audio-2B-Q4_K_M.gguf` (sha256 `9a773289…5be2`) and
 `mmproj-LFM3-Audio-2B-Q8_0.gguf` (`2b6648b1…e365`) pass on macOS arm64 CPU and
