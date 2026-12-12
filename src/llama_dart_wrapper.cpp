@@ -4037,6 +4037,11 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start(
       });
 }
 
+#ifdef LLAMADART_EXPECTED_TTS_MODEL_TYPES
+static_assert(llama_dart_tts_build_model_types == LLAMADART_EXPECTED_TTS_MODEL_TYPES,
+              "Compiled TTS model types differ from the upstream expectation");
+#endif
+
 LLAMADART_API uint32_t llama_dart_tts_supported_model_types(void) {
   return llama_dart_tts_build_model_types;
 }

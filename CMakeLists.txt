@@ -401,6 +401,11 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_MTMD_AUDIO_HAS_TEMP=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_TEMP}>
     LLAMADART_MTMD_AUDIO_HAS_SPEED=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_SPEED}>)
 
+if (DEFINED LLAMADART_EXPECTED_TTS_MODEL_TYPES)
+    target_compile_definitions(llamadart_lib PRIVATE
+        LLAMADART_EXPECTED_TTS_MODEL_TYPES=${LLAMADART_EXPECTED_TTS_MODEL_TYPES})
+endif()
+
 if (MINGW)
     target_link_options(llamadart_lib PRIVATE -Wl,--export-all-symbols)
 endif()
@@ -562,14 +567,14 @@ if (LLAMADART_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_deprecated_batch_calls.py")
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" tools/expected_tts_model_types.py
+        COMMAND "${Python3_EXECUTABLE}" tools/expected_tts_model_types.py --require-floor
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        OUTPUT_VARIABLE LLAMADART_EXPECTED_TTS_MODEL_TYPES
+        OUTPUT_VARIABLE expected_tts_model_types
         OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
     add_test(NAME llamadart_tts_api_test COMMAND llamadart_tts_api_test)
     set_tests_properties(llamadart_tts_api_test PROPERTIES
-        ENVIRONMENT "LLAMADART_EXPECTED_TTS_MODEL_TYPES=${LLAMADART_EXPECTED_TTS_MODEL_TYPES}")
+        ENVIRONMENT "LLAMADART_EXPECTED_TTS_MODEL_TYPES=${expected_tts_model_types}")
 
     add_executable(llamadart_tts_types_test tests/tts_types_test.cpp)
     target_compile_features(llamadart_tts_types_test PRIVATE cxx_std_17)

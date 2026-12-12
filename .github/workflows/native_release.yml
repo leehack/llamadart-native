@@ -448,6 +448,22 @@ jobs:
             --forbid-import __cxa_atexit "$OUT_LIB"
           python3 tools/validate_build_identity.py "$OUT_LIB"
           python3 tools/llama_cpp_patches.py check-apple --dir "bin/${{ matrix.out_dir }}"
+      - name: Check the packaged macOS TTS model types
+        if: matrix.target == 'macos-arm64'
+        run: |
+          EXPECTED_TTS_MODEL_TYPES="$(python3 tools/expected_tts_model_types.py --require-floor)"
+          python3 - "bin/${{ matrix.out_dir }}/libllamadart.dylib" "$EXPECTED_TTS_MODEL_TYPES" <<'PYTHON'
+          import ctypes
+          import sys
+
+          supported = ctypes.CDLL(sys.argv[1]).llama_dart_tts_supported_model_types
+          supported.argtypes = []
+          supported.restype = ctypes.c_uint32
+          actual = supported()
+          expected = int(sys.argv[2], 0)
+          if actual != expected:
+              raise SystemExit(f"TTS model types 0x{actual:x}, expected 0x{expected:x}")
+          PYTHON
       - name: Report ccache stats
         if: always()
         uses: ./.github/actions/ccache-stats
