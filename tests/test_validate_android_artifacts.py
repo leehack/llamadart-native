@@ -118,6 +118,10 @@ class ExceptionRuntimeTests(unittest.TestCase):
         self.assertIn('libggml-cpu.so: built without 0005-arm-f16-dot-f32-accumulation.patch',
                       result.stderr)
 
+    def test_tool_accepts_x86_64_without_the_kleidiai_guard_marker(self):
+        result = self.run_tool(shared_runtime(), omitted_marker='llamadart KleidiAI F16 4D guard')
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def arm64_bundle(self):
         libraries = shared_runtime()
         del libraries['libggml-cpu.so']
@@ -131,13 +135,15 @@ class ExceptionRuntimeTests(unittest.TestCase):
 
     def test_tool_rejects_an_arm64_cpu_variant_without_a_marker(self):
         for variant in build.android_arm64_cpu_variant_libs():
-            result = self.run_tool(
-                self.arm64_bundle(), omitted_marker='llamadart F16 matmul route',
-                omitted_library=variant)
-            self.assertEqual(1, result.returncode, variant)
-            self.assertIn(
-                f'{variant}: built without 0008-arm-fp16-unhinted-f16-matmul-route.patch',
-                result.stderr)
+            for marker, patch in (
+                ('llamadart F16 matmul route', '0008-arm-fp16-unhinted-f16-matmul-route.patch'),
+                ('llamadart KleidiAI F16 4D guard', '0011-kleidiai-f16-reject-4d-batch.patch'),
+            ):
+                with self.subTest(variant=variant, patch=patch):
+                    result = self.run_tool(
+                        self.arm64_bundle(), omitted_marker=marker, omitted_library=variant)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(f'{variant}: built without {patch}', result.stderr)
 
     def test_tool_rejects_a_bundle_missing_an_arm64_cpu_variant(self):
         libraries = self.arm64_bundle()
