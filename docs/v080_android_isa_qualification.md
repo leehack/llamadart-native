@@ -111,7 +111,10 @@ plus QEMU lane could not run locally: this host has no `qemu-aarch64`, no
 - The v0.8.0 Android, emulated dispatch and Windows arm64 CI rows were retired.
   Windows compiles the two new `.S` files through upstream's MSVC lists and the
   existing ClangCL MARMASM settings.
-- No lane executes the new SVE Q8 kernels. That requires SVE256 with SVE I8MM,
-  for example QEMU with `sve-default-vector-length=32,sme=off` or Neoverse V1
-  hardware. Android SVE devices with 128-bit vectors never select them.
-  Physical Android and SME-enabled execution remain separate layers.
+- The hosted `kleidiai-dispatch-emulated` job exercises the SVE256+I8MM
+  kernels in the [current upstream row](v111_android_isa_qualification.md).
+  QEMU must report 32-byte SVE vectors and SVE I8MM with SME disabled. The
+  test requires mask 69 for Q8_0, Q6_K and Q4_0 before checking their matmuls.
+  Android SVE devices with 128-bit vectors never select these kernels.
+  Physical SVE256 hardware, Android device runs and SME-enabled execution
+  require separate validation.

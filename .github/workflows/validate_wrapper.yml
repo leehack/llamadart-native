@@ -248,6 +248,18 @@ jobs:
               -E LD_LIBRARY_PATH="$PWD/build/kleidiai-dispatch/bin" \
               build/kleidiai-dispatch/bin/llamadart_kleidiai_dispatch_test
           done
+      - name: Require SVE256 and I8MM dispatch with SME disabled
+        run: |
+          qemu-aarch64 --version
+          CPU=max,sve-default-vector-length=32,sme=off
+          qemu-aarch64 -cpu "$CPU" -L /usr/aarch64-linux-gnu \
+            -U GGML_KLEIDIAI_SME \
+            -E LD_LIBRARY_PATH="$PWD/build/kleidiai-dispatch/bin" \
+            build/kleidiai-dispatch/bin/llamadart_kleidiai_dispatch_test --require-sve256-i8mm
+          qemu-aarch64 -cpu "$CPU" -L /usr/aarch64-linux-gnu \
+            -E GGML_KLEIDIAI_SME=1 \
+            -E LD_LIBRARY_PATH="$PWD/build/kleidiai-dispatch/bin" \
+            build/kleidiai-dispatch/bin/llamadart_kleidiai_dispatch_test --require-sve256-i8mm
 
   windows-arm64-kleidiai:
     needs: changes

@@ -24,6 +24,14 @@ constexpr bool kHasSveI8mm = has_sve_i8mm_feature<cpu_feature>::value;
 constexpr int kSveI8mmSve = 69; // SVE + SVE I8MM + DOTPROD
 constexpr int kFeatureMasks = kHasSveI8mm ? 128 : 64;
 
+template <typename Feature, typename Runtime>
+static Feature sve_i8mm_feature(const Runtime & runtime) {
+    if constexpr (has_sve_i8mm_feature<Feature>::value) {
+        if (runtime.has_svei8mm) return Feature::CPU_FEATURE_SVEI8MM;
+    }
+    return Feature::CPU_FEATURE_NONE;
+}
+
 static void require(bool condition, const char * message) {
     if (!condition) {
         std::fprintf(stderr, "FAIL: %s\n", message);
@@ -122,7 +130,17 @@ static void selector_tests() {
     std::printf("PASS: real selectors, all %d feature masks, positive and negative tensor paths\n", kFeatureMasks);
 }
 
-static void matmul_test(ggml_type type, int columns, bool use_kleidiai) {
+static void check_sve256_selection(cpu_feature mask, const ggml_tensor * output, int columns) {
+    const auto kernel = ggml_kleidiai_select_kernels(mask, output);
+    const int selected = kernel ? static_cast<int>(kernel->required_cpu) : -1;
+    std::printf("Selection: %s columns=%d required_cpu=%d\n",
+                ggml_type_name(output->src[0]->type), columns, selected);
+    require(selected == kSveI8mmSve, "selector did not choose the SVE256+I8MM kernel family (mask 69)");
+    require((columns == 1 ? kernel->gemv : kernel->gemm).run_kernel_ex,
+            "selected SVE256+I8MM kernel has no matmul implementation");
+}
+
+static void matmul_test(ggml_type type, int columns, bool use_kleidiai, cpu_feature sve256_mask) {
     const int k = (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q6_K) ? 256 : 64;
     constexpr int rows = 16;
     auto backend = ggml_backend_cpu_init();
@@ -135,6 +153,7 @@ static void matmul_test(ggml_type type, int columns, bool use_kleidiai) {
     auto weights = ggml_new_tensor_2d(weights_ctx, type, k, rows);
     auto input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, columns);
     auto output = ggml_mul_mat(ctx, weights, input);
+    if (sve256_mask != CPU_FEATURE_NONE) check_sve256_selection(sve256_mask, output, columns);
     auto graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, output);
     // Explicitly use the production KleidiAI repacking buffer, so this cannot
@@ -188,24 +207,38 @@ static void matmul_test(ggml_type type, int columns, bool use_kleidiai) {
 }
 
 int main(int argc, char ** argv) {
-    require(argc == 1 || (argc == 2 && std::strcmp(argv[1], "--selectors-only") == 0), "unknown test arguments");
+    const bool selectors_only = argc == 2 && std::strcmp(argv[1], "--selectors-only") == 0;
+    const bool require_sve256_i8mm = argc == 2 && std::strcmp(argv[1], "--require-sve256-i8mm") == 0;
+    require(argc == 1 || selectors_only || require_sve256_i8mm, "unknown test arguments");
     selector_tests();
     // Synthetic masks must never cause advanced kernels to execute.
-    if (argc > 1) return 0;
+    if (selectors_only) return 0;
     const auto runtime = ggml_feats_get_arch64_runtime();
-    std::printf("Runtime: dotprod=%d i8mm=%d sve=%d sme=%d sme2=%d\n", runtime.has_dotprod,
-                runtime.has_i8mm, runtime.has_sve, runtime.has_sme, runtime.has_sme2);
+    const auto sve_i8mm = sve_i8mm_feature<cpu_feature>(runtime);
+    std::printf("Runtime: dotprod=%d i8mm=%d sve=%d svei8mm=%d sve_cnt=%d sme=%d sme2=%d\n",
+                runtime.has_dotprod, runtime.has_i8mm, runtime.has_sve, sve_i8mm != CPU_FEATURE_NONE,
+                runtime.sve_cnt, runtime.has_sme, runtime.has_sme2);
+    auto sve256_mask = CPU_FEATURE_NONE;
+    if (require_sve256_i8mm) {
+        require(kHasSveI8mm && runtime.has_dotprod && runtime.has_sve && sve_i8mm != CPU_FEATURE_NONE &&
+                runtime.sve_cnt == 32 && !runtime.has_sme, "runtime lacks SVE256+I8MM with SME disabled");
+        require(LLAMADART_KLEIDIAI_HAS_KQUANTS, "Q6_K KleidiAI support is unavailable");
+        sve256_mask = CPU_FEATURE_DOTPROD | CPU_FEATURE_SVE | sve_i8mm;
+        if (runtime.has_i8mm) sve256_mask |= CPU_FEATURE_I8MM;
+        if (runtime.has_fp16) sve256_mask |= CPU_FEATURE_FP16;
+    }
     // Both Q4_0 and Q8_0 have NEON dot-product implementations. Without it,
     // exercise the ordinary CPU fallback, never force unsupported kernels.
     const bool use_kleidiai = runtime.has_dotprod;
     for (auto type : { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 }) {
-        for (int columns : { 1, 4, 9 }) matmul_test(type, columns, use_kleidiai);
+        for (int columns : { 1, 4, 9 }) matmul_test(type, columns, use_kleidiai, sve256_mask);
     }
     // These weights must remain usable on non-SME CPUs. v0.7.0 adds Q6_K
     // through the Q8 kernels; Q4_K still requires SME2 + FP16 and falls back.
     for (auto type : { GGML_TYPE_Q4_K, GGML_TYPE_Q6_K }) {
         const bool optimized = LLAMADART_KLEIDIAI_HAS_KQUANTS && type == GGML_TYPE_Q6_K && use_kleidiai;
-        for (int columns : { 1, 4, 9 }) matmul_test(type, columns, optimized);
+        const auto required_mask = type == GGML_TYPE_Q6_K ? sve256_mask : CPU_FEATURE_NONE;
+        for (int columns : { 1, 4, 9 }) matmul_test(type, columns, optimized, required_mask);
     }
     return 0;
 }
