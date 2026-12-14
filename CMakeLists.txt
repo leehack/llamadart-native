@@ -781,6 +781,32 @@ if (LLAMADART_BUILD_TESTS)
     add_test(NAME llamadart_file_sha256_contract COMMAND llamadart_file_sha256_test)
     set_tests_properties(llamadart_file_sha256_contract PROPERTIES TIMEOUT 30)
 
+    add_executable(llamadart_load_path_log_test tests/load_path_log_test.cpp)
+    target_compile_features(llamadart_load_path_log_test PRIVATE cxx_std_17)
+    target_include_directories(llamadart_load_path_log_test PRIVATE
+        src third_party/llama.cpp/include third_party/llama.cpp/tools/mtmd
+        third_party/llama.cpp/ggml/include)
+    if (APPLE AND LLAMADART_CONSOLIDATE)
+        # Configure the loggers in the packaged dylib, not a second
+        # force-loaded copy of MTMD in the test executable.
+        target_link_libraries(llamadart_load_path_log_test PRIVATE
+            "$<TARGET_FILE:llamadart_lib>")
+        add_dependencies(llamadart_load_path_log_test llamadart_lib)
+        set_target_properties(llamadart_load_path_log_test PROPERTIES
+            BUILD_RPATH "$<TARGET_FILE_DIR:llamadart_lib>")
+    else()
+        target_link_libraries(llamadart_load_path_log_test PRIVATE llamadart_lib ggml-base)
+    endif()
+    if (GGML_BACKEND_DL AND NOT APPLE)
+        target_compile_definitions(llamadart_load_path_log_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_load_path_log_test ggml-cpu)
+    endif()
+    foreach(scenario model split fit lora mmproj bitmap levels)
+        llamadart_add_backend_test(llamadart_load_path_log_${scenario}
+            llamadart_load_path_log_test ${scenario})
+    endforeach()
+
     add_executable(llamadart_model_fd_test tests/model_fd_test.cpp)
     target_compile_features(llamadart_model_fd_test PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_model_fd_test PRIVATE LLAMADART_TESTING=1)
@@ -1308,6 +1334,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_build_identity_test llamadart_upstream_abi_test llamadart_cancel_flag_test
             llamadart_tts_eval_test llamadart_tts_seed_test llamadart_tts_batch_test llamadart_tts_sampler_test
             llamadart_exit_teardown_test llamadart_model_fd_test llamadart_threadpool_test
+            llamadart_load_path_log_test
             llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test llamadart_file_sha256_test
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
