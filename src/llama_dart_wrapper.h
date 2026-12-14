@@ -1782,7 +1782,8 @@ struct llama_dart_asr_stream_info {
 struct llama_dart_asr_stream_params {
     // Set by llama_dart_asr_stream_params_default. Callers should start from it.
     uint32_t struct_size;
-    // Audio push holds before it takes no more (default 30000).
+    // Audio push holds before it takes no more (default 30000). Budget for
+    // about 1.5 times the corresponding sample count plus spare vector capacity.
     int32_t max_buffered_ms;
     // The context sequence the session decodes in (default 0). Successful init
     // and reset claim and clear this sequence immediately, and a segment
@@ -1820,10 +1821,11 @@ llama_dart_asr_stream_params_default(void);
 // when the projector has no text stream (Qwen3-ASR and every model that
 // llama.cpp cannot stream), when the model only prefills a chat turn (Gemma 4,
 // LFM3-Omni, LFM3-Audio without its "asr" template), when its mode is not in
-// accepted_modes, when n_batch cannot hold the first batch (39 rows for
-// TOKEN_DELAY) or when the audio is not 16 kHz. llama_dart_asr_stream_init is
-// authoritative: it returns UNSUPPORTED for anything it cannot open. The
-// fields of info are set only for OK.
+// accepted_modes, when n_batch or the per-sequence context cannot hold the
+// first batch (39 rows for Voxtral Realtime, or the rendered ASR prompt plus
+// 13 rows for LFM3-Audio), or when the audio is not 16 kHz.
+// llama_dart_asr_stream_init is authoritative. The fields of info are set
+// only for OK.
 LLAMADART_API enum llama_dart_asr_stream_status llama_dart_asr_stream_get_info(
     const struct llama_context * llama,
     const struct mtmd_context * mtmd,

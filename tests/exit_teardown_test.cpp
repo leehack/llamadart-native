@@ -1294,6 +1294,7 @@ struct model_options {
   bool cpu_only = false;
   bool embeddings = false;
   ggml_backend_sched_eval_callback eval_callback = nullptr;
+  uint32_t n_ctx = 256;
   uint32_t n_seq_max = 1;
 };
 
@@ -1319,7 +1320,7 @@ model_fixture load_model(const char *path, model_options options = {}) {
                       : llama_model_load_from_file(path, model_params);
   assert(fixture.model != nullptr);
   auto context_params = llama_context_default_params();
-  context_params.n_ctx = 256;
+  context_params.n_ctx = options.n_ctx;
   context_params.n_seq_max = options.n_seq_max;
   context_params.embeddings = options.embeddings;
   context_params.cb_eval = options.eval_callback;
@@ -1366,6 +1367,67 @@ int test_model_asr_mrope_refusal(const char *path) {
 
   llama_dart_test_asr_set_projector(nullptr);
   llama_dart_exit_free(fixture.context);
+  llama_dart_exit_free(fixture.model);
+  return 0;
+}
+
+int test_model_asr_context_size(const char *path) {
+  model_options options;
+  options.cpu_only = true;
+  options.n_ctx = 512;
+  options.n_seq_max = 2;
+  const auto fixture = load_model(path, options);
+  llama_context *ctx = fixture.context;
+  llama_set_n_threads(ctx, 1, 1);
+  const auto context_tokens = llama_n_ctx_seq(ctx);
+  assert(context_tokens < llama_n_ctx(ctx));
+
+  llama_dart_asr_test_projector projector;
+  auto *mtmd = llama_dart_test_asr_set_projector(&projector);
+  constexpr auto mode = LLAMA_DART_ASR_STREAM_MODE_TOKEN_DELAY;
+  llama_dart_asr_stream_info info{};
+  info.struct_size = sizeof(info);
+  const auto modes = llama_dart_asr_stream_mode_bit(mode);
+  assert(llama_dart_asr_stream_get_info(ctx, mtmd, modes, &info) ==
+         LLAMA_DART_ASR_STREAM_STATUS_OK);
+  assert(info.mode == mode);
+  const int64_t prefix_rows = llama_dart_asr_stream_required_batch(
+      mode, 0, info.delay_ms / llama_dart_asr_token_delay_row_ms);
+  assert(context_tokens > prefix_rows);
+  assert(info.max_session_ms ==
+         (context_tokens - prefix_rows) * llama_dart_asr_token_delay_row_ms);
+  llama_dart_test_asr_set_projector(nullptr);
+
+  struct observations {
+    int32_t rows;
+    bool decoded = false;
+  } observed{static_cast<int32_t>(context_tokens) + 1};
+  assert(context_tokens < llama_n_batch(ctx));
+  const std::vector<float> embedding(
+      observed.rows * llama_model_n_embd_inp(fixture.model), 0.25f);
+  const llama_dart_asr_test_input input{
+      &observed,
+      [](void *, const float *, size_t) { return 0; },
+      [](void *) { return 0; },
+      [](void *data) { return static_cast<observations *>(data)->rows; },
+      embedding.data(),
+      false,
+      [](void *data) { static_cast<observations *>(data)->decoded = true; },
+  };
+  auto *stream = llama_dart_test_asr_input_stream(&input, ctx);
+  const float sample = 0.25f;
+  size_t accepted = 0;
+  assert(llama_dart_asr_stream_push(stream, &sample, 1, &accepted) ==
+         LLAMA_DART_ASR_STREAM_STATUS_OK);
+  assert(accepted == 1);
+  llama_dart_asr_stream_progress progress{};
+  progress.struct_size = sizeof(progress);
+  const auto status = llama_dart_asr_stream_step(stream, &progress);
+  assert(!observed.decoded);
+  assert(status == LLAMA_DART_ASR_STREAM_STATUS_CONTEXT_FULL);
+  assert(progress.state == LLAMA_DART_ASR_STREAM_STATE_FINISHED);
+  llama_dart_asr_stream_free(stream);
+  llama_dart_exit_free(ctx);
   llama_dart_exit_free(fixture.model);
   return 0;
 }
@@ -1438,6 +1500,7 @@ int test_model_asr_step_sync(const char *path) {
       assert(llama_dart_asr_stream_step(stream, &progress) ==
              LLAMA_DART_ASR_STREAM_STATUS_INVALID_STATE);
       assert(progress.state == LLAMA_DART_ASR_STREAM_STATE_FAILED);
+      assert(progress.samples_consumed == static_cast<int64_t>(chunk));
       assert(progress.samples_buffered == 0);
     } else {
       assert(status == LLAMA_DART_ASR_STREAM_STATUS_OK);
@@ -5102,6 +5165,9 @@ int main(int argc, char **argv) {
     }
     if (scenario == "model-asr-mrope-refusal") {
       return test_model_asr_mrope_refusal(first);
+    }
+    if (scenario == "model-asr-context-size") {
+      return test_model_asr_context_size(first);
     }
     if (scenario == "model-asr-step-sync") {
       return test_model_asr_step_sync(first);

@@ -843,6 +843,11 @@ if (LLAMADART_BUILD_TESTS)
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_asr_stream_mrope_refusal PROPERTIES
         FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+    llamadart_add_backend_test(llamadart_asr_stream_context_size
+        llamadart_exit_teardown_test model-asr-context-size
+            "${exit_teardown_vocabulary_model}")
+    set_tests_properties(llamadart_asr_stream_context_size PROPERTIES
+        FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
     llamadart_add_backend_test(llamadart_asr_stream_step_sync
         llamadart_exit_teardown_test model-asr-step-sync
             "${exit_teardown_vocabulary_model}")
