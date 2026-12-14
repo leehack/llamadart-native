@@ -77,9 +77,11 @@ no `asr` template, and a model that had one would fail in `init` with
   a binding offers the rest again after steps drained the queue, which is the
   backpressure. The queue allocates as audio is pushed. If it cannot allocate
   space, `push` returns `UPSTREAM_ERROR` and the session enters `FAILED`.
-  Initialization checks whether the capacity is representable, and the caller
-  should choose a limit within its memory budget. Non-finite samples are
-  refused. Only 16 kHz mono float is accepted; resampling stays with the
+  Initialization checks whether the capacity is representable. Budget for
+  about 1.5 times the configured number of samples, plus spare vector capacity
+  from allocation growth. The queue can retain a consumed prefix of up to
+  half its configured capacity until the next compaction. Non-finite samples
+  are refused. Only 16 kHz mono float is accepted; resampling stays with the
   caller.
 - **Loop.** `step` until the state is `FINISHED`: push when the state is
   `NEEDS_AUDIO`, `finish` after the last chunk. `read_text` after every step.
@@ -120,7 +122,8 @@ no `asr` template, and a model that had one would fail in `init` with
   (`samples_buffered` shows it). `CONTEXT_FULL` (state `FINISHED`) is the typed
   failure for a context with no room for the next rows: the text so far stays
   readable. `info.max_session_ms` is the audio a `TOKEN_DELAY` session can take,
-  (context size - 39 prefix rows) x 80 ms: 5.4 minutes at 4096, 10.9 at 8192.
+  (per-sequence context size - 39 prefix rows) x 80 ms: 5.4 minutes at 4096,
+  10.9 at 8192.
   For `PROMPTED_CHUNKS`, `info.max_session_ms` is 0 ("no fixed duration
   estimate"): text and closing tokens (up to 48 text tokens per ordinary chunk,
   96 for a final chunk) also consume context positions alongside audio rows, so
@@ -151,7 +154,8 @@ no `asr` template, and a model that had one would fail in `init` with
 | `llamadart_asr_stream_api_test` | nothing | Version, mode mask, defaults, null handles, wrong `struct_size`, no-op `free` and `cancel`. |
 | `llamadart_asr_stream_meter_test` | nothing | Mode classification, size formulas, queue and UTF-8 boundaries, and public `step` with scripted upstream calls. |
 | `llamadart_asr_stream_mrope_refusal` | synthetic model | The capability probe and session initialization refuse a live M-RoPE decoder with the same reason. |
-| `llamadart_asr_stream_step_sync` | synthetic model | The step synchronizes under the exit guard on return and on a decode exception, and the exception ends the session. |
+| `llamadart_asr_stream_context_size` | synthetic model | The capability probe reports duration from the per-sequence context, and the step refuses rows beyond it before decode. |
+| `llamadart_asr_stream_step_sync` | synthetic model | The step synchronizes under the exit guard on return and on a decode exception, and the exception clears the nonempty queue and the decoder sequence. |
 | `llamadart_exit_teardown_test model-asr-stream`, `-untracked`, `-refused` | models, see below | The session is tracked and freed before the mtmd context, untracked contexts leave it alone, a projector without a stream is refused and tracks nothing. |
 | `llamadart_exit_teardown_test model-asr-stream-owner-close` | streaming model | Closing an owner after construction drains the session and both dependencies. |
 | `llamadart_exit_teardown_test model-asr-stream-capacity-and-reset` | streaming model | Public capacity limit, queue allocation failure, and cancellation during reset. |
