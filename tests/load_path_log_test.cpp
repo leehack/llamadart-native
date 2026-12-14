@@ -2,7 +2,6 @@
 #include "gguf.h"
 #include "gguf_file_test_support.h"
 #include "llama_dart_wrapper.h"
-#include "mtmd-helper.h"
 #include "mtmd.h"
 
 #include <cassert>
@@ -50,11 +49,6 @@ int main(int argc, char **argv) {
 
   const auto capture = [&](int level, auto load) {
     llama_dart_set_log_level(level);
-    // Mirror llama's callback to MTMD as the Dart SDK does.
-    ggml_log_callback callback = nullptr;
-    void *user_data = nullptr;
-    llama_log_get(&callback, &user_data);
-    mtmd_helper_log_set(callback, user_data);
     auto log = ft::capture_stderr(dir.path / "stderr.log", load);
     ft::check_private(log, private_dir, argv[1]);
     return log;
@@ -110,6 +104,12 @@ int main(int argc, char **argv) {
     assert(log.find("Unable to open file missing.gguf: ") != std::string::npos);
   } else {
     assert(scenario == "levels");
+    assert(capture(0, [&] {
+             assert(llama_dart_mtmd_init_from_file(windows_path.c_str(), nullptr,
+                                                   &mtmd_params) == nullptr);
+             assert(llama_dart_mtmd_bitmap_init_from_file(
+                        nullptr, windows_path.c_str()) == nullptr);
+           }).empty());
     assert(capture(0, load_lora).empty());
     const auto log = capture(4, load_lora);
     assert(log.find("loading lora adapter") == std::string::npos);

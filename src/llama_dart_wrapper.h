@@ -222,7 +222,8 @@ struct llama_dart_speculative_params {
     const char * ngram_cache_dynamic_path;
 };
 
-// Sets the log level for llama.cpp
+// Sets the log level and installs the filtering logger for llama.cpp, ggml and
+// MTMD
 LLAMADART_API void llama_dart_set_log_level(int level);
 
 // Exception barrier

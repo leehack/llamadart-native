@@ -1947,6 +1947,7 @@ LLAMADART_API void llama_dart_set_log_level(int level) {
   // Set callbacks every time to ensure they are active
   llama_log_set(llama_dart_native_log_callback, nullptr);
   ggml_log_set(llama_dart_native_log_callback, nullptr);
+  mtmd_helper_log_set(llama_dart_native_log_callback, nullptr);
 }
 
 LLAMADART_API const char *llama_dart_last_error(void) {
