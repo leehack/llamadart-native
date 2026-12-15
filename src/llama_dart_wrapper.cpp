@@ -465,11 +465,11 @@ llama_dart_configure_apple_mobile_environment() {
 
 namespace {
 
-// The loaders emit path diagnostics synchronously. Scope the filter to the
-// calling thread so simultaneous loads never change one another's log output.
-class llama_dart_load_log_path {
+// These path diagnostics are synchronous. Scope the filter to the calling
+// thread so simultaneous calls never change one another's log output.
+class llama_dart_log_path {
 public:
-  explicit llama_dart_load_log_path(const char *path, bool model = false)
+  explicit llama_dart_log_path(const char *path, bool model = false)
       : path_(path == nullptr ? "" : path),
         basename_(path_.find_last_of("/\\") + 1), previous_(active_) {
     if (basename_ == 0 && path_.size() >= 2 && path_[1] == ':' &&
@@ -489,9 +489,9 @@ public:
     active_ = this;
   }
 
-  ~llama_dart_load_log_path() { active_ = previous_; }
-  llama_dart_load_log_path(const llama_dart_load_log_path &) = delete;
-  llama_dart_load_log_path &operator=(const llama_dart_load_log_path &) = delete;
+  ~llama_dart_log_path() { active_ = previous_; }
+  llama_dart_log_path(const llama_dart_log_path &) = delete;
+  llama_dart_log_path &operator=(const llama_dart_log_path &) = delete;
 
   static void write(const char *text) {
     std::string filtered;
@@ -538,8 +538,8 @@ private:
   std::string_view path_;
   size_t basename_;
   size_t split_index_ = std::string_view::npos;
-  const llama_dart_load_log_path *previous_;
-  static inline thread_local const llama_dart_load_log_path *active_ = nullptr;
+  const llama_dart_log_path *previous_;
+  static inline thread_local const llama_dart_log_path *active_ = nullptr;
 };
 
 } // namespace
@@ -570,7 +570,7 @@ static void llama_dart_native_log_callback(ggml_log_level level,
 
   if (effective_level >= configured_level) {
     try {
-      llama_dart_load_log_path::write(text);
+      llama_dart_log_path::write(text);
     } catch (const std::bad_alloc &) {
       fputs("<native log redacted>\n", stderr);
     }
@@ -2095,7 +2095,7 @@ llama_dart_model_load_from_file(const char *path_model,
                                            params.progress_callback_user_data};
     params.progress_callback = llama_dart_exit_load_progress_callback;
     params.progress_callback_user_data = &progress;
-    const llama_dart_load_log_path log_path(path_model, true);
+    const llama_dart_log_path log_path(path_model, true);
     return llama_dart_exit_track_created(
         llama_model_load_from_file(path_model, params),
         llama_dart_exit_free_model, LLAMA_DART_EXIT_STAGE_MODEL);
@@ -2496,7 +2496,7 @@ LLAMADART_API int32_t llama_dart_fit_params(
     }
     llama_dart_exit_creating_call call;
     std::lock_guard<std::mutex> lock(g_dart_fit_log_mutex);
-    const llama_dart_load_log_path log_path(path_model, true);
+    const llama_dart_log_path log_path(path_model, true);
     std::vector<size_t> fit_margins(margins, margins + llama_max_devices());
     llama_model_params fitted_model = *mparams;
     llama_context_params fitted_context = *cparams;
@@ -2530,7 +2530,7 @@ LLAMADART_API struct mtmd_context *llama_dart_mtmd_init_from_file(
           return nullptr;
         }
         llama_dart_exit_creating_call call(nullptr, const_cast<llama_model *>(text_model));
-        const llama_dart_load_log_path log_path(mmproj_fname);
+        const llama_dart_log_path log_path(mmproj_fname);
         return llama_dart_exit_track_created(
             mtmd_init_from_file(mmproj_fname, text_model, *ctx_params),
             llama_dart_exit_free_mtmd, LLAMA_DART_EXIT_STAGE_MODEL_USER);
@@ -3269,6 +3269,7 @@ LLAMADART_API bool llama_dart_state_save_file(struct llama_context *ctx,
                                               size_t n_token_count) {
   return llama_dart_barrier(false, [=] {
     llama_dart_exit_call call;
+    const llama_dart_log_path log_path(path_session);
     return llama_state_save_file(ctx, path_session, tokens, n_token_count);
   });
 }
@@ -3280,6 +3281,7 @@ LLAMADART_API bool llama_dart_state_load_file(struct llama_context *ctx,
                                               size_t *n_token_count_out) {
   return llama_dart_barrier(false, [=] {
     llama_dart_exit_call call;
+    const llama_dart_log_path log_path(path_session);
     return llama_state_load_file(ctx, path_session, tokens_out,
                                  n_token_capacity, n_token_count_out);
   });
@@ -3316,7 +3318,7 @@ llama_dart_adapter_lora_init(struct llama_model *model,
                              const char *path_lora) {
   return llama_dart_barrier<llama_adapter_lora *>(nullptr, [=] {
     llama_dart_exit_call call;
-    const llama_dart_load_log_path log_path(path_lora);
+    const llama_dart_log_path log_path(path_lora);
     return llama_adapter_lora_init(model, path_lora);
   });
 }
@@ -3573,7 +3575,7 @@ llama_dart_mtmd_bitmap_init_from_file(struct mtmd_context *ctx,
                                       const char *fname) {
   return llama_dart_barrier<mtmd_bitmap *>(nullptr, [ctx, fname] {
     llama_dart_exit_call call;
-    const llama_dart_load_log_path log_path(fname);
+    const llama_dart_log_path log_path(fname);
     return llama_dart_bitmap_from_file(ctx, fname).bitmap;
   });
 }
