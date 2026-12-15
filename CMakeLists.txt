@@ -1274,6 +1274,22 @@ if (LLAMADART_BUILD_TESTS)
                 "${exit_teardown_encoder}")
         set_tests_properties(llamadart_exit_teardown_model-encode-wait
             PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_encoder)
+        add_executable(llamadart_token_batch_parity_test tests/token_batch_parity_test.cpp)
+        target_compile_features(llamadart_token_batch_parity_test PRIVATE cxx_std_17)
+        target_link_libraries(llamadart_token_batch_parity_test PRIVATE llamadart_lib)
+        target_include_directories(llamadart_token_batch_parity_test PRIVATE src)
+        add_dependencies(llamadart_token_batch_parity_test llamadart_exit_teardown_test)
+        if (GGML_BACKEND_DL)
+            target_compile_definitions(llamadart_token_batch_parity_test PRIVATE
+                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+            add_dependencies(llamadart_token_batch_parity_test ggml-cpu)
+        endif()
+        llamadart_add_backend_test(llamadart_token_batch_parity
+            llamadart_token_batch_parity_test
+                "${exit_teardown_synthetic_model}" "${exit_teardown_encoder}")
+        set_tests_properties(llamadart_token_batch_parity PROPERTIES
+            FIXTURES_REQUIRED "llamadart_exit_teardown_model;llamadart_exit_teardown_encoder"
+            TIMEOUT 120)
         if (LLAMADART_EXIT_TEARDOWN_TEST_MODEL AND
                 LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ)
             foreach(scenario model-mtmd model-order model-freed)

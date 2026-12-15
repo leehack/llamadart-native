@@ -37,6 +37,17 @@ def batch_calls(source):
             yield match["call"], wrapper, source.count("\n", 0, match.start()) + 1
 
 
+def function_body(source, name):
+    match = re.search(r"\b" + name + r"\s*\([^;{}]*\)\s*\{", source)
+    assert match, name
+    depth = 1
+    for end in range(match.end(), len(source)):
+        depth += {"{": 1, "}": -1}.get(source[end], 0)
+        if depth == 0:
+            return source[match.end():end]
+    raise AssertionError(name)
+
+
 class DeprecatedBatchCallsTests(unittest.TestCase):
     def test_only_public_pass_throughs_call_deprecated_api(self):
         pass_throughs = Counter()
@@ -57,6 +68,27 @@ class DeprecatedBatchCallsTests(unittest.TestCase):
 
         self.assertEqual(unexpected, [])
         self.assertEqual(pass_throughs, Counter({call: 1 for call in PASS_THROUGHS}))
+
+    def test_pass_throughs_convert_token_batches_in_their_own_process_type(self):
+        source = QUOTED_OR_COMMENT.sub(
+            lambda match: re.sub(r"[^\n]", " ", match[0]),
+            (ROOT / WRAPPER).read_text(encoding="utf-8"),
+        )
+        for name, process_type in (
+            ("llama_dart_decode", "LLAMA_PROCESS_TYPE_DECODE"),
+            ("llama_dart_encode", "LLAMA_PROCESS_TYPE_ENCODE"),
+        ):
+            body = function_body(source, name)
+            self.assertRegex(body, r"llama_dart_is_token_batch\(\s*batch\s*\)", name)
+            self.assertRegex(
+                body,
+                r"llama_dart_evaluate_token_batch\(\s*ctx,\s*batch,\s*" + process_type + r"\s*\)",
+                name,
+            )
+        self.assertRegex(
+            function_body(source, "llama_dart_evaluate_token_batch"),
+            r"llama_dart_process_token_batch\(\s*ctx,\s*batch,\s*type,\s*rejection\s*\)",
+        )
 
     def test_extended_batch_probe_macro_is_retired(self):
         sources = [*(ROOT / "src").rglob("*"), *(ROOT / "tests").glob("*.cpp")]
