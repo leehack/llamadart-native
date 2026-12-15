@@ -14,6 +14,7 @@
 #include "grammar_top_k_fixture.h"
 #include "ggml-backend-impl.h"
 #include "gguf.h"
+#include "gguf_file_test_support.h"
 #include "mtmd.h"
 
 #include <algorithm>
@@ -1930,6 +1931,40 @@ int test_model_wrappers(const char *path) {
 
   assert(llama_dart_adapter_lora_init(fixture.model, "missing.gguf") ==
          nullptr);
+  return 0;
+}
+
+int test_model_session_file_log(const char *path, bool save) {
+  namespace ft = gguf_file_test;
+  model_options options;
+  options.cpu_only = true;
+  const auto fixture = load_model(path, options);
+  const ft::temp_directory dir("llamadart-session-file-log");
+  constexpr const char *private_dir = "private session directory";
+  const auto session = (dir.path / private_dir / "missing.state").u8string();
+  const auto probe = [&] {
+    if (save) {
+      assert(!llama_dart_state_save_file(fixture.context, session.c_str(),
+                                         fixture.tokens.data(),
+                                         fixture.tokens.size()));
+    } else {
+      std::array<llama_token, 32> restored{};
+      size_t count = 0;
+      assert(!llama_dart_state_load_file(fixture.context, session.c_str(),
+                                         restored.data(), restored.size(),
+                                         &count));
+    }
+  };
+
+  llama_dart_set_log_level(4);
+  const auto log = ft::capture_stderr(dir.path / "stderr.log", probe);
+  ft::check_private(log, private_dir, save ? "session save" : "session load");
+  assert(log.find(save ? "error saving session file:" :
+                         "error loading session file:") != std::string::npos);
+  assert(log.find("failed to open missing.state:") != std::string::npos);
+
+  llama_dart_exit_free(fixture.context);
+  llama_dart_exit_free(fixture.model);
   return 0;
 }
 
@@ -5296,6 +5331,11 @@ int main(int argc, char **argv) {
     }
     if (scenario == "model-wrappers") {
       return test_model_wrappers(first);
+    }
+    if (scenario == "model-session-load-log" ||
+        scenario == "model-session-save-log") {
+      return test_model_session_file_log(first,
+                                         scenario == "model-session-save-log");
     }
     if (scenario == "model-order") {
       return test_model_order(first, second);

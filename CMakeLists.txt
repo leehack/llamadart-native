@@ -1062,6 +1062,7 @@ if (LLAMADART_BUILD_TESTS)
         set_tests_properties(llamadart_model_fd_teardown PROPERTIES
             FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
         foreach(scenario model-idle model-dispose model-sync model-wrappers
+                model-session-load-log model-session-save-log
                 model-order model-session model-session-untracked model-embedding-toggle
                 model-freed model-decode-wait model-mtmd-wait model-decode
                 model-late-load model-load model-load-wait model-fit-wait
