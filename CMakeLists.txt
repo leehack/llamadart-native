@@ -295,10 +295,13 @@ unset(LLAMADART_CONTEXT_HAS_MOE_CACHE CACHE)
 llamadart_probe_declaration(LLAMADART_CONTEXT_HAS_MOE_CACHE
     "#include <llama.h>
 int main() { return sizeof(decltype(llama_context_params::moe_cache_size)) == 0; }")
-unset(LLAMADART_HAS_BATCH_EXT CACHE)
-llamadart_probe_declaration(LLAMADART_HAS_BATCH_EXT
+unset(LLAMADART_PROBE_LLAMA_PROCESS CACHE)
+llamadart_probe_declaration(LLAMADART_PROBE_LLAMA_PROCESS
     "#include <llama.h>
 int main() { return sizeof(decltype(&llama_process)) == 0; }")
+if (NOT LLAMADART_PROBE_LLAMA_PROCESS)
+    message(FATAL_ERROR "llama.cpp must declare llama_process (extended-batch API)")
+endif()
 cmake_pop_check_state()
 if (TARGET ggml-vulkan AND LLAMADART_SPIRV_HEADERS_INCLUDE)
     target_include_directories(ggml-vulkan SYSTEM PRIVATE "${LLAMADART_SPIRV_HEADERS_INCLUDE}")
@@ -384,7 +387,6 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_HAS_REASONING_BUDGET_MULTI=$<BOOL:${LLAMADART_HAS_REASONING_BUDGET_MULTI}>
     LLAMADART_FIT_HAS_PATH_LIST=$<BOOL:${LLAMADART_FIT_HAS_PATH_LIST}>
     LLAMADART_FIT_HAS_NGL_SKIP=$<BOOL:${LLAMADART_FIT_HAS_NGL_SKIP}>
-    LLAMADART_HAS_BATCH_EXT=$<BOOL:${LLAMADART_HAS_BATCH_EXT}>
     LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>
     LLAMADART_MTMD_HELPER_HAS_EMBD_BATCH=$<BOOL:${LLAMADART_MTMD_HELPER_HAS_EMBD_BATCH}>
     LLAMADART_MTMD_HAS_GEN_STATE=$<BOOL:${LLAMADART_MTMD_HAS_GEN_STATE}>
@@ -839,7 +841,6 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_definitions(llamadart_exit_teardown_test PRIVATE
         LLAMADART_TESTING=1
         LLAMADART_HAS_REASONING_BUDGET_MULTI=$<BOOL:${LLAMADART_HAS_REASONING_BUDGET_MULTI}>
-        LLAMADART_HAS_BATCH_EXT=$<BOOL:${LLAMADART_HAS_BATCH_EXT}>
         LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
         LLAMADART_MTMD_HAS_VOXCPM2=$<BOOL:${LLAMADART_MTMD_HAS_VOXCPM2}>
         LLAMADART_MTMD_HAS_KOKORO=$<BOOL:${LLAMADART_MTMD_HAS_KOKORO}>
@@ -1010,33 +1011,29 @@ if (LLAMADART_BUILD_TESTS)
         if (NOT exit_teardown_model)
             set(exit_teardown_model "${exit_teardown_synthetic_model}")
         endif()
-        if (NOT LLAMADART_EXIT_TEARDOWN_TEST_MODEL OR LLAMADART_HAS_BATCH_EXT)
-            add_test(NAME llamadart_exit_teardown_make-model
-                COMMAND llamadart_exit_teardown_test make-model
-                    "${exit_teardown_synthetic_model}")
-            set_tests_properties(llamadart_exit_teardown_make-model PROPERTIES
-                FIXTURES_SETUP llamadart_exit_teardown_model)
+        add_test(NAME llamadart_exit_teardown_make-model
+            COMMAND llamadart_exit_teardown_test make-model
+                "${exit_teardown_synthetic_model}")
+        set_tests_properties(llamadart_exit_teardown_make-model PROPERTIES
+            FIXTURES_SETUP llamadart_exit_teardown_model)
+        add_executable(llamadart_kv_isolation_test tests/kv_isolation_test.cpp)
+        target_compile_features(llamadart_kv_isolation_test PRIVATE cxx_std_17)
+        target_link_libraries(llamadart_kv_isolation_test PRIVATE llamadart_lib)
+        add_dependencies(llamadart_kv_isolation_test llamadart_exit_teardown_test)
+        if (GGML_BACKEND_DL)
+            target_compile_definitions(llamadart_kv_isolation_test PRIVATE
+                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+            add_dependencies(llamadart_kv_isolation_test ggml-cpu)
         endif()
-        if (LLAMADART_HAS_BATCH_EXT)
-            add_executable(llamadart_kv_isolation_test tests/kv_isolation_test.cpp)
-            target_compile_features(llamadart_kv_isolation_test PRIVATE cxx_std_17)
-            target_link_libraries(llamadart_kv_isolation_test PRIVATE llamadart_lib)
-            add_dependencies(llamadart_kv_isolation_test llamadart_exit_teardown_test)
-            if (GGML_BACKEND_DL)
-                target_compile_definitions(llamadart_kv_isolation_test PRIVATE
-                    LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-                add_dependencies(llamadart_kv_isolation_test ggml-cpu)
-            endif()
-            llamadart_add_backend_test(llamadart_kv_isolation_default
-                "${CMAKE_COMMAND}" -E env --unset=LLAMA_KV_ROWS_DISABLE
-                    "$<TARGET_FILE:llamadart_kv_isolation_test>" "${exit_teardown_synthetic_model}")
-            llamadart_add_backend_test(llamadart_kv_isolation_dense
-                llamadart_kv_isolation_test "${exit_teardown_synthetic_model}")
-            set_tests_properties(llamadart_kv_isolation_default llamadart_kv_isolation_dense
-                PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
-            set_tests_properties(llamadart_kv_isolation_dense PROPERTIES
-                ENVIRONMENT "LLAMA_KV_ROWS_DISABLE=1")
-        endif()
+        llamadart_add_backend_test(llamadart_kv_isolation_default
+            "${CMAKE_COMMAND}" -E env --unset=LLAMA_KV_ROWS_DISABLE
+                "$<TARGET_FILE:llamadart_kv_isolation_test>" "${exit_teardown_synthetic_model}")
+        llamadart_add_backend_test(llamadart_kv_isolation_dense
+            llamadart_kv_isolation_test "${exit_teardown_synthetic_model}")
+        set_tests_properties(llamadart_kv_isolation_default llamadart_kv_isolation_dense
+            PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
+        set_tests_properties(llamadart_kv_isolation_dense PROPERTIES
+            ENVIRONMENT "LLAMA_KV_ROWS_DISABLE=1")
         foreach(scenario attach-equal attach-unequal disposable contract owner
                 teardown untrack device-list)
             llamadart_add_backend_test(llamadart_threadpool_${scenario}
@@ -1084,21 +1081,19 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
                 FIXTURES_REQUIRED llamadart_exit_teardown_model)
         endforeach()
-        if (LLAMADART_HAS_BATCH_EXT)
-            foreach(scenario model-process model-process-wait model-process-barrier)
-                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
-                    llamadart_exit_teardown_test ${scenario} "${exit_teardown_model}")
-                set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
-                    FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
-            endforeach()
-            foreach(scenario model-asr-embedding-parity model-decode-null-token-embeddings)
-                llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
-                    llamadart_exit_teardown_test ${scenario}
-                        "${exit_teardown_synthetic_model}")
-                set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
-                    FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
-            endforeach()
-        endif()
+        foreach(scenario model-process model-process-wait model-process-barrier)
+            llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                llamadart_exit_teardown_test ${scenario} "${exit_teardown_model}")
+            set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+                FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
+        endforeach()
+        foreach(scenario model-asr-embedding-parity model-decode-null-token-embeddings)
+            llamadart_add_backend_test(llamadart_exit_teardown_${scenario}
+                llamadart_exit_teardown_test ${scenario}
+                    "${exit_teardown_synthetic_model}")
+            set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+                FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 30)
+        endforeach()
         # Linux preserves host callbacks and libc flushing. Live-worker raw
         # exit cases are diagnostic CPU controls, not the host contract.
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1481,9 +1476,6 @@ if (LLAMADART_BUILD_ASR_STREAM_SMOKE)
 endif()
 
 if (LLAMADART_BUILD_EMBEDDING_SMOKE)
-    if (NOT LLAMADART_HAS_BATCH_EXT)
-        message(FATAL_ERROR "Embedding smoke requires upstream extended-batch API")
-    endif()
     add_executable(llamadart_embedding_smoke tools/embedding_smoke.cpp)
     target_compile_features(llamadart_embedding_smoke PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_embedding_smoke PRIVATE

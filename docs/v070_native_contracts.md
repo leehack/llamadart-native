@@ -134,6 +134,10 @@ and batch init returns `NULL`, without a last error. A declaration probe selects
 that fallback; callers must check both capability and symbol availability
 before adopting a new artifact.
 
+Later wrapper rebuilds drop the fallback: configuring against an upstream
+without `llama_process` fails, and `LLAMA_DART_PROCESS_STATUS_UNSUPPORTED`
+remains only for ABI compatibility.
+
 Supported processing uses exactly the decode/encode evaluation helper: the
 exception barrier surrounds a call in flight, and `llama_synchronize(ctx)` runs
 before that call ends, on both success and exception. If processing and waiting

@@ -44,11 +44,9 @@ llama_dart_test_asr_set_projector(llama_dart_asr_test_projector *projector);
 LLAMADART_API llama_dart_asr_stream *
 llama_dart_test_asr_input_stream(const llama_dart_asr_test_input *input,
                                 llama_context *ctx = nullptr);
-#if LLAMADART_HAS_BATCH_EXT
 LLAMADART_API int32_t llama_dart_test_asr_decode_rows(
     llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,
     const float *embeddings, int32_t rows, bool fail_fill);
-#endif
 }
 
 #endif

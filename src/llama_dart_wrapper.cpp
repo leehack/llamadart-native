@@ -2553,12 +2553,7 @@ LLAMADART_API struct llama_batch_ext *
 llama_dart_batch_ext_init(struct llama_context *ctx) {
   return llama_dart_barrier<llama_batch_ext *>(nullptr, [ctx] {
     llama_dart_exit_call call;
-#if LLAMADART_HAS_BATCH_EXT
     return llama_batch_ext_init(ctx);
-#else
-    (void)ctx;
-    return static_cast<llama_batch_ext *>(nullptr);
-#endif
   });
 }
 
@@ -2571,20 +2566,11 @@ LLAMADART_API int32_t llama_dart_process(struct llama_context *ctx,
       return LLAMA_DART_PROCESS_STATUS_UNSUPPORTED_TYPE;
     });
   }
-#if LLAMADART_HAS_BATCH_EXT
   static_assert(static_cast<int>(LLAMA_PROCESS_TYPE_DECODE) ==
                 static_cast<int>(LLAMA_DART_PROCESS_TYPE_DECODE));
   return llama_dart_exit_evaluate(ctx, [ctx, batch] {
     return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
   });
-#else
-  return llama_dart_barrier<int32_t>(LLAMA_DART_STATUS_EXCEPTION, [ctx, batch] {
-    llama_dart_exit_call call;
-    (void)ctx;
-    (void)batch;
-    return LLAMA_DART_PROCESS_STATUS_UNSUPPORTED;
-  });
-#endif
 }
 
 LLAMADART_API int32_t llama_dart_encode(struct llama_context *ctx,
@@ -5807,7 +5793,6 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
       stream->test_input.embeddings != nullptr ? stream->test_input.embeddings :
 #endif
       mtmd_audio_stream_get_output_embd(stream->upstream);
-#if LLAMADART_HAS_BATCH_EXT
   std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
       llama_batch_ext_init(ctx), llama_batch_ext_free);
   struct batch_ops {
@@ -5844,33 +5829,9 @@ static auto llama_dart_asr_prepare_decode(llama_dart_asr_stream *stream,
     return batch ? llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())
                  : -1;
   };
-#else
-  const size_t count = static_cast<size_t>(rows);
-  std::vector<llama_pos> positions(count);
-  std::vector<int32_t> sequence_counts(count, 1);
-  std::vector<llama_seq_id *> sequence_pointers(count, &stream->sequence_id);
-  std::vector<int8_t> logits(count, 0);
-  logits.back() = 1;
-  for (int32_t i = 0; i < rows; ++i) {
-    positions[i] = stream->n_past + i;
-  }
-  return [ctx, rows, embd, positions = std::move(positions),
-          sequence_counts = std::move(sequence_counts),
-          sequence_pointers = std::move(sequence_pointers),
-          logits = std::move(logits)]() mutable {
-    llama_batch batch{};
-    batch.n_tokens = rows;
-    batch.embd = const_cast<float *>(embd);
-    batch.pos = positions.data();
-    batch.n_seq_id = sequence_counts.data();
-    batch.seq_id = sequence_pointers.data();
-    batch.logits = logits.data();
-    return llama_decode(ctx, batch);
-  };
-#endif
 }
 
-#if defined(LLAMADART_TESTING) && LLAMADART_HAS_BATCH_EXT
+#if defined(LLAMADART_TESTING)
 int32_t llama_dart_test_asr_decode_rows(
     llama_context *ctx, llama_seq_id sequence_id, llama_pos n_past,
     const float *embeddings, int32_t rows, bool fail_fill) {
