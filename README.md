@@ -678,11 +678,11 @@ speaker reference the first voice speaks. Chatterbox Multilingual takes a
 language and a second sequence for classifier-free guidance. Rules, ABI delta
 and the qualified model files: [docs/tts_voices.md](docs/tts_voices.md).
 
-Qwen3-TTS, LFM3-Audio and Pocket TTS report
+Qwen3-TTS, LFM3-Audio, Pocket TTS and VoxCPM2 report
 `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM`: `llama_dart_tts_start_streaming`
 starts a task whose PCM `llama_dart_tts_read_pcm` returns while it generates,
 and that ends on the same PCM as `llama_dart_tts_start`. Soprano,
-Chatterbox, Kokoro and VoxCPM2 return `UNSUPPORTED`. Contract, cadence and ABI delta:
+Chatterbox and Kokoro return `UNSUPPORTED`. Contract, cadence and ABI delta:
 [docs/tts_streaming.md](docs/tts_streaming.md).
 
 ```bash

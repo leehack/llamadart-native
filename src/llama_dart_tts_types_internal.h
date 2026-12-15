@@ -117,7 +117,8 @@ static inline bool
 llama_dart_tts_streams_pcm(llama_dart_tts_model_type type) {
   return type == LLAMA_DART_TTS_MODEL_TYPE_QWEN3 ||
          type == LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO ||
-         type == LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS;
+         type == LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS ||
+         type == LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2;
 }
 
 // What a loaded projector offers, read once by the wrapper.
@@ -156,8 +157,7 @@ llama_dart_tts_model_capabilities(llama_dart_tts_model_type type,
   case LLAMA_DART_TTS_MODEL_TYPE_KOKORO:
     return LLAMA_DART_TTS_CAPABILITY_LANGUAGE | voice | stream;
   case LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2:
-    // Its streaming decoder changes the PCM compared with plain synthesis.
-    return speaker;
+    return speaker | stream;
   default:
     return 0;
   }
