@@ -22,6 +22,7 @@
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_threadpool_internal.h"
+#include "llama_dart_token_batch_internal.h"
 #include "llama_dart_tts_eval_internal.h"
 #include "llama_dart_tts_batch_internal.h"
 #include "llama_dart_tts_internal.h"
@@ -2543,10 +2544,27 @@ LLAMADART_API struct mtmd_context *llama_dart_mtmd_init_from_file(
       });
 }
 
+static int32_t llama_dart_evaluate_token_batch(llama_context *ctx,
+                                               const llama_batch &batch,
+                                               llama_process_type type) {
+  llama_dart_token_batch_rejection rejection;
+  const int32_t status =
+      llama_dart_process_token_batch(ctx, batch, type, rejection);
+  if (rejection.field != nullptr) {
+    LOG_ERR("%s: rejected token batch entry %d: invalid %s\n", __func__,
+            rejection.entry, rejection.field);
+  }
+  return status;
+}
+
 LLAMADART_API int32_t llama_dart_decode(struct llama_context *ctx,
                                         struct llama_batch batch) {
-  return llama_dart_exit_evaluate(
-      ctx, [ctx, &batch] { return llama_decode(ctx, batch); });
+  return llama_dart_exit_evaluate(ctx, [ctx, &batch] {
+    return llama_dart_is_token_batch(batch)
+               ? llama_dart_evaluate_token_batch(ctx, batch,
+                                                 LLAMA_PROCESS_TYPE_DECODE)
+               : llama_decode(ctx, batch);
+  });
 }
 
 LLAMADART_API struct llama_batch_ext *
@@ -2575,8 +2593,12 @@ LLAMADART_API int32_t llama_dart_process(struct llama_context *ctx,
 
 LLAMADART_API int32_t llama_dart_encode(struct llama_context *ctx,
                                         struct llama_batch batch) {
-  return llama_dart_exit_evaluate(
-      ctx, [ctx, &batch] { return llama_encode(ctx, batch); });
+  return llama_dart_exit_evaluate(ctx, [ctx, &batch] {
+    return llama_dart_is_token_batch(batch)
+               ? llama_dart_evaluate_token_batch(ctx, batch,
+                                                 LLAMA_PROCESS_TYPE_ENCODE)
+               : llama_encode(ctx, batch);
+  });
 }
 
 LLAMADART_API void llama_dart_synchronize(struct llama_context *ctx) {
