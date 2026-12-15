@@ -402,9 +402,15 @@ static llama_dart_tts_status llama_dart_tts_finish_streamed_output(
   return LLAMA_DART_TTS_STATUS_OK;
 }
 
+static bool llama_dart_tts_uses_stream_decoder(const llama_dart_tts *tts) {
+  // VoxCPM2's AudioVAE numerics depend on window size. Use its two-frame
+  // decoder for both APIs while keeping plain PCM unreadable until completion.
+  return tts->stream || tts->model_type == LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2;
+}
+
 static llama_dart_tts_status llama_dart_tts_finish_output(
     llama_dart_tts *tts) {
-  if (tts->stream) {
+  if (llama_dart_tts_uses_stream_decoder(tts)) {
     return llama_dart_tts_finish_streamed_output(tts);
   }
   int32_t sample_rate = 0;
@@ -4098,7 +4104,7 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
   auto input = llama_dart_audio_input_compat(tts->model_type,
                                              audio_info.model_variant);
   input.seq_id = tts->sequence_id;
-  input.stream = stream;
+  input.stream = llama_dart_tts_uses_stream_decoder(tts);
   if (stream) {
     tts->sample_rate = audio_info.sample_rate;
   }

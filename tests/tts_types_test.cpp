@@ -180,6 +180,7 @@ void voxcpm2_follows_the_build_and_the_mask() {
 void voxcpm2_family_behaviour() {
   constexpr auto type = LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2;
   constexpr uint32_t speaker = LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE;
+  constexpr uint32_t stream = LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM;
   assert(!llama_dart_tts_primes_code_predictor(type));
   assert(!llama_dart_tts_samples_backbone_token(type));
   assert(llama_dart_tts_accepts_speaker_reference(type, speaker));
@@ -188,12 +189,12 @@ void voxcpm2_family_behaviour() {
   assert(!llama_dart_tts_requires_conditioning(type));
   for (const bool voices : {false, true}) {
     for (const bool multilingual : {false, true}) {
-      assert(llama_dart_tts_model_capabilities(type, {false, voices, multilingual}) == 0);
+      assert(llama_dart_tts_model_capabilities(type, {false, voices, multilingual}) == stream);
       assert(llama_dart_tts_model_capabilities(type, {true, voices, multilingual}) ==
-             speaker);
+             (speaker | stream));
     }
   }
-  assert(!llama_dart_tts_streams_pcm(type));
+  assert(llama_dart_tts_streams_pcm(type));
   assert(llama_dart_tts_template_policy(type) == llama_dart_tts_template::unused);
 }
 

@@ -11,6 +11,7 @@ See [llamadart-native#219](https://github.com/leehack/llamadart-native/issues/21
 | --- | --- |
 | `LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2 = 7` | Opt in with `1u << 7` in the accepted model types mask. A caller without the bit sees `UNKNOWN`. |
 | `SPEAKER_REFERENCE` | Available when the projector has the speaker encoder. |
+| `STREAMING_PCM` | Available for VoxCPM2. |
 | ABI | TTS API version 1, with the existing exports, structs and statuses. |
 
 ## Input and generation
@@ -51,9 +52,10 @@ build/tts-smoke/llamadart_tts_voxcpm2_smoke MODEL MMPROJ OUT_PREFIX --speaker RE
 ```
 
 Use a speech WAV of around 10 seconds for the speaker-reference check. The
-smoke checks the accepted mask, capabilities, seeded repeats, voice design
-and speaker reference, frame truncation, reuse, cancellation, freeing a live
-task and sequence cleanup. It writes `OUT_PREFIX-default.wav`.
+smoke checks the accepted mask, capabilities, seeded repeats, voice design,
+speaker reference, frame truncation, streamed PCM parity and cadence, reuse,
+cancellation, freeing a live task and sequence cleanup. It writes
+`OUT_PREFIX-default.wav`.
 
 The weights occupy about 3.6 GB. The upstream CPU-only voice-design control
 passed. The CPU-only cloning control was stopped after 20 minutes without
@@ -69,15 +71,11 @@ a live generation state.
 
 ## Streamed PCM
 
-The wrapper refuses streaming. On Metal, qualifying the upstream
-two-frame decode window produced matching lengths and incrementally readable
-PCM. The samples differed from plain synthesis, which decodes in batches of
-up to 16 frames.
+Both start APIs use the same two-frame AudioVAE decode windows. A streamed
+request first exposes 15,360 samples after two frames (320 ms of audio). Plain
+requests expose all samples at completion. Both flush the last partial window
+at natural stop or at the frame cap.
 
-| Request | Samples in each run | Growth steps | Max absolute sample difference |
-| --- | ---: | ---: | ---: |
-| Natural stop | 145,920 | 10 | 0.00112342834 |
-| Cap of 7 frames | 53,760 | 4 | 0.000622212887 |
-
-Both runs differed at sample 0. Track completed PCM parity in
-[llamadart-native#300](https://github.com/leehack/llamadart-native/issues/300).
+The previous wrapper decoded plain requests in windows of up to 16 frames.
+Seeded plain requests can produce slightly different float PCM with the
+two-frame windows.

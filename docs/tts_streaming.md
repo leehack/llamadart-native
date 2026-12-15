@@ -15,7 +15,7 @@ enum llama_dart_tts_status llama_dart_tts_start_streaming(
 ```
 
 - `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM = 1u << 3` is set for Qwen3-TTS,
-  LFM3-Audio and Pocket TTS, and clear for Soprano, Chatterbox, Kokoro and VoxCPM2.
+  LFM3-Audio, Pocket TTS and VoxCPM2, and clear for Soprano, Chatterbox and Kokoro.
 - It validates like `llama_dart_tts_start_with_voice`. Without the bit it
   returns `UNSUPPORTED`, sets `llama_dart_tts_last_error` and leaves the task
   and the llama context untouched, so the same task can run a plain start.
@@ -47,15 +47,16 @@ reverse needs only the symbol probe.
 | Change | Detail |
 | --- | --- |
 | `llama_dart_tts_start_streaming` | New export, resolve it lazily. Its absence means no streaming. |
-| `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM` | Bit 8 of `llama_dart_tts_info.capabilities`; Qwen3-TTS, LFM3-Audio and Pocket TTS only. |
+| `LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM` | Value 8 in `llama_dart_tts_info.capabilities` for Qwen3-TTS, LFM3-Audio, Pocket TTS and VoxCPM2. |
 | `llama_dart_tts_get_output_info`, `llama_dart_tts_read_pcm` | Valid while a streamed task generates, see above. |
 
 ## Cadence
 
-For the supported families, upstream `stream` mode changes when
-`get_output` returns audio; the decode calls happen at the same points in both
-modes, so the concatenation equals the plain PCM by construction. Measured with
-the llama.cpp `b1b770d9` helpers, seed 1234, macOS arm64 CPU.
+The decode calls happen at the same points for plain and streamed requests.
+For VoxCPM2 the wrapper selects the upstream streaming decoder for both
+requests to keep the AudioVAE window size consistent. VoxCPM2 cadence was
+measured on macOS arm64 Metal with seed 1. The other measurements use the
+llama.cpp `b1b770d9` helpers on macOS arm64 CPU with seed 1234.
 
 | Family | First samples | Chunk | Streams |
 | --- | --- | --- | --- |
@@ -65,7 +66,7 @@ the llama.cpp `b1b770d9` helpers, seed 1234, macOS arm64 CPU.
 | Soprano | after flush | whole utterance | `UNSUPPORTED` |
 | Chatterbox | after flush | whole utterance | `UNSUPPORTED` |
 | Kokoro | after final decode | whole utterance | `UNSUPPORTED` |
-| VoxCPM2 | after final decode | whole utterance | `UNSUPPORTED` ([PCM parity](tts_voxcpm2.md#streamed-pcm)) |
+| VoxCPM2 | frame 2 | 15,360 samples (0.32 s), tail at flush | yes |
 
 An utterance shorter than a Qwen3-TTS window arrives as one chunk at the end.
 
@@ -81,6 +82,6 @@ An utterance shorter than a Qwen3-TTS window arrives as one chunk at the end.
 `llamadart_tts_stream_test` covers the readable-state and delta-append helpers
 without a model. The local smokes (`llamadart_tts_smoke`,
 `llamadart_tts_lfm3_smoke`, `llamadart_tts_voice_smoke`,
-`llamadart_soprano_tts_smoke`) stream with real weights: window sizes, growth,
-unchanged earlier samples, equality with the plain PCM, withdrawal on cancel,
-and the `UNSUPPORTED` refusal.
+`llamadart_tts_voxcpm2_smoke`, `llamadart_soprano_tts_smoke`) use real weights
+to check window sizes, growth, unchanged earlier samples, equality with the
+plain PCM, withdrawal on cancel, and the `UNSUPPORTED` refusal.

@@ -1690,11 +1690,11 @@ int test_model_tts_context_info(const char *without_template,
 #endif
 #if LLAMADART_MTMD_HAS_VOXCPM2
   check(without_template, 1, {MTMD_GEN_AUDIO_TYPE_VOXCPM2, false},
-        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, 0);
+        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, stream);
   check(without_template, 1, {MTMD_GEN_AUDIO_TYPE_VOXCPM2, false, false, true},
-        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker);
+        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker | stream);
   check(with_template, 1, {MTMD_GEN_AUDIO_TYPE_VOXCPM2, false, false, true},
-        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker);
+        LLAMA_DART_TTS_MODEL_TYPE_VOXCPM2, true, speaker | stream);
 #endif
   return 0;
 }
@@ -3214,14 +3214,20 @@ int test_model_tts(const char *path, const char *mmproj_path,
     request.text = "Hello from Llama Dart. How are you today?";
     request.text_length = std::strlen(request.text);
     request.seed = 1;
-    assert(llama_dart_tts_start(tts, &request) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_start_streaming(tts, &request, nullptr) ==
+           LLAMA_DART_TTS_STATUS_OK);
     llama_dart_tts_progress progress{};
     progress.struct_size = sizeof(progress);
     do {
       assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_OK);
       assert(progress.state == LLAMA_DART_TTS_STATE_PROCESSING_PROMPT ||
              progress.state == LLAMA_DART_TTS_STATE_GENERATING);
-    } while (progress.frames_generated == 0);
+    } while (progress.frames_generated < 2);
+    llama_dart_tts_output_info output{};
+    output.struct_size = sizeof(output);
+    assert(llama_dart_tts_get_output_info(tts, &output) ==
+           LLAMA_DART_TTS_STATUS_OK);
+    assert(output.sample_count == 15360);
   }
   return 0;
 }

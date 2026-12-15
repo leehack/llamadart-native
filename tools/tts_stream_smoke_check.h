@@ -3,9 +3,11 @@
 
 #include "llama_dart_wrapper.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace tts_stream_smoke {
@@ -21,9 +23,11 @@ struct expectation {
 
 struct streamed_run {
     std::vector<float> pcm;
+    llama_dart_tts_progress progress{};
     int growth_steps = 0;
     int64_t first_samples = 0;
     int first_frames = 0;
+    double first_seconds = 0.0;
 };
 
 inline bool fail(const char *message) {
@@ -61,13 +65,12 @@ inline bool reads_refused(const llama_dart_tts *tts) {
 // Runs a streamed task to COMPLETED, reading the exposed PCM after every step.
 inline bool run_streamed(llama_dart_tts *tts, const llama_dart_tts_request &request, const char *voice,
                          int32_t sample_rate, const expectation &expected, streamed_run *run) {
+    const auto start = std::chrono::steady_clock::now();
     if (llama_dart_tts_start_streaming(tts, &request, voice) != LLAMA_DART_TTS_STATUS_OK) {
         std::fprintf(stderr, "failed to start the streamed task: %s\n", llama_dart_tts_last_error(tts));
         return false;
     }
-    llama_dart_tts_progress progress{};
-    int64_t previous = 0;
-    std::vector<float> first_chunk;
+    auto &progress = run->progress;
     for (;;) {
         progress.struct_size = sizeof(progress);
         const llama_dart_tts_status status = llama_dart_tts_step(tts, &progress);
@@ -77,6 +80,7 @@ inline bool run_streamed(llama_dart_tts *tts, const llama_dart_tts_request &requ
         }
         llama_dart_tts_output_info output{};
         output.struct_size = sizeof(output);
+        const auto previous = static_cast<int64_t>(run->pcm.size());
         if (llama_dart_tts_get_output_info(tts, &output) != LLAMA_DART_TTS_STATUS_OK ||
             output.sample_rate != sample_rate || output.channels != 1 || output.sample_count < previous) {
             return fail("the streamed output info is invalid or shrank");
@@ -85,8 +89,8 @@ inline bool run_streamed(llama_dart_tts *tts, const llama_dart_tts_request &requ
         if (!read_all(tts, output.sample_count, &current)) {
             return false;
         }
-        if (!first_chunk.empty() &&
-            std::memcmp(first_chunk.data(), current.data(), first_chunk.size() * sizeof(float)) != 0) {
+        if (previous > 0 &&
+            std::memcmp(run->pcm.data(), current.data(), run->pcm.size() * sizeof(float)) != 0) {
             return fail("an already readable sample changed");
         }
         if (output.sample_count > previous) {
@@ -94,12 +98,11 @@ inline bool run_streamed(llama_dart_tts *tts, const llama_dart_tts_request &requ
             if (previous == 0) {
                 run->first_samples = output.sample_count;
                 run->first_frames = progress.frames_generated;
-                first_chunk = current;
+                run->first_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             }
         }
-        previous = output.sample_count;
+        run->pcm = std::move(current);
         if (progress.state == LLAMA_DART_TTS_STATE_COMPLETED) {
-            run->pcm = current;
             break;
         }
     }

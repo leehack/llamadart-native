@@ -89,7 +89,7 @@ enum llama_dart_tts_capability {
     LLAMA_DART_TTS_CAPABILITY_SPEAKER_REFERENCE = 1u << 1,
     LLAMA_DART_TTS_CAPABILITY_VOICE = 1u << 2,
     // llama_dart_tts_start_streaming is accepted, see its contract. Set for
-    // Qwen3-TTS, LFM3-Audio and Pocket TTS.
+    // Qwen3-TTS, LFM3-Audio, Pocket TTS and VoxCPM2.
     LLAMA_DART_TTS_CAPABILITY_STREAMING_PCM = 1u << 3,
 };
 
@@ -1482,7 +1482,7 @@ LLAMADART_API const char * llama_dart_tts_last_error(
 // speaker audio when the projector has a speaker encoder. Named voices and
 // language requests are UNSUPPORTED. Request sampling fields are validated
 // but unused, seed controls flow noise, and max_frames caps generation.
-// Streaming is UNSUPPORTED because the streamed and plain PCM differ.
+// VOXCPM2 can stream PCM in two-frame windows.
 
 // Returns the mask of model types llama_dart_tts_init_ext can create in this
 // build. QWEN3 is always set. The other bits, including KOKORO and VOXCPM2,
@@ -1534,10 +1534,11 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start_with_voice(
 // Chatterbox and Kokoro decode their whole utterance at the end.
 // Each llama_dart_tts_step appends the PCM decoded since the previous one, which
 // is nothing until the model's decode window fills (Qwen3-TTS 72 frames, Pocket
-// TTS 8 frames and each text chunk, LFM3-Audio every frame). The step that ends
-// generation (end of speech or max_frames) flushes the decoder and appends its
-// tail, so the COMPLETED PCM equals that of llama_dart_tts_start with the same
-// request and seed. Both llama_dart_tts_get_output_info and
+// TTS 8 frames and each text chunk, LFM3-Audio every frame, VoxCPM2 2 frames).
+// The step that ends generation (end of speech or max_frames) flushes the
+// decoder and appends its tail. The COMPLETED PCM equals that of
+// llama_dart_tts_start with the same request and seed. Both
+// llama_dart_tts_get_output_info and
 // llama_dart_tts_read_pcm return INVALID_STATE after CANCELLED, FAILED, or
 // llama_dart_tts_reset. Does not
 // change any struct, status value or llama_dart_tts_api_version.
