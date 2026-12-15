@@ -142,13 +142,6 @@ int test_process_type() {
            LLAMA_DART_PROCESS_STATUS_UNSUPPORTED_TYPE);
     assert(llama_dart_last_error() == nullptr);
   }
-#if !LLAMADART_HAS_BATCH_EXT
-  assert(llama_dart_process(nullptr, LLAMA_DART_PROCESS_TYPE_DECODE, nullptr) ==
-         LLAMA_DART_PROCESS_STATUS_UNSUPPORTED);
-  assert(llama_dart_last_error() == nullptr);
-  assert(llama_dart_batch_ext_init(nullptr) == nullptr);
-  assert(llama_dart_last_error() == nullptr);
-#endif
   assert(llama_dart_exit_tracked_count() == 0);
   return 0;
 }
@@ -1700,7 +1693,6 @@ int test_model_tts_context_info(const char *without_template,
 }
 #endif
 
-#if LLAMADART_HAS_BATCH_EXT
 int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
   model_options options;
   options.cpu_only = true;
@@ -1787,7 +1779,6 @@ int test_model_audio_embedding_rows(const char *path, bool null_tokens) {
   llama_dart_exit_free(fixture.model);
   return 0;
 }
-#endif
 
 llama_batch prompt(model_fixture &fixture) {
   return llama_batch_get_one(fixture.tokens.data(),
@@ -2513,7 +2504,6 @@ void decode_prompt(model_fixture &fixture) {
   assert(llama_dart_decode(fixture.context, prompt(fixture)) == 0);
 }
 
-#if LLAMADART_HAS_BATCH_EXT
 auto extended_prompt(model_fixture &fixture) {
   std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
       llama_dart_batch_ext_init(fixture.context), llama_batch_ext_free);
@@ -2571,8 +2561,6 @@ int test_model_process(const char *path) {
   assert(llama_dart_exit_tracked_count() == 2); // batch is caller-owned
   return 0;
 }
-
-#endif
 
 void encode_prompt(model_fixture &fixture) {
   assert(llama_dart_encode(fixture.context, prompt(fixture)) == 0);
@@ -4363,7 +4351,6 @@ int test_model_barrier(const char *path) {
   return 0;
 }
 
-#if LLAMADART_HAS_BATCH_EXT
 // Each thrown evaluation gets a fresh context: a failed one is only freed.
 int test_model_process_barrier(const char *path) {
   for (int failure : {1, 2}) {
@@ -4387,8 +4374,6 @@ int test_model_process_barrier(const char *path) {
   assert(calls_in_flight_ended());
   return 0;
 }
-
-#endif
 
 // A sampler that selects the tokens of a script, whatever the logits are, and
 // records what it is made to accept.
@@ -5294,7 +5279,6 @@ int main(int argc, char **argv) {
     if (scenario == "make-encoder-model") {
       return make_model(first, true);
     }
-#if LLAMADART_HAS_BATCH_EXT
     if (scenario == "model-asr-embedding-parity") {
       return test_model_audio_embedding_rows(first, false);
     }
@@ -5310,7 +5294,6 @@ int main(int argc, char **argv) {
     if (scenario == "model-process-wait") {
       return test_evaluation_wait(first, process_prompt, false);
     }
-#endif
     if (scenario == "model-decode-wait") {
       return test_evaluation_wait(first, decode_prompt, false);
     }

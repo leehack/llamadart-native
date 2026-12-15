@@ -911,9 +911,8 @@ LLAMADART_API int32_t llama_dart_encode(
     struct llama_batch batch);
 
 // llama_batch_ext_init reads ctx and its model, so it is a call in flight.
-// Returns NULL after a caught exception, or without an error when built against
-// upstream headers without the extended-batch API. The batch is caller-owned;
-// it is untracked. Free it with llama_batch_ext_free, not llama_dart_exit_free.
+// Returns NULL after a caught exception. The batch is caller-owned; it is
+// untracked. Free it with llama_batch_ext_free, not llama_dart_exit_free.
 // Blocks after teardown. At llama.cpp v0.7.0 upstream batch add/set/clear/free
 // only use batch-owned storage (embedding data is copied); they need no exit
 // guard. Keep the batch exclusive to this thread until process returns, and
@@ -921,8 +920,8 @@ LLAMADART_API int32_t llama_dart_encode(
 LLAMADART_API struct llama_batch_ext * llama_dart_batch_ext_init(
     struct llama_context * ctx);
 
-// Matches upstream LLAMA_PROCESS_TYPE_DECODE. int32_t in the signature allows
-// the same header and exports with older upstream headers that lack this enum.
+// Matches upstream LLAMA_PROCESS_TYPE_DECODE. The signature takes int32_t so
+// that the exported ABI does not depend on upstream's enum.
 enum llama_dart_process_type {
     LLAMA_DART_PROCESS_TYPE_DECODE = 1,
 };
@@ -930,7 +929,7 @@ enum llama_dart_process_type {
 enum llama_dart_process_status {
     // Also an upstream invalid-batch status; inspect the requested type.
     LLAMA_DART_PROCESS_STATUS_UNSUPPORTED_TYPE = -1,
-    // Built against upstream headers without llama_process / extended batches.
+    // Kept for ABI. Builds require upstream llama_process, so none returns it.
     LLAMA_DART_PROCESS_STATUS_UNSUPPORTED = -4,
 };
 
@@ -941,7 +940,6 @@ enum llama_dart_process_status {
 // LLAMA_DART_PROCESS_STATUS_UNSUPPORTED_TYPE without accessing ctx or batch;
 // this is not an exception and clears the last error. Supported calls pass
 // upstream statuses through; exceptions return LLAMA_DART_STATUS_EXCEPTION.
-// When the upstream API is absent, DECODE returns the typed UNSUPPORTED status.
 // ctx and batch must be valid for supported DECODE. The caller owns the
 // batch. Blocks after teardown, including for unsupported types.
 LLAMADART_API int32_t llama_dart_process(
