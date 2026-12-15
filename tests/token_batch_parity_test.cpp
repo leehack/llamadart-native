@@ -90,19 +90,33 @@ outcome run(llama_context *ctx, const batch_case &test, bool encode, bool shim,
   const auto *model = llama_get_model(ctx);
   const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
   const int32_t n_embd = llama_model_n_embd_out(model);
+  // Debug builds of upstream abort on a row that is not an output, so read
+  // only the outputs, then the leading rows of the output buffer to pin their
+  // order and count. An embeddings context outputs every row.
+  std::vector<int32_t> outputs;
   for (int32_t i = 0; i < batch.n_tokens; ++i) {
-    if (embeddings) {
-      const float *row = llama_get_embeddings_ith(ctx, i);
-      result.rows.emplace_back(row ? std::vector<float>(row, row + n_embd)
-                                   : std::vector<float>());
-      const float *pooled = llama_get_embeddings_seq(ctx, 0);
-      result.rows.emplace_back(pooled ? std::vector<float>(pooled, pooled + n_embd)
-                                      : std::vector<float>());
-    } else {
-      const float *row = llama_get_logits_ith(ctx, i);
-      result.rows.emplace_back(row ? std::vector<float>(row, row + n_vocab)
-                                   : std::vector<float>());
+    const bool flagged = test.has_logits ? test.logits[i] != 0
+                                         : i == batch.n_tokens - 1;
+    if (embeddings || flagged) {
+      outputs.push_back(i);
     }
+  }
+  const auto copy_row = [](const float *row, int32_t width) {
+    return row ? std::vector<float>(row, row + width) : std::vector<float>();
+  };
+  for (int32_t i : outputs) {
+    if (embeddings) {
+      result.rows.push_back(copy_row(llama_get_embeddings_ith(ctx, i), n_embd));
+      result.rows.push_back(copy_row(llama_get_embeddings_seq(ctx, 0), n_embd));
+    } else {
+      result.rows.push_back(copy_row(llama_get_logits_ith(ctx, i), n_vocab));
+    }
+  }
+  const float *buffer = embeddings ? llama_get_embeddings(ctx)
+                                   : llama_get_logits(ctx);
+  const int32_t width = embeddings ? n_embd : n_vocab;
+  for (size_t k = 0; buffer != nullptr && k < outputs.size(); ++k) {
+    result.rows.push_back(copy_row(buffer + k * width, width));
   }
   return result;
 }
