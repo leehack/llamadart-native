@@ -1,0 +1,36 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2758,6 +2758,6 @@
+         SPC_TRC("- n_draft=%d, cache_static=%s, cache_dynamic=%s\n",
+                 n_draft,
+-                ngram.lookup_cache_static.empty() ? "none" : ngram.lookup_cache_static.c_str(),
+-                ngram.lookup_cache_dynamic.empty() ? "none" : ngram.lookup_cache_dynamic.c_str());
++                ngram.lookup_cache_static.empty() ? "none" : "<ngram-cache-path>",
++                ngram.lookup_cache_dynamic.empty() ? "none" : "<ngram-cache-path>");
+
+         sinfos.resize(n_seq);
+@@ -2771,5 +2771,5 @@
+                 }
+             } catch (const std::ifstream::failure &) {
+-                SPC_ERR("failed to open static lookup cache: %s\n", ngram.lookup_cache_static.c_str());
++                SPC_ERR("failed to open static lookup cache: %s\n", "<ngram-cache-path>");
+                 GGML_ABORT("Couldn't read static lookup cache");
+             }
+@@ -2789,7 +2789,7 @@
+                     // missing file is created on destruction
+                     SPC_WRN("dynamic lookup cache file does not exist: %s, starting with empty cache\n",
+-                            ngram.lookup_cache_dynamic.c_str());
++                            "<ngram-cache-path>");
+                 } else {
+-                    SPC_ERR("failed to open dynamic lookup cache: %s\n", ngram.lookup_cache_dynamic.c_str());
++                    SPC_ERR("failed to open dynamic lookup cache: %s\n", "<ngram-cache-path>");
+                     GGML_ABORT("Couldn't read dynamic lookup cache");
+                 }
+@@ -2808,5 +2808,5 @@
+         }
+
+-        SPC_INF("saving dynamic lookup cache at %s\n", params.lookup_cache_dynamic.c_str());
++        SPC_INF("saving dynamic lookup cache at %s\n", "<ngram-cache-path>");
+         common_ngram_cache_save(dynamic_cache, params.lookup_cache_dynamic);
+     }

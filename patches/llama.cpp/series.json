@@ -75,6 +75,17 @@
       "android_markers": [
         {"library": "libggml-cpu.so", "text": "llamadart KleidiAI F16 4D guard", "arch": "arm64"}
       ]
+    },
+    {
+      "file": "0012-ngram-cache-log-path-redaction.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/339",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/common/speculative.cpp#L2757-L2811",
+      "android_markers": [
+        {"library": "libllama-common.so", "text": "<ngram-cache-path>"}
+      ],
+      "apple_markers": [
+        {"library": "libllamadart.dylib", "text": "<ngram-cache-path>"}
+      ]
     }
   ]
 }

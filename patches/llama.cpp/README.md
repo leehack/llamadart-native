@@ -93,6 +93,15 @@ the 3-D control when SME2 is enabled. Remove 0011 when pinned upstream
 handles all dimension-3 batches or declines the shape, and the same
 regression test passes on unpatched upstream with SME2 enabled.
 
+## Exception for native #339
+
+The maintainer approved (2026-12-15) a privacy exception to the first
+eligibility condition for patch 0012. The common logger writes caller-supplied
+n-gram cache paths from its own worker thread, outside the wrapper log callback.
+The patch replaces those paths at the five logging call sites. Its original
+trigger, regression tests and retirement criterion are in
+[native339_ngram_cache_log_redaction.md](../../docs/native339_ngram_cache_log_redaction.md).
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

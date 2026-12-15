@@ -558,11 +558,21 @@ if (LLAMADART_BUILD_TESTS)
         src
     )
     add_test(NAME llamadart_speculative_api_test COMMAND llamadart_speculative_api_test)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    if (UNIX AND NOT CMAKE_CROSSCOMPILING)
+        foreach(scenario unset missing-dynamic missing-static unreadable-dynamic)
+            add_test(NAME llamadart_speculative_ngram_cache_log_${scenario}
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ngram_cache_log_contract.py"
+                    "$<TARGET_FILE:llamadart_speculative_api_test>" ${scenario})
+            set_tests_properties(llamadart_speculative_ngram_cache_log_${scenario}
+                PROPERTIES TIMEOUT 30)
+        endforeach()
+    endif()
 
     add_executable(llamadart_tts_api_test tests/tts_api_test.c)
     target_link_libraries(llamadart_tts_api_test PRIVATE llamadart_lib)
     target_include_directories(llamadart_tts_api_test PRIVATE src)
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME llamadart_deprecated_batch_calls
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_deprecated_batch_calls.py")

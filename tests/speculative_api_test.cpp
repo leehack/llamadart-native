@@ -5,11 +5,13 @@
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_wrapper.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 #include <utility>
@@ -1049,7 +1051,32 @@ static void test_arch_draft_bias(const char *type, const char *target_path,
   std::printf("%s draft biases passed\n", type);
 }
 
+static void run_ngram_cache_log_probe(const char *static_path,
+                                      const char *dynamic_path) {
+  common_log_set_verbosity_thold(LOG_LEVEL_TRACE);
+  ggml_set_abort_callback([](const char *message) {
+    // Flush the asynchronous error before the child exits on a fatal open.
+    common_log_flush(common_log_main());
+    std::fprintf(stderr, "%s\n", message);
+    std::fflush(stderr);
+    std::_Exit(101);
+  });
+
+  common_params_speculative params;
+  params.types = {COMMON_SPECULATIVE_TYPE_NGRAM_CACHE};
+  params.ngram_cache.lookup_cache_static = static_path;
+  params.ngram_cache.lookup_cache_dynamic = dynamic_path;
+  auto *speculative = common_speculative_init(params, 1);
+  assert(speculative != nullptr);
+  common_speculative_free(speculative);
+  common_log_flush(common_log_main());
+}
+
 int main(int argc, char **argv) {
+  if (argc == 4 && std::strcmp(argv[1], "--ngram-cache-log") == 0) {
+    run_ngram_cache_log_probe(argv[2], argv[3]);
+    return 0;
+  }
   if (argc == 5 && std::strcmp(argv[1], "--draft-bias-arch") == 0) {
 #if defined(LLAMADART_TEST_CPU_BACKEND)
     assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
