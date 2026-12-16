@@ -55,7 +55,7 @@ def check(executable: str, scenario: str, scratch: Path) -> None:
     private_parts = (scratch.name, static_path.name, dynamic_path.name)
     leaked = [line for line in output.splitlines()
               if any(part in line for part in private_parts)]
-    assert not leaked, f"Cache paths leaked:\n" + "\n".join(leaked)
+    assert not leaked, "Cache paths leaked:\n" + "\n".join(leaked)
     missing = [line for line in expected if line not in output]
     assert not missing, f"Missing diagnostics {missing!r}:\n{output}"
 

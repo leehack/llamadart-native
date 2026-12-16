@@ -93,6 +93,8 @@ its bounded step, modes and local smoke.
 See `docs/legacy_batch_retirement.md` for how `llama_dart_decode` and
 `llama_dart_encode` use the extended-batch API and the plan to drop upstream's
 deprecated one.
+See `docs/native339_ngram_cache_log_redaction.md` for patch 0012, which keeps
+n-gram cache paths out of common logger output.
 See `docs/image_token_budget.md` for image-budget defaults and projector support.
 See `docs/control_vectors.md` for control-vector replacement and failure states.
 See `docs/fit_params.md` for the opt-in GPU memory fit exports, their

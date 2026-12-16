@@ -19,14 +19,21 @@ favour of `llama_batch_ext` and `llama_process`. The wrapper keeps the by-value
   `llama_encode`: upstream reads each embedding row at a width only its
   private headers know (the encoder input of DFlash and EAGLE3, the draft
   state of MTP hook batches), which a public-API conversion cannot reproduce.
-- Four deliberate differences from `llama_decode` on a token batch:
+- Five deliberate differences from `llama_decode` on a token batch:
   - `n_tokens > n_batch` returns `-1` on decode, not a process abort.
   - A missing `pos` with an out-of-range first sequence id returns `-1`, not
     an out-of-bounds read.
   - `n_seq_id[i] <= 0` returns `-1`.
+  - A positive `n_seq_id[i]` with `seq_id[i] == NULL` returns `-1`, where
+    upstream dereferences the null pointer.
   - Upstream's `llama_decode: failed to decode, ret = N` log line is replaced
     by `llama_dart_evaluate_token_batch: rejected token batch entry N: invalid
     FIELD` when an entry is refused before evaluation.
+- When `llama_process` itself fails (status `2` from the abort callback, `-1`
+  from context initialization), upstream's `failed to decode/encode, ret = N`
+  line is dropped, not replaced.
+- The wrapper's rejection line goes through `common_log` (stderr,
+  verbosity-gated), not the `llama_log` callback.
 - `tests/token_batch_parity_test.cpp` compares the exports with raw
   `llama_decode` and `llama_encode` on a decoder (one and three sequences,
   split and unified KV, embedding output) and an encoder fixture.

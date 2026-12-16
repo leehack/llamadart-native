@@ -903,9 +903,13 @@ LLAMADART_API struct mtmd_context * llama_dart_mtmd_init_from_file(
 // llama_decode and llama_encode as calls in flight that also wait for the
 // backend to finish (llama_synchronize) before they return. Both block after
 // teardown. A batch of token ids (token set, embd NULL) is evaluated through
-// the extended-batch API: n_tokens above n_batch, an out-of-range sequence id
-// or n_seq_id <= 0 return -1. A batch with embd goes to upstream's deprecated
-// llama_decode or llama_encode; see docs/legacy_batch_retirement.md.
+// the extended-batch API: n_tokens above n_batch, an out-of-range sequence id,
+// n_seq_id <= 0 or a NULL seq_id[i] with n_seq_id > 0 (which upstream
+// dereferences) return -1. A refused entry is logged through common_log
+// (stderr, verbosity-gated), not the llama_log callback; a llama_process failure
+// logs no "failed to decode/encode" line. A batch with embd goes to upstream's
+// deprecated llama_decode or llama_encode; see
+// docs/legacy_batch_retirement.md.
 LLAMADART_API int32_t llama_dart_decode(
     struct llama_context * ctx,
     struct llama_batch batch);

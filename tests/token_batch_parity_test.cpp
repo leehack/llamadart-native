@@ -38,6 +38,7 @@ struct batch_case {
   std::vector<int8_t> logits;
   bool has_pos = true, has_seq = true, has_logits = true;
   bool skip_legacy = false;
+  bool zero_seq_count = false;
   int32_t expected_status = 0;
 };
 
@@ -64,6 +65,9 @@ outcome run(llama_context *ctx, const batch_case &test, bool encode, bool shim,
   for (auto &entry : seq) {
     counts.push_back((int32_t)entry.size());
     pointers.push_back(entry.data());
+  }
+  if (test.zero_seq_count) {
+    counts.assign(counts.size(), 0);
   }
   llama_batch batch{};
   batch.n_tokens = (int32_t)token.size();
@@ -307,6 +311,21 @@ std::vector<batch_case> decoder_cases(int32_t n_seq_max, int32_t n_vocab,
       c.seq.push_back({});
       c.logits.push_back(i == 2);
     }
+    c.expected_status = -1;
+    c.skip_legacy = true; // upstream gives an empty sequence set no defined result
+    cases.push_back(c);
+  }
+  {
+    // Non-null seq_id, so only the count check can refuse the batch.
+    batch_case c;
+    c.name = "zero-sequence-count";
+    c.token = range(5, 3);
+    for (int i = 0; i < 3; ++i) {
+      c.pos.push_back(i);
+      c.seq.push_back({0});
+      c.logits.push_back(i == 2);
+    }
+    c.zero_seq_count = true;
     c.expected_status = -1;
     c.skip_legacy = true; // upstream gives an empty sequence set no defined result
     cases.push_back(c);

@@ -439,6 +439,13 @@ class CarriedSeriesTests(unittest.TestCase):
             "std::array<ggml_kleidiai_kernels *, GGML_KLEIDIAI_MAX_KERNEL_SLOTS> kernel_chain;",
             upstream_fix="    // Synthetic upstream 4-D F16 matmul fix.")
 
+    @unittest.skipUnless((UPSTREAM / "CMakeLists.txt").is_file(),
+                         "third_party/llama.cpp is not checked out")
+    def test_ngram_cache_log_redaction_applies_only_to_the_exact_source(self) -> None:
+        self.check_exact_source_patch(
+            "0012-ngram-cache-log-path-redaction.patch", "<ngram-cache-path>",
+            "common_ngram_cache_save(dynamic_cache, params.lookup_cache_dynamic);")
+
     def check_exact_source_patch(
         self, name: str, marker: str, context: str, *, upstream_fix: str | None = None,
     ) -> None:
