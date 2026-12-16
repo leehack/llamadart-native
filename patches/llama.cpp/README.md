@@ -101,6 +101,7 @@ n-gram cache paths from its own worker thread, outside the wrapper log callback.
 The patch replaces those paths at the five logging call sites. Its original
 trigger, regression tests and retirement criterion are in
 [native339_ngram_cache_log_redaction.md](../../docs/native339_ngram_cache_log_redaction.md).
+This exception does not extend eligibility to other patches.
 
 ## Files
 
