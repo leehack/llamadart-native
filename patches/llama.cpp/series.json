@@ -86,6 +86,14 @@
       "apple_markers": [
         {"library": "libllamadart.dylib", "text": "<ngram-cache-path>"}
       ]
+    },
+    {
+      "file": "0013-android-vulkan-no-integer-dot.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/244",
+      "upstream": "https://github.com/ggml-org/llama.cpp/pull/30821",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: Android Vulkan integer-dot disabled"}
+      ]
     }
   ]
 }

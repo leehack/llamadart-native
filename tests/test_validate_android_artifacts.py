@@ -197,6 +197,15 @@ class ExceptionRuntimeTests(unittest.TestCase):
                 self.assertIn(
                     f'libggml-vulkan.so: contains an integer-dot shader ({shader})', result.stderr)
 
+    def test_vulkan_packaging_ignores_shader_names_outside_load_segments(self):
+        result = self.run_tool(
+            {'libggml-vulkan.so': (set(), set())}, flags=('--backend-only',),
+            library_contents={
+                'libggml-vulkan.so': b'\0' * 0x1000 + b'mul_mat_vec_q4_0_q8_1_f32\0',
+            },
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_tool_rejects_a_second_definition(self):
         libraries = shared_runtime()
         libraries['libmtmd.so'] = ({'_ZTISt13runtime_error'}, set())

@@ -103,6 +103,19 @@ trigger, regression tests and retirement criterion are in
 [native339_ngram_cache_log_redaction.md](../../docs/native339_ngram_cache_log_redaction.md).
 This exception does not extend eligibility to other patches.
 
+## Android Vulkan integer dot product
+
+Patch 0013 preserves the Android artifact guard from
+[#244](https://github.com/leehack/llamadart-native/issues/244) after upstream
+replaced build-time GLSL compilation with runtime Shaderc. Android skips
+integer-dot extension selection and pipeline registration while retaining
+the other Vulkan routes. The artifact validator requires the carry marker
+and checks loadable bytes for integer-dot pipeline names.
+
+Remove the guard only after the upstream
+[Adreno fix](https://github.com/ggml-org/llama.cpp/pull/30821) is pinned and the
+original quantized correctness controls pass on affected hardware.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

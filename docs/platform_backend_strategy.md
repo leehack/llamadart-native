@@ -111,18 +111,12 @@ upstream shipped by the current llamadart core minor, the sole
 - CUDA lanes require `nvcc` availability.
 - HIP/ROCm lanes require `hipcc`, `rocblas-dev`, and `hipblas-dev` (Linux x64 only, built in a separate release job).
 - Android Vulkan lanes require NDK-provided `libvulkan.so`.
-- Android Vulkan shaders need a glslc with `GL_KHR_cooperative_matrix` from
-  llama.cpp v0.5.0 on: upstream compiles the `fa_decode` shaders as coopmat
-  unconditionally (ggml-org/llama.cpp#29373), and NDK glslc (shaderc v2022.3
-  through r29) lacks the extension. Set `ANDROID_VULKAN_GLSLC` to a host glslc;
-  release CI uses the Ubuntu 24.04 `glslc` package (shaderc 2023.8), like the
-  Linux Vulkan lanes, on a pinned `ubuntu-24.04` runner so the shader feature set
-  cannot drift with `ubuntu-latest`. This applies to every release built with
-  the override, including rebuilds of the current pin.
-  Upstream enables shader features from glslc, so this also compiles the KHR
-  coopmat `mul_mm`/flash-attention variants, used at runtime only on devices
-  reporting `VK_KHR_cooperative_matrix` (`GGML_VK_DISABLE_COOPMAT=1` opts out).
-- Vulkan lanes use vendored `third_party/SPIRV-Headers` for SPIR-V registry headers required by upstream `llama.cpp`.
+- Vulkan compiles shaders on demand with the exact Shaderc and SPIR-V
+  sources pinned by llama.cpp. Android, Linux and Windows use the same
+  Vulkan-Headers gitlink while linking their existing target loaders.
+  The Android module excludes integer-dot pipeline registration to protect
+  Qualcomm Adreno from the corruption reported in native #244. See
+  [v1.2.0 qualification](v120_qualification.md#vulkan).
 - Android OpenCL lanes require `CL/cl.h` and `libOpenCL.so` from one of:
   - env overrides (`OPENCL_INCLUDE_DIR`, `OPENCL_LIBRARY_ANDROID_<ABI>`)
   - `third_party/opencl-stubs/`

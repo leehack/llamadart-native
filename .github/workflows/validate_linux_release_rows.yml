@@ -124,9 +124,11 @@ jobs:
             apt_get_install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user llvm
           fi
           if [ "${{ matrix.needs_vulkan }}" = "true" ]; then
-            apt_get_install libvulkan-dev glslc
+            apt_get_install libvulkan-dev
             if [ "${{ matrix.arch }}" = "arm64" ]; then
               apt_get_install libvulkan-dev:arm64
+            else
+              apt_get_install mesa-vulkan-drivers
             fi
           fi
           if [ "${{ matrix.needs_openblas }}" = "true" ]; then
@@ -273,6 +275,41 @@ jobs:
             env -u LD_LIBRARY_PATH \
               "${RUNNER_TEMP}/linux-dlopen-smoke-x64" "$EXTRACT_DIR/libllamadart.so" "$EXPECTED_TTS_MODEL_TYPES"
           fi
+      - name: Start the packaged Vulkan backend with Ubuntu's loader and Mesa
+        if: ${{ matrix.arch == 'x64' && matrix.backend == 'vulkan' }}
+        env:
+          GGML_VK_VISIBLE_DEVICES: '0'
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_DRIVER_FILES"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/llamadart-clean-x64"
+          python3 - <<'PY'
+          import ctypes
+          import os
+          from pathlib import Path
+
+          bundle = Path(os.environ["LD_LIBRARY_PATH"])
+          ggml = ctypes.CDLL(str(bundle / "libggml.so"))
+          pointer = ctypes.c_void_p
+          ggml.ggml_backend_load.argtypes = [ctypes.c_char_p]
+          ggml.ggml_backend_load.restype = pointer
+          registry = ggml.ggml_backend_load(os.fsencode(bundle / "libggml-vulkan.so"))
+          assert registry, "Vulkan module failed to load with the system loader"
+          ggml.ggml_backend_reg_dev_count.argtypes = [pointer]
+          ggml.ggml_backend_reg_dev_count.restype = ctypes.c_size_t
+          assert ggml.ggml_backend_reg_dev_count(registry) == 1
+          ggml.ggml_backend_reg_dev_get.argtypes = [pointer, ctypes.c_size_t]
+          ggml.ggml_backend_reg_dev_get.restype = pointer
+          device = ggml.ggml_backend_reg_dev_get(registry, 0)
+          assert device, "Mesa software device was not registered"
+          ggml.ggml_backend_dev_init.argtypes = [pointer, ctypes.c_char_p]
+          ggml.ggml_backend_dev_init.restype = pointer
+          backend = ggml.ggml_backend_dev_init(device, None)
+          assert backend, "Vulkan backend failed to initialize the Mesa device"
+          ggml.ggml_backend_free.argtypes = [pointer]
+          ggml.ggml_backend_free.restype = None
+          ggml.ggml_backend_free(backend)
+          PY
       - name: Audit and select the Linux arm64 CPU variants
         if: ${{ matrix.arch == 'arm64' && matrix.include_core }}
         env:

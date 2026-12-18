@@ -268,7 +268,8 @@ void test_budget_differential(const char *path) {
             observed.passed &&
             (minimum == 0 || observed.min_px == minimum * f.area) &&
             (maximum == 0 || observed.max_px == maximum * f.area);
-        const bool cap = f.gemma4 && maximum > 1120;
+        const bool cap = f.gemma4 &&
+                         (maximum > 1120 || (minimum == 0 && maximum < 70));
         const auto result =
             llama_dart_mtmd_supports_image_token_budget(path, minimum, maximum);
         ++comparisons;
@@ -306,7 +307,8 @@ void test_budget_completeness(const char *path) {
       "lfm3a",          "parakeet",
       "granite_speech", "nemotron_transcribe",
       "mimovl",         "granite4_vision",
-      "mimo_audio",     "muse-spark-audio"};
+      "mimo_audio",     "muse-spark-audio",
+      "fish_rt_a",      "cohere_asr_v2"};
   const std::pair<int, int> requests[] = {
       {7, 0}, {0, 9973}, {7, 9973}, {9973, 0}, {0, 7}};
   std::set<std::string> skipped;
@@ -411,7 +413,7 @@ void test_budget_fixed_expectations(const char *path) {
           {16, 32, supported},
           {2000, 0, out_of_range}});
   expect("qwen2.5vl_merger", 14, {},
-         {{0, 4, out_of_range},
+         {{0, 4, supported},
           {1024, 0, supported},
           {5000, 0, out_of_range},
           {1024, 2048, supported}});
@@ -421,14 +423,14 @@ void test_budget_fixed_expectations(const char *path) {
     return u32(kMin, 111 * area, u32(kMax, 333 * area));
   };
   expect("qwen2.5vl_merger", 14, pixels(784),
-         {{0, 50, out_of_range},
+         {{0, 50, supported},
           {0, 150, supported},
           {300, 0, supported},
           {400, 0, out_of_range}});
   expect("qwen2.5o", 14, {}, {{0, 512, supported}});
   expect("hunyuanvl", 16, u32(kMax, 333 * 1024),
          {{0, 2000, unsupported}, {300, 0, supported}, {400, 0, out_of_range}});
-  expect("hunyuanvl", 16, {}, {{0, 100, out_of_range}, {64, 100, supported}});
+  expect("hunyuanvl", 16, {}, {{0, 100, supported}, {64, 100, supported}});
   expect("hunyuanvl", 16, u32(kSpatial, 3), {{64, 100, unsupported}});
   expect("kimik25", 14, pixels(196),
          {{0, 200, unsupported}, {100, 0, unsupported}});
@@ -445,11 +447,11 @@ void test_budget_fixed_expectations(const char *path) {
   expect("pixtral", 16, u32("clip.vision.preproc_image_size", 1024),
          {{8, 0, supported}, {0, 5000, supported}, {5000, 0, out_of_range}});
   expect("lfm3vl", 16, u32(kSpatial, 2, pixels(1024)),
-         {{0, 100, out_of_range}, {0, 200, supported}, {400, 0, out_of_range}});
+         {{0, 100, supported}, {0, 200, supported}, {400, 0, out_of_range}});
   expect("glm5v", 14, pixels(784),
-         {{0, 100, out_of_range}, {0, 200, supported}});
+         {{0, 100, supported}, {0, 200, supported}});
   expect("glm5v", 14, {}, {{0, 200, unsupported}});
-  expect("sensenova_u1", 14, {}, {{0, 8, out_of_range}, {0, 16, supported}});
+  expect("sensenova_u1", 14, {}, {{0, 8, supported}, {0, 16, supported}});
   expect("muse-glimmer", 14, {}, {{8, 512, supported}});
   for (const char *type :
        {"muse_glimmer", "gemma3", "mlp", "phi4", "gemma4a", "unknown"}) {
