@@ -97,28 +97,14 @@ if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/CMakeLists.txt
     message(FATAL_ERROR "Missing submodule: third_party/llama.cpp. Run: git submodule update --init --recursive")
 endif()
 
+set(LLAMADART_VULKAN_HEADERS_INCLUDE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Vulkan-Headers/include")
+if (NOT EXISTS "${LLAMADART_VULKAN_HEADERS_INCLUDE}/vulkan/vulkan_core.h")
+    message(FATAL_ERROR "Missing submodule: third_party/Vulkan-Headers. Run: git submodule update --init --recursive")
+endif()
 if (GGML_VULKAN)
-    set(LLAMADART_SPIRV_HEADERS_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SPIRV-Headers/include")
-    if (NOT EXISTS "${LLAMADART_SPIRV_HEADERS_INCLUDE}/spirv/unified1/spirv.hpp")
-        message(FATAL_ERROR "Missing submodule: third_party/SPIRV-Headers. Run: git submodule update --init --recursive")
-    endif()
-
-    # Newer llama.cpp Vulkan builds require find_package(SPIRV-Headers CONFIG).
-    # Provide a tiny package config backed by the vendored submodule so release
-    # builds do not depend on host-specific SPIR-V header packages.
-    set(LLAMADART_SPIRV_HEADERS_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/cmake/SPIRV-Headers")
-    file(MAKE_DIRECTORY "${LLAMADART_SPIRV_HEADERS_CONFIG_DIR}")
-    file(TO_CMAKE_PATH "${LLAMADART_SPIRV_HEADERS_INCLUDE}" LLAMADART_SPIRV_HEADERS_INCLUDE_CMAKE)
-    file(WRITE "${LLAMADART_SPIRV_HEADERS_CONFIG_DIR}/SPIRV-HeadersConfig.cmake"
-        "if (NOT TARGET SPIRV-Headers::SPIRV-Headers)\n"
-        "  add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\n"
-        "  set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n"
-        "    INTERFACE_INCLUDE_DIRECTORIES \"${LLAMADART_SPIRV_HEADERS_INCLUDE_CMAKE}\"\n"
-        "  )\n"
-        "endif()\n"
-        "set(SPIRV-Headers_FOUND TRUE)\n"
-    )
-    set(SPIRV-Headers_DIR "${LLAMADART_SPIRV_HEADERS_CONFIG_DIR}" CACHE PATH "Vendored SPIRV-Headers package config" FORCE)
+    set(Vulkan_INCLUDE_DIR "${LLAMADART_VULKAN_HEADERS_INCLUDE}" CACHE PATH
+        "Pinned compile-time Vulkan headers" FORCE)
 endif()
 
 # Set defaults for Release builds
@@ -368,11 +354,6 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 # The Vulkan device facts need only the Vulkan types: the loader is opened at
 # run time, so libllamadart links no Vulkan library and loads without one.
-set(LLAMADART_VULKAN_HEADERS_INCLUDE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Vulkan-Headers/include")
-if (NOT EXISTS "${LLAMADART_VULKAN_HEADERS_INCLUDE}/vulkan/vulkan_core.h")
-    message(FATAL_ERROR "Missing submodule: third_party/Vulkan-Headers. Run: git submodule update --init --recursive")
-endif()
 target_include_directories(llamadart_lib SYSTEM PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/vendor/hash"
     "${LLAMADART_VULKAN_HEADERS_INCLUDE}")
@@ -635,10 +616,6 @@ if (LLAMADART_BUILD_TESTS)
 
     add_executable(llamadart_upstream_abi_test tests/upstream_abi_test.cpp)
     target_compile_features(llamadart_upstream_abi_test PRIVATE cxx_std_17)
-    target_compile_definitions(llamadart_upstream_abi_test PRIVATE
-        LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CPU_SHARE}>
-        LLAMADART_MTMD_AUDIO_HAS_TEMP=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_TEMP}>
-        LLAMADART_MTMD_AUDIO_HAS_SPEED=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_SPEED}>)
     target_include_directories(llamadart_upstream_abi_test PRIVATE src)
     target_link_libraries(llamadart_upstream_abi_test PRIVATE llamadart_lib)
     add_test(NAME llamadart_upstream_abi_test COMMAND llamadart_upstream_abi_test)

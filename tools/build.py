@@ -22,7 +22,6 @@ THIRD_PARTY_DIR = REPO_ROOT / "third_party"
 OPENCL_HEADERS_DIR = THIRD_PARTY_DIR / "OpenCL-Headers"
 OPENCL_LOADER_DIR = THIRD_PARTY_DIR / "OpenCL-ICD-Loader"
 OPENCL_STUB_DIR = THIRD_PARTY_DIR / "opencl-stubs"
-SPIRV_HEADERS_DIR = THIRD_PARTY_DIR / "SPIRV-Headers"
 VULKAN_HEADERS_DIR = THIRD_PARTY_DIR / "Vulkan-Headers"
 BIN_DIR = REPO_ROOT / "bin"
 BUILD_ROOT = REPO_ROOT / "build"
@@ -169,14 +168,10 @@ def ensure_submodule(path: Path, error: str) -> None:
         fail(error)
 
 
-def ensure_vulkan_header_submodules() -> None:
+def ensure_vulkan_headers() -> None:
     ensure_submodule(
         VULKAN_HEADERS_DIR / "include/vulkan/vulkan.h",
         "Missing submodule: third_party/Vulkan-Headers. Run: git submodule update --init --recursive",
-    )
-    ensure_submodule(
-        SPIRV_HEADERS_DIR / "include/spirv/unified1/spirv.hpp",
-        "Missing submodule: third_party/SPIRV-Headers. Run: git submodule update --init --recursive",
     )
 
 
@@ -325,19 +320,6 @@ def android_base_cmake_args(abi: str, ndk: Path) -> list[str]:
     ]
 
 
-def android_vulkan_glslc(ndk: Path, env: dict[str, str]) -> Path | None:
-    # The NDK's glslc (shaderc v2022.3 through r29) lacks GL_KHR_cooperative_matrix,
-    # which llama.cpp v0.5.0 needs unconditionally (ggml-org/llama.cpp#29373).
-    # Drop the release override once a pinned upstream gates those shaders.
-    override = env.get("ANDROID_VULKAN_GLSLC")
-    if override:
-        glslc = Path(override)
-        if not glslc.is_file():
-            fail(f"ANDROID_VULKAN_GLSLC does not name a file: {glslc}")
-        return glslc
-    return find_file_with_suffix(ndk, "glslc") or find_file_with_suffix(ndk, "glslc.exe")
-
-
 def android_configure_args(
     abi: str,
     *,
@@ -351,14 +333,10 @@ def android_configure_args(
     cmake_args.extend(cmake_cache_args(cache_vars))
 
     if cache_vars["GGML_VULKAN"] == "ON":
-        ensure_vulkan_header_submodules()
+        ensure_vulkan_headers()
         toolchain = build_dir / "android-host-toolchain.cmake"
         write_android_host_toolchain(toolchain)
         cmake_args.append(f"-DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN={toolchain}")
-
-        glslc = android_vulkan_glslc(ndk, env)
-        if glslc:
-            cmake_args.append(f"-DVulkan_GLSLC_EXECUTABLE={glslc}")
 
         arch_path = ANDROID_ARCH_PATH[abi]
         vulkan_lib = find_file_with_suffix(ndk, "libvulkan.so", contains=f"/{arch_path}/28/")
@@ -367,12 +345,7 @@ def android_configure_args(
         if not vulkan_lib:
             fail(f"Could not find libvulkan.so in NDK for ABI {abi}")
 
-        cmake_args.extend(
-            [
-                f"-DVulkan_LIBRARY={vulkan_lib}",
-                f"-DVulkan_INCLUDE_DIR={VULKAN_HEADERS_DIR / 'include'}",
-            ]
-        )
+        cmake_args.append(f"-DVulkan_LIBRARY={vulkan_lib}")
 
     if cache_vars["GGML_OPENCL"] == "ON":
         opencl_include, opencl_lib = resolve_android_opencl(abi, ndk, build_dir, env, jobs)
@@ -1006,7 +979,7 @@ def build_linux(args: argparse.Namespace) -> None:
     clean_build_dir(preset, args.clean)
 
     if cache_vars["GGML_VULKAN"] == "ON":
-        ensure_vulkan_header_submodules()
+        ensure_vulkan_headers()
 
     toolchain_args: list[str] = []
     host_arch = detect_linux_arch()
@@ -1152,7 +1125,7 @@ def build_windows(args: argparse.Namespace) -> None:
     backend = args.backend
     cache_vars = windows_backend_cache_vars(arch, backend)
     if cache_vars["GGML_VULKAN"] == "ON":
-        ensure_vulkan_header_submodules()
+        ensure_vulkan_headers()
 
     if cache_vars["GGML_CUDA"] == "ON" and not (shutil.which("nvcc") or shutil.which("nvcc.exe")):
         fail("Windows CUDA backend build requires CUDA (nvcc not found in PATH)")
@@ -1175,18 +1148,10 @@ def build_windows(args: argparse.Namespace) -> None:
     sdk = infer_vulkan_sdk(args.vulkan_sdk) if cache_vars["GGML_VULKAN"] == "ON" else None
     if sdk:
         if arch == "x64":
-            extra_args.extend(
-                [
-                    f"-DVulkan_ROOT={sdk.as_posix()}",
-                    f"-DVulkan_INCLUDE_DIR={(sdk / 'Include').as_posix()}",
-                ]
-            )
+            extra_args.append(f"-DVulkan_ROOT={sdk.as_posix()}")
             vulkan_lib = find_file_with_suffix(sdk, "vulkan-1.lib")
             if vulkan_lib:
                 extra_args.append(f"-DVulkan_LIBRARY={vulkan_lib.as_posix()}")
-        glslc = find_file_with_suffix(sdk, "glslc.exe")
-        if glslc:
-            extra_args.append(f"-DVulkan_GLSLC_EXECUTABLE={glslc.as_posix()}")
 
     build_dir = configure_and_build(preset, jobs=args.jobs, extra_cmake_args=extra_args)
     copy_runtime_libraries(build_dir, BIN_DIR / f"windows/{arch}")

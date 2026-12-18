@@ -180,8 +180,6 @@ jobs:
 
   build-android:
     needs: resolve-tag
-    # Pinned: the Vulkan lanes' glslc comes from this image's apt archive, and a
-    # newer shaderc would silently enable more Android shader features.
     runs-on: ubuntu-24.04
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -266,13 +264,6 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build ccache
-          if [ "${{ matrix.backend }}" = "vulkan" ]; then
-            # Host glslc, same package as the Linux Vulkan lanes; the NDK's lacks
-            # GL_KHR_cooperative_matrix (ggml-org/llama.cpp#29373).
-            sudo apt-get install -y glslc
-            glslc --version
-            echo "ANDROID_VULKAN_GLSLC=$(command -v glslc)" >> "$GITHUB_ENV"
-          fi
       - name: Set up ccache
         uses: ./.github/actions/setup-ccache
         with:
@@ -283,11 +274,7 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
-          python3 tools/build.py android --abi ${{ matrix.android_abi }} --backend ${{ matrix.backend }} 2>&1 | tee configure-build.log
-          if [ "${{ matrix.backend }}" = "vulkan" ]; then
-            grep -Fx -- '-- GL_KHR_cooperative_matrix supported by glslc' configure-build.log
-            grep -Fx -- '-- GL_EXT_integer_dot_product not supported by glslc' configure-build.log
-          fi
+          python3 tools/build.py android --abi ${{ matrix.android_abi }} --backend ${{ matrix.backend }}
       - name: Report ccache stats
         if: always()
         uses: ./.github/actions/ccache-stats
@@ -560,7 +547,7 @@ jobs:
             apt_get_install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user llvm
           fi
           if [ "${{ matrix.needs_vulkan }}" = "true" ]; then
-            apt_get_install libvulkan-dev glslc
+            apt_get_install libvulkan-dev
             if [ "${{ matrix.arch }}" = "arm64" ]; then
               apt_get_install libvulkan-dev:arm64
             fi

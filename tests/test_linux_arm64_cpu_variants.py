@@ -101,7 +101,7 @@ class BuildLinuxTest(unittest.TestCase):
             mock.patch.object(build.platform, "system", return_value="Linux"),
             mock.patch.object(build, "detect_linux_arch", return_value=host),
             mock.patch.object(build, "ensure_submodule"),
-            mock.patch.object(build, "ensure_vulkan_header_submodules"),
+            mock.patch.object(build, "ensure_vulkan_headers"),
             mock.patch.object(build, "clean_build_dir"),
             mock.patch.object(build, "configure_and_build", return_value=Path("/build/primary")),
             mock.patch.object(build, "copy_runtime_libraries"),

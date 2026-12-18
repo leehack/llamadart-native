@@ -106,12 +106,15 @@ int32_t llama_dart_image_token_budget_status(const char *path,
   bool meta_wins = false; // metadata pixels override a requested side
   bool deepseek = false;
   bool gemma4 = false;
+  bool cap_default_patches = false;
+  int64_t default_cap = 0;
   switch (type) {
   case PROJECTOR_TYPE_IDEFICS3:
     merge_key = kScale;
     break;
   case PROJECTOR_TYPE_LIGHTONOCR:
     merge_key = kSpatial;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_LFM2:
   case PROJECTOR_TYPE_D1OMNI_V:
@@ -123,11 +126,13 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     merge_key = kSpatial;
     default_min = 8;
     default_max = 1024;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_KIMIVL:
     merge_key = kScale;
     default_min = 8;
     default_max = 1024;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_KIMIK25:
   case PROJECTOR_TYPE_KIMIK31:
@@ -140,12 +145,14 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     merge_required = true;
     deepseek = true;
     default_max = 384;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_DEEPSEEK41V:
     merge_key = kScale;
     merge_required = true;
     deepseek = true;
     default_max = 1024;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_GEMMA4V:
   case PROJECTOR_TYPE_GEMMA4UV:
@@ -154,6 +161,7 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     default_min = 70;
     default_max = 1120;
     gemma4 = true;
+    default_cap = 280;
     break;
   case PROJECTOR_TYPE_QWEN2VL:
   case PROJECTOR_TYPE_QWEN25VL:
@@ -165,6 +173,7 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     default_min = 8;
     default_max = 4096;
     meta_fallback = true;
+    default_cap = 46 * 46;
     break;
   case PROJECTOR_TYPE_SENSENOVA_U1:
     n_merge = 2;
@@ -172,46 +181,54 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     merge_must_be = 2;
     default_min = 16;
     default_max = 4096;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_LFM3VL:
     merge_key = kSpatial;
     merge_required = true;
     merge_must_be = 2;
+    default_cap = 46 * 46;
     break;
   case PROJECTOR_TYPE_MINIMAX_M3:
     n_merge = 2;
     merge_key = kSpatial;
     default_min = 8;
     default_max = 576;
+    default_cap = 576;
     break;
   case PROJECTOR_TYPE_INKLING2V:
     merge_key = kSpatial;
     merge_required = true;
     default_min = 1;
     default_max = 4096;
+    default_cap = 32 * 32;
     break;
   case PROJECTOR_TYPE_MUSE_GLIMMER:
     n_merge = 2;
     merge_key = kSpatial;
     default_min = 1;
     default_max = 4096;
+    default_cap = 32 * 32;
     break;
   case PROJECTOR_TYPE_YOUTUVL:
     n_merge = 2;
     merge_key = kSpatial;
     default_min = 1;
     default_max = 62500;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_GLM4V:
     n_merge = 2;
     merge_key = kSpatial;
     default_min = 8;
     default_max = 4096;
+    default_cap = 46 * 46;
     break;
   case PROJECTOR_TYPE_GLM5V:
     n_merge = 2;
     merge_key = kSpatial;
     meta_fallback = true;
+    default_cap = 46 * 46;
     break;
   case PROJECTOR_TYPE_HUNYUANVL:
     // mtmd sets the limits with n_merge 2 before it reads the key.
@@ -222,6 +239,7 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     default_max = 16384;
     meta_fallback = true;
     meta_wins = true;
+    cap_default_patches = true;
     break;
   case PROJECTOR_TYPE_HY_V4_FLASH:
     n_merge = 2;
@@ -230,6 +248,7 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     default_max = 4096;
     meta_fallback = true;
     meta_wins = true;
+    default_cap = 46 * 46;
     break;
   default:
     return kUnsupported;
@@ -283,28 +302,33 @@ int32_t llama_dart_image_token_budget_status(const char *path,
 
   if (deepseek && has_min != 1)
     return kUnsupported;
+  if (type == PROJECTOR_TYPE_KIMIK31 && (meta_min <= 0 || meta_max <= 0))
+    default_cap = 46 * 46;
+  if (cap_default_patches) {
+    default_cap = (46 * 46 * 4) / (n_merge * n_merge);
+    if (default_cap == 0)
+      return kUnsupported;
+  }
+  if (default_cap * area > kIntMax)
+    return kUnsupported;
 
   const int64_t want_min = min_tokens > 0 ? min_tokens : 0;
   const int64_t want_max = max_tokens > 0 ? max_tokens : 0;
-  if (meta_wins &&
-      ((want_min > 0 && has_min == 1) || (want_max > 0 && has_max == 1))) {
-    // mtmd reads the metadata after setting the custom bounds.
-    return kUnsupported;
-  }
   if (want_min * area > kIntMax || want_max * area > kIntMax)
     return kOutOfRange;
 
   if (deepseek) {
     if (want_max > 0 && want_max < 16)
       return kOutOfRange; // mtmd raises it to 16
-    const int64_t effective_max = want_max > 0 ? want_max : default_max;
+    const int64_t effective_max =
+        want_max > 0 ? want_max : std::min(default_max, default_cap);
     if (effective_max * area > kIntMax)
       return kUnsupported;
     // mtmd lowers a minimum above the maximum instead of rejecting it
     return want_min > effective_max ? kOutOfRange : kSupported;
   }
-  if (gemma4 && want_max > 1120)
-    return kOutOfRange; // Preserve the legacy maximum.
+  if (gemma4 && (want_max > 1120 || (want_min == 0 && want_max < 70)))
+    return kOutOfRange; // Preserve the legacy maximum-only range.
 
   const auto unset = [&](int has, int64_t meta_pixels,
                          int64_t tokens) -> int64_t {
@@ -312,13 +336,27 @@ int32_t llama_dart_image_token_budget_status(const char *path,
       return meta_pixels;
     return tokens < 0 ? -1 : tokens * area;
   };
-  const int64_t min_pixels =
-      want_min > 0 ? want_min * area : unset(has_min, meta_min, default_min);
-  const int64_t max_pixels =
-      want_max > 0 ? want_max * area : unset(has_max, meta_max, default_max);
+  const bool meta_overrides_min = meta_wins && has_min == 1;
+  const bool meta_overrides_max = meta_wins && has_max == 1;
+  int64_t min_pixels = want_min > 0 && !meta_overrides_min
+                           ? want_min * area : unset(has_min, meta_min, default_min);
+  int64_t max_pixels = want_max > 0 && !meta_overrides_max
+                           ? want_max * area : unset(has_max, meta_max, default_max);
+  // MTMD caps the default allocation and clamps the minimum to the effective
+  // maximum. A clamped caller minimum still returns OUT_OF_RANGE.
+  if (want_max == 0 && default_cap > 0 &&
+      (max_pixels <= 0 || max_pixels > default_cap * area)) {
+    max_pixels = default_cap * area;
+  }
+  if (default_cap > 0)
+    min_pixels = std::min(min_pixels, max_pixels);
   if (min_pixels > kIntMax || max_pixels > kIntMax)
     return kUnsupported;
-  return max_pixels < min_pixels ? kOutOfRange : kSupported;
+  if ((meta_overrides_min && want_min > 0 && min_pixels != want_min * area) ||
+      (meta_overrides_max && want_max > 0 && max_pixels != want_max * area))
+    return kUnsupported;
+  return max_pixels < min_pixels || (want_min > 0 && min_pixels != want_min * area)
+             ? kOutOfRange : kSupported;
 }
 #else
 int32_t llama_dart_image_token_budget_status(const char *, int32_t, int32_t) {

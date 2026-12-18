@@ -14,7 +14,8 @@ LANE = "validate_linux_release_rows.yml"
 # The lane replaces these: it builds checked-out sources and never saves a cache
 # the release could restore or that would evict the release's.
 RELEASE_ONLY = {"Checkout llama.cpp ref", "Checkout exact release source", "Set up ccache", "Upload"}
-LANE_ONLY = {"Restore release ccache", "Prime ccache", "Upload the x64 Vulkan core"}
+VULKAN_STARTUP = "Start the packaged Vulkan backend with Ubuntu's loader and Mesa"
+LANE_ONLY = {"Restore release ccache", "Prime ccache", "Upload the x64 Vulkan core", VULKAN_STARTUP}
 
 
 def workflow_env(workflow: str) -> dict[str, str]:
@@ -94,6 +95,7 @@ class ReleaseRowsMirrorTest(unittest.TestCase):
 
     def test_steps_are_not_skipped_or_allowed_to_fail(self) -> None:
         allowed_conditions = {
+            VULKAN_STARTUP: "if: ${{ matrix.arch == 'x64' && matrix.backend == 'vulkan' }}",
             "Upload the x64 Vulkan core": "if: matrix.arch == 'x64' && matrix.backend == 'vulkan'",
             "Report ccache stats": "if: always()",
             "Validate clean Linux consumer dlopen": "if: ${{ matrix.include_core }}",

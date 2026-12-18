@@ -11,9 +11,8 @@ import android_hexagon
 import build
 import llama_cpp_patches
 
-# Pipeline names ggml-vulkan compiles only with GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT:
-# one from the integer-dot mat-vec shaders and one from the integer-dot mul_mmq shaders.
-# The cooperative-matrix build still ships matmul_q4_0_q8_1, so Q2_K is the MMQ marker.
+# Integer-dot matvec and matmul pipeline names. The cooperative-matrix route
+# still uses matmul_q4_0_q8_1, so Q2_K distinguishes the integer-dot matmul.
 FORBIDDEN_ANDROID_VULKAN_SHADERS = ("mul_mat_vec_q4_0_q8_1_f32", "matmul_q2_k_q8_1")
 
 
@@ -44,24 +43,23 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def read_load_alignments(readelf: Path, library: Path) -> list[int]:
+def read_load_segments(readelf: Path, library: Path) -> list[tuple[int, int, int]]:
     result = subprocess.run(
         [str(readelf), "-lW", str(library)],
         capture_output=True,
         text=True,
         check=True,
     )
-    alignments: list[int] = []
+    segments = []
     for line in result.stdout.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("LOAD"):
-            continue
-        fields = stripped.split()
-        try:
-            alignments.append(int(fields[-1], 16))
-        except (IndexError, ValueError):
-            continue
-    return alignments
+        fields = line.split()
+        if fields and fields[0] == "LOAD":
+            segments.append((int(fields[1], 16), int(fields[4], 16), int(fields[-1], 16)))
+    return segments
+
+
+def read_load_alignments(readelf: Path, library: Path) -> list[int]:
+    return [alignment for _, _, alignment in read_load_segments(readelf, library)]
 
 
 # The C++ exception runtime that a throw in one library and a typed catch in
@@ -172,22 +170,24 @@ def validate_directory(args: argparse.Namespace) -> None:
             if symbol in defined:
                 print(f"{symbol}: defined by {name}")
     for library in libraries:
+        segments = read_load_segments(args.readelf, library)
         if library.name == "libggml-vulkan.so":
             contents = library.read_bytes()
+            # Unused shader variant names can survive in non-loadable DWARF.
             for shader in FORBIDDEN_ANDROID_VULKAN_SHADERS:
-                if shader.encode() in contents:
+                if any(contents.find(shader.encode(), offset, offset + size) >= 0
+                       for offset, size, _ in segments):
                     errors.append(
                         f"{library.name}: contains an integer-dot shader ({shader}). "
-                        "Use the Android release glslc to avoid incorrect results on Qualcomm Adreno."
+                        "The Android integer-dot guard is required for Qualcomm Adreno."
                     )
-        alignments = read_load_alignments(args.readelf, library)
-        if not alignments:
+        if not segments:
             errors.append(f"{library.name}: no LOAD program headers found")
             continue
 
-        formatted = ", ".join(f"0x{alignment:x}" for alignment in alignments)
+        formatted = ", ".join(f"0x{alignment:x}" for _, _, alignment in segments)
         print(f"{library.name}: LOAD alignments {formatted}")
-        if any(alignment < args.min_load_align for alignment in alignments):
+        if any(alignment < args.min_load_align for _, _, alignment in segments):
             errors.append(
                 f"{library.name}: expected all LOAD alignments >= 0x{args.min_load_align:x}, got {formatted}"
             )

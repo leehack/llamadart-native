@@ -21,7 +21,6 @@ RUN . /etc/os-release \
       gcc-aarch64-linux-gnu \
       g++-aarch64-linux-gnu \
       git \
-      glslc \
       libopenblas-dev \
       libopenblas-dev:arm64 \
       libvulkan-dev \

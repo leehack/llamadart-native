@@ -772,8 +772,8 @@ enum llama_dart_image_token_budget_status {
 // llama_dart_image_token_budget_status. It follows mtmd's hparams loading
 // for the pinned llama.cpp (docs/image_token_budget.md lists the projector
 // types), except that Gemma 4 keeps the maximum of 1120 of
-// llama_dart_mtmd_supports_image_token_limit. Some projectors have no
-// default maximum (idefics3, lightonocr): a minimum alone is OUT_OF_RANGE.
+// llama_dart_mtmd_supports_image_token_limit for maximum-only requests.
+// A requested minimum that MTMD clamps returns OUT_OF_RANGE.
 // Like image_max_tokens alone, the budget steers resizing and is not a
 // ceiling on image-chunk tokens. The probe only reads regular files and
 // refuses pipes without waiting for data. Diagnostics omit mmproj_fname.

@@ -41,7 +41,7 @@ NON_APPLE = frozenset({
     'tests/package_linux_artifact_test.py', 'tests/validate_linux_artifact_test.py',
     'tests/test_android_cpu_isa.py', 'tests/test_android_hexagon.py',
     'tests/test_android_ndk_install_diagnostics.py',
-    'tests/test_android_opencl_options.py', 'tests/test_android_vulkan_glslc.py',
+    'tests/test_android_opencl_options.py', 'tests/test_android_vulkan_artifacts.py',
     'tests/test_check_glibc_floor.py', 'tests/test_ci_ubuntu_apt.py',
     'tests/test_install_cuda_redist.py', 'tests/test_kleidiai_windows.py',
     'tests/test_linux_arm64_cpu_variants.py', 'tests/test_linux_backends.py',
