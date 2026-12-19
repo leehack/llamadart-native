@@ -122,6 +122,53 @@ from its Vulkan test directory and used the baseline API headers.
 | Galaxy S24 `sc-51e-36` | Stories 16/16 match. Qwen fails at `mul_mat_vec_q4_k_f32_f32` pipeline creation with `ErrorUnknown`. | Same result on both fixtures. |
 | Pixel 10 `frankel-36` | Both models fully offload and emit incorrect text. Teacher-forced mismatches are 16/16 for Stories and 12/12 for Qwen. | The same correctness failures, with mismatches at 16/16 and 11/12. |
 
+### Hosted v1.2.0 Android arm64
+
+The [published arm64 archive](https://github.com/leehack/llamadart-native/releases/tag/v1.2.0)
+reproduced the local-build Mali pass and both proprietary driver failures
+on 2026-12-19 UTC. The archive SHA-256 matched `assets.json` and `SHA256SUMS`
+before staging:
+`ec50a9d36f7f172c6a88f718b53c9c07618f700471d21857ef65b3d7e19f4e3d`.
+Every device reported matching input and library digests. The SHA-256 of
+`libggml-vulkan.so` was
+`39a01e4c9ead64850dcff2600b3a0c810c3bf2dde9160ee5d50b3d7af2124a1a`.
+
+| DDP device and job | GPU and driver | Hosted Vulkan result |
+| --- | --- | --- |
+| Pixel 9 Pro `caiman-35`, `job-000` | Mali-G715, Vulkan 1.3.283, `0x0cc00000`, `v1.r51p0-00eac0.4f946ec15fb242f57c674e5b8dda1435` | Stories and Qwen matched CPU for all 16 and 12 greedy tokens and all 28 positions scored under CPU history. Offload was 7/7 and 29/29 layers. |
+| Galaxy S24 `sc-51e-36`, `job-000` | Adreno 750, Vulkan 1.3.128, `0x802fa027`, build `c81b28e1a5` | Stories matched CPU at 16/16 positions. Qwen offloaded 29/29 layers and failed before prefill completed in both probes with `mul_mat_vec_q4_k_f32_f32: vk::Device::createComputePipeline: ErrorUnknown`. |
+| Pixel 10 `frankel-36`, `job-001` | PowerVR D-Series DXT-48-1536 MC1, Vulkan 1.4.303, `0x0067ab5a`, `25.1@6794074` | Both models fully offloaded and emitted incorrect text. Under CPU history, Stories differed at 16/16 positions and Qwen at 10/12 (11/12 in the local build). Qwen emitted invalid UTF-8. |
+
+Each device ran once with the same probe binaries, prompts and GGUF
+digests as the local-build run above. The Vulkan probe selected `Vulkan0`
+and the CPU-only process used the hosted libraries with Vulkan and OpenCL
+modules omitted from its library directory. On the Pixel 9 Pro the loader
+selected `libggml-cpu-android_armv9.0_1.so` (SHA-256
+`3190d158d558bd5bf339e10d9ab5e7d7bbb7ad35c00047d42526d2660c35bafb`).
+Stories generated a readable continuation and Qwen began with “Paris.”
+Both matched the earlier CPU token receipts. Each Vulkan startup logged
+`Android Vulkan integer-dot disabled` and `int dot: 0`. The Mali job's DDP
+failure came from the wrapper's false missing-offload assertion. The raw
+logs show full offload, all six probe processes exited zero, and both token
+comparisons passed.
+
+From the local evidence directory `lane355h-hosted-smoke.FCq5XD`, download
+the three release assets with
+`GH_HOST=github.com gh release download v1.2.0 -R leehack/llamadart-native -p llamadart-native-android-arm64-v1.2.0.tar.gz -p assets.json -p SHA256SUMS`
+and check the archive with
+`grep '  llamadart-native-android-arm64-v1.2.0.tar.gz$' SHA256SUMS | shasum -a 256 -c`,
+cross-checking the digest against `assets.json`. The submission receipts are:
+
+| Command | DDP session |
+| --- | --- |
+| `bash lane355h-submit.sh mali caiman-35` | `session-c97b9ab3-b941-4045-bd2a-c3452bba2a43` |
+| `bash lane355h-submit.sh other sc-51e-36,frankel-36` | `session-be777053-0679-4aef-810d-95dd756b520f` |
+
+The submission script uses Device Run's `android-executable` with
+`--location=global --executable-timeout=12m --flaky-test-attempts=1`.
+`lane355h-collect.sh` retrieves each session's logs and token receipts.
+`lane355h-grade.py` compares device hashes, token IDs and driver logs.
+
 ### Adreno shader capture
 
 Diagnostic DDP session `session-eb32bb62-0f8b-4df5-8231-f049853467e8`
