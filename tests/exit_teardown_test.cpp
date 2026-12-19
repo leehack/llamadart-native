@@ -15,6 +15,7 @@
 #include "ggml-backend-impl.h"
 #include "gguf.h"
 #include "gguf_file_test_support.h"
+#include "mtmd-helper.h"
 #include "mtmd.h"
 
 #include <algorithm>
@@ -3940,6 +3941,67 @@ void test_barrier_tokens(const llama_vocab *vocab) {
   assert(llama_dart_last_error() != nullptr);
 }
 
+int test_barrier_bitmap_video() {
+  const gguf_file_test::temp_directory dir("llamadart-bitmap-video");
+  const auto projector_path = (dir.path / "projector.gguf").u8string();
+  auto *metadata = gguf_init_empty();
+  gguf_set_val_str(metadata, "clip.projector_type", "mlp");
+  gguf_set_val_bool(metadata, "clip.has_vision_encoder", true);
+  gguf_set_val_u32(metadata, "clip.vision.embedding_length", 4);
+  gguf_set_val_u32(metadata, "clip.vision.attention.head_count", 1);
+  gguf_set_val_u32(metadata, "clip.vision.feed_forward_length", 4);
+  gguf_set_val_u32(metadata, "clip.vision.block_count", 0);
+  gguf_set_val_u32(metadata, "clip.vision.projection_dim", 4);
+  gguf_set_val_f32(metadata, "clip.vision.attention.layer_norm_epsilon", 1e-5f);
+  gguf_set_val_u32(metadata, "clip.vision.image_size", 2);
+  gguf_set_val_u32(metadata, "clip.vision.patch_size", 2);
+  const float mean[] = {0.5f, 0.5f, 0.5f};
+  gguf_set_arr_data(metadata, "clip.vision.image_mean", GGUF_TYPE_FLOAT32, mean, 3);
+  gguf_set_arr_data(metadata, "clip.vision.image_std", GGUF_TYPE_FLOAT32, mean, 3);
+  auto *weights = ggml_init({4096, nullptr, false});
+  auto *patch = ggml_new_tensor_4d(weights, GGML_TYPE_F32, 2, 2, 3, 4);
+  ggml_set_name(patch, "v.patch_embd.weight");
+  std::memset(patch->data, 0, ggml_nbytes(patch));
+  gguf_add_tensor(metadata, patch);
+  for (int layer : {0, 2}) {
+    const auto prefix = "mm." + std::to_string(layer);
+    add_tensor(metadata, weights, prefix + ".weight", 4, 4, false);
+    add_tensor(metadata, weights, prefix + ".bias", 4, 0, false);
+  }
+  assert(gguf_write_to_file(metadata, projector_path.c_str(), false));
+  gguf_free(metadata);
+  ggml_free(weights);
+
+  init_backends();
+  auto params = mtmd_context_params_default();
+  params.use_gpu = false;
+  params.warmup = false;
+  mtmd_context *ctx = llama_dart_mtmd_init_from_file(projector_path.c_str(),
+                                                    nullptr, &params);
+  assert(ctx != nullptr);
+
+  const unsigned char video[] =
+      "YUV4MPEG2 W2 H2 F4:1 Ip A1:1 C420jpeg\nFRAME\n"
+      "\x10\x10\x10\x10\x80\x80";
+  constexpr size_t video_size = sizeof(video) - 1;
+  auto *decoder = mtmd_helper_video_init_from_buf(
+      ctx, video, video_size, mtmd_helper_video_init_params_default());
+  assert(decoder != nullptr);
+  mtmd_helper_video_free(decoder);
+
+  assert(llama_dart_mtmd_bitmap_init_from_buf(ctx, video, video_size) == nullptr);
+  assert(llama_dart_last_error() == nullptr);
+  const auto video_path = dir.path / "frame.y4m";
+  gguf_file_test::write_bytes(
+      video_path, std::string(reinterpret_cast<const char *>(video), video_size));
+  assert(llama_dart_mtmd_bitmap_init_from_file(ctx,
+      video_path.u8string().c_str()) == nullptr);
+  assert(llama_dart_last_error() == nullptr);
+  llama_dart_exit_free(ctx);
+  llama_backend_free();
+  return 0;
+}
+
 // The bitmap constructors pass a decoded input through and report one that
 // cannot be decoded as llama.cpp does, which is no exception. An image needs
 // no mtmd context.
@@ -5181,6 +5243,9 @@ int main(int argc, char **argv) {
   }
   if (scenario == "barrier-free-idle") {
     return test_barrier_free_idle();
+  }
+  if (scenario == "barrier-bitmap-video") {
+    return test_barrier_bitmap_video();
   }
   if (first != nullptr) {
     if (scenario == "make-model") {

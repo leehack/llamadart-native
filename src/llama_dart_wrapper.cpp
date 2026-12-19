@@ -3580,7 +3580,7 @@ llama_dart_mtmd_bitmap_init_from_buf(struct mtmd_context *ctx,
                                      const unsigned char *buf, size_t len) {
   return llama_dart_barrier<mtmd_bitmap *>(nullptr, [ctx, buf, len] {
     llama_dart_exit_call call;
-    return llama_dart_bitmap_from_buffer(ctx, buf, len).bitmap;
+    return llama_dart_bitmap_from_buffer(ctx, buf, len);
   });
 }
 
@@ -3590,7 +3590,7 @@ llama_dart_mtmd_bitmap_init_from_file(struct mtmd_context *ctx,
   return llama_dart_barrier<mtmd_bitmap *>(nullptr, [ctx, fname] {
     llama_dart_exit_call call;
     const llama_dart_log_path log_path(fname);
-    return llama_dart_bitmap_from_file(ctx, fname).bitmap;
+    return llama_dart_bitmap_from_file(ctx, fname);
   });
 }
 
@@ -4062,17 +4062,15 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
     }
   }
   if (has_speaker) {
-    mtmd_helper_bitmap_wrapper wrapper = llama_dart_bitmap_from_buffer(
+    mtmd_bitmap *speaker = llama_dart_bitmap_from_buffer(
         tts->mtmd, request->speaker_audio, request->speaker_audio_length);
-    if (wrapper.bitmap == nullptr || !mtmd_bitmap_is_audio(wrapper.bitmap)) {
-      if (wrapper.bitmap != nullptr) {
-        mtmd_bitmap_free(wrapper.bitmap);
-      }
+    if (speaker == nullptr || !mtmd_bitmap_is_audio(speaker)) {
+      mtmd_bitmap_free(speaker);
       return llama_dart_tts_fail(
           tts, LLAMA_DART_TTS_STATUS_SPEAKER_DECODE_FAILED,
           "speaker reference audio could not be decoded");
     }
-    tts->speaker = wrapper.bitmap;
+    tts->speaker = speaker;
   }
 
   std::random_device random_seed;
