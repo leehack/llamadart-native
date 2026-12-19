@@ -1154,11 +1154,10 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
     int32_t layer_end);
 
 // The mtmd constructors of an audio or image input, which allocate what they
-// decode. Each returns the bitmap, or NULL when the input cannot be decoded
-// or after a caught exception. Free it with mtmd_bitmap_free.
-// llama_dart_mtmd_bitmap_init_from_buf and _from_file are
-// mtmd_helper_bitmap_init_from_buf and _from_file with upstream's default
-// options and without a placeholder; they return the bitmap of the result.
+// decode. Each returns the bitmap, or NULL for unsupported or undecodable
+// input or after a caught exception. Free it with mtmd_bitmap_free.
+// The buffer and file constructors use upstream's default options, decode
+// without a placeholder, and reject lazy video results.
 LLAMADART_API struct mtmd_bitmap * llama_dart_mtmd_bitmap_init_from_audio(
     size_t n_samples,
     const float * data);

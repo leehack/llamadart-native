@@ -289,9 +289,6 @@ if (NOT LLAMADART_PROBE_LLAMA_PROCESS)
     message(FATAL_ERROR "llama.cpp must declare llama_process (extended-batch API)")
 endif()
 cmake_pop_check_state()
-if (TARGET ggml-vulkan AND LLAMADART_SPIRV_HEADERS_INCLUDE)
-    target_include_directories(ggml-vulkan SYSTEM PRIVATE "${LLAMADART_SPIRV_HEADERS_INCLUDE}")
-endif()
 
 if (MSVC AND NOT LLAMADART_MSVC_LLAMA_COMMON_IPO)
     # MSVC link.exe can access-violate while linking llama-common.dll with
@@ -843,6 +840,16 @@ if (LLAMADART_BUILD_TESTS)
     endforeach()
     llamadart_add_backend_test(llamadart_exit_teardown_late-static
         llamadart_exit_teardown_test late-static)
+    if (MTMD_VIDEO)
+        find_program(LLAMADART_TEST_FFMPEG ffmpeg)
+        find_program(LLAMADART_TEST_FFPROBE ffprobe)
+        if (LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
+            llamadart_add_backend_test(llamadart_exit_teardown_barrier-bitmap-video
+                llamadart_exit_teardown_test barrier-bitmap-video)
+            set_tests_properties(llamadart_exit_teardown_barrier-bitmap-video
+                PROPERTIES TIMEOUT 30)
+        endif()
+    endif()
     # A grammar sampler needs a vocabulary, which loads without a backend, so
     # this scenario runs on every platform. The test writes the model.
     set(exit_teardown_vocabulary_model

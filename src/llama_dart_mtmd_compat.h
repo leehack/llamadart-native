@@ -51,27 +51,40 @@ static inline int32_t llama_dart_decode_image_chunk_compat(
 #endif
 }
 
+static inline mtmd_bitmap *llama_dart_take_bitmap_without_video(
+    mtmd_helper_bitmap_wrapper result) {
+  if (result.video_ctx != nullptr) {
+    // The caller only owns a bitmap, but a lazy video also needs its decoder.
+    mtmd_bitmap_free(result.bitmap);
+    mtmd_helper_video_free(result.video_ctx);
+    return nullptr;
+  }
+  return result.bitmap;
+}
+
 // v0.4.0 added helper options; retain builds against the published v0.3.0
 // headers and use upstream's defaults when the options API is available.
-static inline mtmd_helper_bitmap_wrapper
+static inline mtmd_bitmap *
 llama_dart_bitmap_from_buffer(mtmd_context *ctx, const unsigned char *buffer,
                               size_t size) {
 #if LLAMADART_MTMD_HELPER_HAS_OPTIONS
-  return mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false,
-                                          mtmd_helper_init_opt_default());
+  auto result = mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false,
+                                                 mtmd_helper_init_opt_default());
 #else
-  return mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false);
+  auto result = mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false);
 #endif
+  return llama_dart_take_bitmap_without_video(result);
 }
 
-static inline mtmd_helper_bitmap_wrapper
+static inline mtmd_bitmap *
 llama_dart_bitmap_from_file(mtmd_context *ctx, const char *fname) {
 #if LLAMADART_MTMD_HELPER_HAS_OPTIONS
-  return mtmd_helper_bitmap_init_from_file(ctx, fname, false,
-                                           mtmd_helper_init_opt_default());
+  auto result = mtmd_helper_bitmap_init_from_file(ctx, fname, false,
+                                                  mtmd_helper_init_opt_default());
 #else
-  return mtmd_helper_bitmap_init_from_file(ctx, fname, false);
+  auto result = mtmd_helper_bitmap_init_from_file(ctx, fname, false);
 #endif
+  return llama_dart_take_bitmap_without_video(result);
 }
 
 // Internal audio-frame policy, independent of the talker request temperature.
