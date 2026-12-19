@@ -289,9 +289,6 @@ if (NOT LLAMADART_PROBE_LLAMA_PROCESS)
     message(FATAL_ERROR "llama.cpp must declare llama_process (extended-batch API)")
 endif()
 cmake_pop_check_state()
-if (TARGET ggml-vulkan AND LLAMADART_SPIRV_HEADERS_INCLUDE)
-    target_include_directories(ggml-vulkan SYSTEM PRIVATE "${LLAMADART_SPIRV_HEADERS_INCLUDE}")
-endif()
 
 if (MSVC AND NOT LLAMADART_MSVC_LLAMA_COMMON_IPO)
     # MSVC link.exe can access-violate while linking llama-common.dll with
