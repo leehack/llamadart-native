@@ -62,11 +62,10 @@ dispatch gate additionally checks non-SVE and SVE256 CPU profiles.
 
 ## Android Vulkan device qualification
 
-**Release gate failed.** The candidate fails Qwen prefill on Adreno and
-returns incorrect text on PowerVR with the Android integer-dot guard active.
-Keep the proprietary Qualcomm and Imagination Vulkan driver refusals. Use CPU
-on the affected drivers and qualify any proposed Vulkan fix with both models
-before publication. These receipts do not isolate the failing shader paths.
+**Native Vulkan is unsupported on the tested proprietary Qualcomm and
+Imagination drivers. llamadart refuses them.** The published v1.1.1-6 bundle
+reproduces both failures on the same devices and driver builds. The v1.2.0
+Vulkan smoke passed on Mali-G715.
 
 DDP session `session-2015aaeb-abf6-40d0-a927-836e1bfa2c9c` ran once per
 device on 2026-12-19 UTC. The runtime was built from owner commit
@@ -108,6 +107,56 @@ Q4_K_M prompt was `The capital of France is` for 12 tokens. The model digests ar
 
 - stories15M: `61b50d457809a5194818fd22e6724b456cd7bb9a6264c52c8110684c53f3704a`
 - Qwen3-0.6B Q4_K_M: `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a`
+
+### Published baseline
+
+DDP session `session-b277858e-608e-4a49-9b55-d6ee4fc6b692` reran the same
+fixtures and prompts on the same device IDs and driver builds. It used the
+published v1.1.1-6 Android arm64 archive with SHA-256
+`f50473d83ec00d90841e2ee3ea14e9c06dbb43800ce284d50362ad3ea6c86fe4`.
+Each loaded library matched the published bytes. The probe omitted OpenCL
+from its Vulkan test directory and used the baseline API headers.
+
+| Device | v1.1.1-6 (glslc 2023.8) | v1.2.0 (Shaderc v2026.4) |
+| --- | --- | --- |
+| Galaxy S24 `sc-51e-36` | Stories 16/16 match. Qwen fails at `mul_mat_vec_q4_k_f32_f32` pipeline creation with `ErrorUnknown`. | Same result on both fixtures. |
+| Pixel 10 `frankel-36` | Both models fully offload and emit incorrect text. Teacher-forced mismatches are 16/16 for Stories and 12/12 for Qwen. | The same correctness failures, with mismatches at 16/16 and 11/12. |
+
+### Adreno shader capture
+
+Diagnostic DDP session `session-eb32bb62-0f8b-4df5-8231-f049853467e8`
+reproduced the original S24 error with a logging-only Vulkan module. It
+captured the shared-memory reduction variant of `mul_mat_vec_q4_k_f32_f32`,
+entry point `main`, with specialization IDs `0=64`, `1=2`, `2=1`.
+Grid divisors were `2,1,1`, with five bindings and 52 push-constant bytes.
+The pipeline had no shader-stage flags or required subgroup size.
+
+`spirv-dis` showed the same opcode set and capabilities in Shaderc v2026.4
+output and the corresponding optimized Ubuntu glslc 2023.8 output:
+`Shader`, `Int8`, `StorageBuffer16BitAccess`, and `StorageBuffer8BitAccess`.
+Neither compiler output declares an extension. glslc 2023.8 produced identical
+shared-memory shader bytes from both upstream commits. Those bytes are in the
+published baseline ELF. Before submitting the v1.2.0 shader, ggml added
+`SPV_KHR_float_controls`, capability `RoundingModeRTE`, and execution mode
+`RoundingModeRTE 16` because the driver reports FP16 rounding support.
+v1.1.1 already has that runtime insertion. The capture does not identify a
+new Shaderc instruction or extension as the cause. The comparison compiled
+the relevant v1.2.0 shaders with old glslc and did not rebuild or run the
+complete v1.2.0 runtime with that compiler.
+
+### llamadart driver admission
+
+On llamadart `main` at `4d5f1affaa0bc75de15c27cd65872ed5f552da3e`, the
+Android GPU admission check matches Qualcomm vendor `0x5143` with the
+`Adreno (TM) ` prefix and Imagination vendor `0x1010` with the `PowerVR`
+prefix. Both tested devices match regardless of driver build. Explicit GPU
+requests throw and automatic requests exclude all GPUs and fall back to CPU.
+A selected non-Vulkan GPU can still serve an explicit non-Vulkan load.
+The policy depends on available, matching Vulkan probe facts and does not
+govern direct native callers or Mesa Turnip.
+[Driver predicates](https://github.com/leehack/llamadart/blob/4d5f1affaa0bc75de15c27cd65872ed5f552da3e/lib/src/backends/llama_cpp/vulkan_device_probe.dart#L57-L70),
+[device admission](https://github.com/leehack/llamadart/blob/4d5f1affaa0bc75de15c27cd65872ed5f552da3e/lib/src/backends/llama_cpp/load_device_selection.dart#L309-L347),
+[load fallback](https://github.com/leehack/llamadart/blob/4d5f1affaa0bc75de15c27cd65872ed5f552da3e/lib/src/backends/llama_cpp/llama_cpp_service.dart#L2147-L2167).
 
 ## Pending qualification
 
