@@ -122,6 +122,10 @@ class ExceptionRuntimeTests(unittest.TestCase):
         result = self.run_tool(shared_runtime(), omitted_marker='llamadart KleidiAI F16 4D guard')
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_tool_accepts_x86_64_without_the_tensor_g6_marker(self):
+        result = self.run_tool(shared_runtime(), omitted_marker='llamadart Tensor G6 SME default off')
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def arm64_bundle(self):
         libraries = shared_runtime()
         del libraries['libggml-cpu.so']
@@ -138,6 +142,7 @@ class ExceptionRuntimeTests(unittest.TestCase):
             for marker, patch in (
                 ('llamadart F16 matmul route', '0008-arm-fp16-unhinted-f16-matmul-route.patch'),
                 ('llamadart KleidiAI F16 4D guard', '0011-kleidiai-f16-reject-4d-batch.patch'),
+                ('llamadart Tensor G6 SME default off', '0015-android-tensor-g6-sme-default-off.patch'),
             ):
                 with self.subTest(variant=variant, patch=patch):
                     result = self.run_tool(

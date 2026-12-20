@@ -106,6 +106,14 @@
       "apple_markers": [
         {"library": "libllamadart.dylib", "text": "flash attention disabled, recreating the memory with transposed V"}
       ]
+    },
+    {
+      "file": "0015-android-tensor-g6-sme-default-off.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/333",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp#L352-L386",
+      "android_markers": [
+        {"library": "libggml-cpu.so", "text": "llamadart Tensor G6 SME default off", "arch": "arm64", "android_only": true}
+      ]
     }
   ]
 }

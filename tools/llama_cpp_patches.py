@@ -24,7 +24,7 @@ SERIES_KEYS = frozenset({
     "upstream_fix_path", "required_text",
 })
 MARKER_REQUIRED_KEYS = frozenset({"library", "text"})
-MARKER_KEYS = MARKER_REQUIRED_KEYS | {"arch"}
+MARKER_KEYS = MARKER_REQUIRED_KEYS | {"arch", "android_only"}
 
 
 class PatchError(Exception):
@@ -98,6 +98,12 @@ def load_series(patches_dir: Path = PATCHES_DIR) -> list[dict]:
                    for marker in markers):
                 raise PatchError(
                     f'{series_path}: {name}: "arch" must be "arm64" on an Android marker'
+                )
+            if any("android_only" in marker and
+                   (key != "android_markers" or not isinstance(marker["android_only"], bool))
+                   for marker in markers):
+                raise PatchError(
+                    f'{series_path}: {name}: "android_only" must be a boolean on an Android marker'
                 )
         fix = entry.get("upstream_fix")
         if fix is not None and not (isinstance(fix, str) and fix.strip()):
@@ -286,11 +292,14 @@ def marker_errors(
     cpu_modules: list[str] | None = None,
     only_cpu: bool = False,
     cpu_arch: str | None = None,
+    skip_android_only: bool = False,
 ) -> list[str]:
     """Names each bundled library that lacks the text a carried patch compiles in."""
     errors: list[str] = []
     for entry in required_series(upstream, patches_dir):
         for marker in entry.get(key, []):
+            if skip_android_only and marker.get("android_only", False):
+                continue
             if "arch" in marker and marker["arch"] != cpu_arch:
                 continue
             library_name = marker["library"]
@@ -326,7 +335,7 @@ def linux_arm64_cpu_marker_errors(
     # Linux arm64 compiles the same CPU sources as Android arm64.
     return marker_errors(
         "android_markers", out_dir, patches_dir, upstream,
-        cpu_modules=_cpu_modules(out_dir), only_cpu=True, cpu_arch="arm64")
+        cpu_modules=_cpu_modules(out_dir), only_cpu=True, cpu_arch="arm64", skip_android_only=True)
 
 
 def apple_marker_errors(
