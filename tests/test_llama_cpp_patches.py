@@ -185,6 +185,24 @@ class ApplyTests(unittest.TestCase):
         fixture.write_series()
         self.assert_rejected(fixture, '"arch" must be "arm64" on an Android marker')
 
+    def test_android_only_is_a_boolean_allowed_only_on_android_markers(self) -> None:
+        fixture = self.fixture(**{"0001_edit_b": EDIT_B})
+        marker = fixture.series[0]["android_markers"][0]
+        message = '"android_only" must be a boolean on an Android marker'
+        for invalid in (1, "true", None):
+            with self.subTest(invalid=invalid):
+                marker["android_only"] = invalid
+                fixture.write_series()
+                self.assert_rejected(fixture, message)
+        for value in (True, False):
+            marker["android_only"] = value
+            fixture.write_series()
+            self.assertEqual(fixture.series, patches.load_series(fixture.patches))
+
+        fixture.series[0]["apple_markers"] = fixture.series[0].pop("android_markers")
+        fixture.write_series()
+        self.assert_rejected(fixture, message)
+
     def test_an_upstream_fix_in_another_file_retires_the_patch(self) -> None:
         fixture = self.fixture(**{"0001_edit_b": EDIT_B})
         entry = fixture.series[0]
@@ -274,6 +292,7 @@ class ApplyTests(unittest.TestCase):
         fixture.series[0]["android_markers"] = [
             {"library": "libggml-cpu.so", "text": "CPU marker"},
             {"library": "libggml-cpu.so", "text": "KleidiAI marker", "arch": "arm64"},
+            {"library": "libggml-cpu.so", "text": "Tensor G6 marker", "arch": "arm64", "android_only": True},
             {"library": "libggml-vulkan.so", "text": "Android marker"},
         ]
         fixture.write_series()

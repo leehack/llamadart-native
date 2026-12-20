@@ -140,6 +140,21 @@ This exception does not extend eligibility to other patches.
 Patch 0014 retires automatically via `upstream_fix` once the pinned upstream
 contains `bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)`.
 
+## Exception for native #333
+
+The maintainer approved (2026-12-20) a carry exception for the throughput and
+memory regressions in [native #333](https://github.com/leehack/llamadart-native/issues/333).
+Tensor G6 has one streaming compute unit. KleidiAI's SME-only Q4_K decode
+uses all worker threads on that unit, and the SME repack paths increase
+resident weight memory. Patch 0015 makes SME default off on Android arm64 when
+`ro.soc.model` identifies Tensor G6. A valid `GGML_KLEIDIAI_SME` value takes
+precedence. The marker is Android-only because Linux arm64 compiles out the
+SoC check.
+
+Retire 0015 when upstream fixes the Q4_K single-SMCU contention and repack
+RSS, and a Tensor G6 A/B shows that automatic SME matches or exceeds the
+SME-off result. See [the rebuild qualification](../../docs/v120_2_wrapper_rebuild.md).
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the
@@ -148,6 +163,7 @@ contains `bool llama_context::resolve_fused_ops(const llama_memory_context_i * m
   `android_markers`: a `library` of the Android bundle and a `text` that only
   the patched source compiles into it. An Android marker can set
   `"arch": "arm64"` for code compiled only into arm64 bundles.
+  Set `"android_only": true` when the Linux arm64 CPU build omits the code.
   A patch of an Apple-only source has
   `apple_markers` instead, for the Apple bundles. An optional `upstream_fix`
   is exact text that the upstream repair puts in the patched source, or in the

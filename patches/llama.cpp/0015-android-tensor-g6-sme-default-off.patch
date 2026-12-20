@@ -1,0 +1,68 @@
+diff --git a/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp b/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
+index 02a3f90a1..7ab319a6b 100644
+--- a/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
++++ b/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
+@@ -25,4 +25,8 @@
+ #include <charconv>
+ #include <system_error>
++#if (defined(__ANDROID__) && defined(__aarch64__)) || defined(LLAMADART_TEST_ANDROID_SYSPROP)
++#include <string_view>
++#include <sys/system_properties.h>
++#endif
+ #if defined(__linux__)
+ #include <asm/hwcap.h>
+@@ -304,4 +308,30 @@ static int parse_uint_env(const char *s, const char *name, bool *ok) {
+ }
+ 
++#if (defined(__ANDROID__) && defined(__aarch64__)) || defined(LLAMADART_TEST_ANDROID_SYSPROP)
++static bool kleidiai_is_tensor_g6_soc() {
++    char value[PROP_VALUE_MAX];
++    const int size = __system_property_get("ro.soc.model", value);
++    if (size <= 0 || size >= PROP_VALUE_MAX) {
++        return false;
++    }
++
++    std::transform(value, value + size, value, [](char ch) -> char {
++        return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
++    });
++    constexpr std::string_view whitespace = " \t\r\n\v\f";
++    const std::string_view soc(value, size);
++    const auto first = soc.find_first_not_of(whitespace);
++    if (first == std::string_view::npos) {
++        return false;
++    }
++    const auto model = soc.substr(first, soc.find_last_not_of(whitespace) - first + 1);
++    return model == "tensor g6" || model == "google tensor g6";
++}
++
++static bool kleidiai_disable_sme_by_default(bool has_sme) {
++    return has_sme && kleidiai_is_tensor_g6_soc();
++}
++#endif
++
+ static void init_kleidiai_context(void) {
+     ggml_critical_section_start();
+@@ -362,4 +392,11 @@ static void init_kleidiai_context(void) {
+         }
+ 
++#if (defined(__ANDROID__) && defined(__aarch64__)) || defined(LLAMADART_TEST_ANDROID_SYSPROP)
++        const bool disable_sme_by_default = kleidiai_disable_sme_by_default(has_supported_sme_family);
++        if (disable_sme_by_default) {
++            sme_cores = 0;
++        }
++#endif
++
+         // Runtime-detect SME support and available SMCUs first. The detected SMCU
+         // count is used as the SME thread cap, and GGML_KLEIDIAI_SME can debug-override that:
+@@ -386,4 +423,11 @@ static void init_kleidiai_context(void) {
+         }
+ 
++#if (defined(__ANDROID__) && defined(__aarch64__)) || defined(LLAMADART_TEST_ANDROID_SYSPROP)
++        if (disable_sme_by_default && !sme_env_ok) {
++            GGML_LOG_INFO("kleidiai: SME disabled by default on Tensor G6 (llamadart Tensor G6 SME default off); "
++                          "set GGML_KLEIDIAI_SME=1 to override\n");
++        }
++#endif
++
+         if (sme_cores > 0 && has_supported_sme_family) {
+             ctx.features |= CPU_FEATURE_SME;

@@ -1406,6 +1406,34 @@ int main() { return sizeof(decltype(ggml_kleidiai_select_kernels_q4_k(CPU_FEATUR
         "$<TARGET_FILE:ggml-cpu>" ggml ggml-base)
     add_dependencies(llamadart_kleidiai_dispatch_test ggml-cpu)
     add_test(NAME llamadart_kleidiai_dispatch_test COMMAND llamadart_kleidiai_dispatch_test)
+
+    if (CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
+        set(kleidiai_dir ggml/src/ggml-cpu/kleidiai)
+        set(kleidiai_host_source ${kleidiai_dir}/kleidiai.cpp)
+        set(kleidiai_upstream "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/${kleidiai_dir}")
+        if (kleidiai_host_source IN_LIST LLAMADART_LLAMA_CPP_PATCHED_SOURCES)
+            set(kleidiai_host_source "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/${kleidiai_host_source}")
+        else()
+            set(kleidiai_host_source "${kleidiai_upstream}/kleidiai.cpp")
+        endif()
+        add_executable(llamadart_kleidiai_tensor_g6_default_test tests/kleidiai_tensor_g6_default_test.cpp)
+        target_compile_features(llamadart_kleidiai_tensor_g6_default_test PRIVATE cxx_std_17)
+        target_compile_definitions(llamadart_kleidiai_tensor_g6_default_test PRIVATE
+            LLAMADART_TEST_ANDROID_SYSPROP=1
+            "LLAMADART_KLEIDIAI_HOST_SOURCE=\"${kleidiai_host_source}\"")
+        target_include_directories(llamadart_kleidiai_tensor_g6_default_test PRIVATE
+            tests/fixtures/android_sysprop
+            third_party/llama.cpp/ggml/src
+            third_party/llama.cpp/ggml/src/ggml-cpu
+            "${kleidiai_upstream}")
+        target_compile_options(llamadart_kleidiai_tensor_g6_default_test PRIVATE -UNDEBUG)
+        set_target_properties(llamadart_kleidiai_tensor_g6_default_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        target_link_libraries(llamadart_kleidiai_tensor_g6_default_test PRIVATE
+            "$<TARGET_FILE:ggml-cpu>" kleidiai ggml ggml-base)
+        add_dependencies(llamadart_kleidiai_tensor_g6_default_test ggml-cpu)
+        add_test(NAME llamadart_kleidiai_tensor_g6_default_test COMMAND llamadart_kleidiai_tensor_g6_default_test)
+    endif()
 endif()
 
 function(llamadart_configure_smoke_backend target)

@@ -229,7 +229,14 @@ jobs:
           -DGGML_VULKAN=OFF -DGGML_BLAS=OFF -DGGML_CCACHE=OFF
           -DLLAMADART_BUILD_KLEIDIAI_TESTS=ON
       - name: Compile dispatch and quantized compute qualification
-        run: cmake --build build/kleidiai-dispatch --target llamadart_kleidiai_dispatch_test --parallel 4
+        run: >-
+          cmake --build build/kleidiai-dispatch --parallel 4 --target
+          llamadart_kleidiai_dispatch_test llamadart_kleidiai_tensor_g6_default_test
+      - name: Verify the Tensor G6 SME default and overrides
+        run: |
+          qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu \
+            -E LD_LIBRARY_PATH="$PWD/build/kleidiai-dispatch/bin" \
+            build/kleidiai-dispatch/bin/llamadart_kleidiai_tensor_g6_default_test
       - name: Run without SVE on baseline and optimized CPU profiles
         run: |
           for CPU in cortex-a53 max,sve=off,sme=off; do
