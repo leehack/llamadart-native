@@ -169,6 +169,38 @@ The submission script uses Device Run's `android-executable` with
 `lane355h-collect.sh` retrieves each session's logs and token receipts.
 `lane355h-grade.py` compares device hashes, token IDs and driver logs.
 
+### Two-thread rerun
+
+DDP session `session-fcdc60b0-f09f-465a-9d9c-010b9d2c7683` repeated the
+published v1.2.0 Android arm64 run on 2026-12-20 with two decode threads and
+two batch threads. It used the same archive, fixtures, prompts, context
+size and driver builds as the hosted run above. Device-reported hashes
+matched the staged inputs and extracted libraries. The CPU and Vulkan
+processes generated greedily.
+A separate Vulkan process checked the next token at each step while feeding
+the CPU's tokens. Both successful and failing Vulkan runs logged full layer
+offload. DDP billed 180 physical-device seconds across the three jobs.
+
+| Device and job | Stories15M F32 | Qwen3-0.6B Q4_K_M |
+| --- | --- | --- |
+| Galaxy S24 `sc-51e-36`, `job-000` | All 16 tokens match, including under CPU history. | Prefill fails in both Vulkan processes at `mul_mat_vec_q4_k_f32_f32` with `vk::Device::createComputePipeline: ErrorUnknown`. CPU emits all 12 tokens. |
+| Pixel 9 Pro `caiman-35`, `job-001` | All 16 tokens match, including under CPU history. | All 12 tokens match, including under CPU history. |
+| Pixel 10 `frankel-36`, `job-002` | Greedy and CPU-history output differ at all 16 positions. | Greedy output differs at all 12 positions. CPU-history predictions differ at 10 of 12 positions. |
+
+Retain both proprietary-driver refusals in llamadart. The S24 reproduces
+the Q4_K pipeline failure. Its F32 pass covers one fixture, and
+[llamadart #2348](https://github.com/leehack/llamadart/issues/2348) documents
+the wider Qualcomm failure history. PowerVR diverges on both all-F32
+weights and the Q4_K_M fixture with mixed F32, Q4_K and Q6_K tensors. These
+PowerVR receipts establish incorrect output without isolating a kernel.
+
+All three drivers reported integer dot, and the Android runtime disabled
+it. Mali again selected KHR cooperative matrices. Bfloat16, cooperative
+matrix 2, OCP microscaling, mixed float dot and float8 remain open in
+[#355](https://github.com/leehack/llamadart-native/issues/355). Each needs
+a driver exposing the feature and a CPU-parity fixture that exercises its
+shader path. The three tested driver builds expose none of those features.
+
 ### Adreno shader capture
 
 Diagnostic DDP session `session-eb32bb62-0f8b-4df5-8231-f049853467e8`
