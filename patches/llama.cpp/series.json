@@ -94,6 +94,18 @@
       "android_markers": [
         {"library": "libggml-vulkan.so", "text": "llamadart: Android Vulkan integer-dot disabled"}
       ]
+    },
+    {
+      "file": "0014-auto-fa-recreate-kv-cache.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/362",
+      "upstream": "https://github.com/ggml-org/llama.cpp/pull/26460",
+      "upstream_fix": "bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)",
+      "android_markers": [
+        {"library": "libllama.so", "text": "flash attention disabled, recreating the memory with transposed V"}
+      ],
+      "apple_markers": [
+        {"library": "libllamadart.dylib", "text": "flash attention disabled, recreating the memory with transposed V"}
+      ]
     }
   ]
 }

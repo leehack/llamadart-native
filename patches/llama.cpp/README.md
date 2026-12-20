@@ -116,6 +116,30 @@ Remove the guard only after the upstream
 [Adreno fix](https://github.com/ggml-org/llama.cpp/pull/30821) is pinned and the
 original quantized correctness controls pass on affected hardware.
 
+## Exception for native #362
+
+The maintainer approved a narrow carry-policy exception for patch 0014 only.
+It addresses a performance and KV-layout bug on the default
+`FlashAttention.auto` path, not a crash or wrong output: when
+`resolve_fused_ops()` disables auto flash attention, pinned `v1.2.0` keeps the
+non-transposed V cache layout and pays a full V transpose per layer and token
+(about 2x decode loss on Adreno A7X OpenCL per upstream).
+[Upstream #26460](https://github.com/ggml-org/llama.cpp/pull/26460)
+(`8f3abefc738d5bd2a69160ec861281716094ece5`) is only in nightly `b13516` and not
+in a stable release.
+
+Because `tools/llama_cpp_patches.py` patches only compiled sources (no
+headers), patch 0014 adapts #26460 inside `src/llama-context.cpp` alone using a
+trivially destructible `thread_local` pointer guard during the constructor's
+initial `sched_reserve()`. Pre-fix serialized states saved under affected
+`AUTO`-fallback contexts are incompatible with the corrected `v_trans = 1`
+layout, while `DISABLED`↔`AUTO` interoperability is restored. Details and
+evidence are in [v120_1_wrapper_rebuild.md](../../docs/v120_1_wrapper_rebuild.md).
+This exception does not extend eligibility to other patches.
+
+Patch 0014 retires automatically via `upstream_fix` once the pinned upstream
+contains `bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)`.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

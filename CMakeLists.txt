@@ -696,6 +696,28 @@ if (LLAMADART_BUILD_TESTS)
     llamadart_add_backend_test(llamadart_fit_api_test llamadart_fit_api_test)
     set_tests_properties(llamadart_fit_api_test PROPERTIES TIMEOUT 300)
 
+    add_executable(llamadart_auto_fa_kv_layout_test tests/auto_fa_kv_layout_test.cpp)
+    target_compile_features(llamadart_auto_fa_kv_layout_test PRIVATE cxx_std_17)
+    target_include_directories(llamadart_auto_fa_kv_layout_test PRIVATE
+        src third_party/llama.cpp/include third_party/llama.cpp/ggml/include
+        third_party/llama.cpp/ggml/src)
+    if (APPLE AND LLAMADART_CONSOLIDATE)
+        target_link_libraries(llamadart_auto_fa_kv_layout_test PRIVATE
+            "$<TARGET_FILE:llamadart_lib>")
+        add_dependencies(llamadart_auto_fa_kv_layout_test llamadart_lib)
+        set_target_properties(llamadart_auto_fa_kv_layout_test PROPERTIES
+            BUILD_RPATH "$<TARGET_FILE_DIR:llamadart_lib>")
+    else()
+        target_link_libraries(llamadart_auto_fa_kv_layout_test PRIVATE llamadart_lib ggml-base)
+    endif()
+    if (GGML_BACKEND_DL AND NOT APPLE)
+        target_compile_definitions(llamadart_auto_fa_kv_layout_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_auto_fa_kv_layout_test ggml-cpu)
+    endif()
+    llamadart_add_backend_test(llamadart_auto_fa_kv_layout_test llamadart_auto_fa_kv_layout_test)
+    set_tests_properties(llamadart_auto_fa_kv_layout_test PROPERTIES TIMEOUT 60)
+
     add_executable(llamadart_mtmd_compat_test tests/mtmd_compat_test.cpp)
     target_compile_features(llamadart_mtmd_compat_test PRIVATE cxx_std_17)
     target_include_directories(llamadart_mtmd_compat_test PRIVATE src)
@@ -1345,7 +1367,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
             llamadart_vocab_eog_test
-            llamadart_fit_api_test llamadart_device_memory_test llamadart_control_vector_test)
+            llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test llamadart_control_vector_test)
         if (MSVC)
             target_compile_options(${test_target} PRIVATE /UNDEBUG)
         else()

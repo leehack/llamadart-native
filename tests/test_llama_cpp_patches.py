@@ -446,6 +446,58 @@ class CarriedSeriesTests(unittest.TestCase):
             "0012-ngram-cache-log-path-redaction.patch", "<ngram-cache-path>",
             "common_ngram_cache_save(dynamic_cache, params.lookup_cache_dynamic);")
 
+    @unittest.skipUnless((UPSTREAM / "CMakeLists.txt").is_file(),
+                         "third_party/llama.cpp is not checked out")
+    def test_auto_fa_kv_layout_patch_applies_and_retires_when_fixed(self) -> None:
+        name = "0014-auto-fa-recreate-kv-cache.patch"
+        marker = "flash attention disabled, recreating the memory with transposed V"
+        context = "resolve_fused_ops(mctx.get(), n_seqs);"
+        entry = next(entry for entry in patches.load_series() if entry["file"] == name)
+        patch_text = (patches.PATCHES_DIR / name).read_text(encoding="utf-8")
+        parsed = patches.parse_patch(name, patch_text)
+        original = (UPSTREAM / parsed.path).read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            source = fixture / "upstream" / parsed.path
+            source.parent.mkdir(parents=True)
+            source.write_text(original, encoding="utf-8")
+            patch_dir = fixture / "patches"
+            patch_dir.mkdir()
+            (patch_dir / name).write_text(patch_text, encoding="utf-8")
+            (patch_dir / "series.json").write_text(
+                json.dumps({"patches": [entry]}), encoding="utf-8")
+            result = patches.apply_series(fixture / "upstream", patch_dir)
+            self.assertEqual([parsed.path], list(result))
+            self.assertNotIn(marker, original)
+            self.assertIn(marker, result[parsed.path])
+            self.assertEqual(original, source.read_text(encoding="utf-8"))
+            bundle = fixture / "bundle"
+            bundle.mkdir()
+            (bundle / "libllama.so").write_bytes(b"unpatched")
+            (bundle / "libllamadart.dylib").write_bytes(b"unpatched")
+            self.assertIn(name, patches.android_marker_errors(
+                bundle, patch_dir, fixture / "upstream")[0])
+            self.assertIn(name, patches.apple_marker_errors(
+                bundle, patch_dir, fixture / "upstream")[0])
+            source.write_text(original.replace(context, "changed_" + context),
+                              encoding="utf-8")
+            rejected = source.read_text(encoding="utf-8")
+            applied, skipped = patches.apply_available(fixture / "upstream", patch_dir)
+            self.assertEqual({}, applied)
+            self.assertEqual(1, len(skipped))
+            self.assertIn(name, skipped[0])
+            with self.assertRaises(patches.PatchError):
+                patches.apply_series(fixture / "upstream", patch_dir)
+            source.write_text(rejected + "\n" + entry["upstream_fix"] + "\n",
+                              encoding="utf-8")
+            self.assertEqual([], patches.required_series(fixture / "upstream", patch_dir))
+            self.assertEqual(({}, []), patches.apply_available(fixture / "upstream", patch_dir))
+            self.assertEqual([], patches.android_marker_errors(
+                bundle, patch_dir, fixture / "upstream"))
+            self.assertEqual([], patches.apple_marker_errors(
+                bundle, patch_dir, fixture / "upstream"))
+        self.assertEqual(original, (UPSTREAM / parsed.path).read_text(encoding="utf-8"))
+
     def check_exact_source_patch(
         self, name: str, marker: str, context: str, *, upstream_fix: str | None = None,
     ) -> None:

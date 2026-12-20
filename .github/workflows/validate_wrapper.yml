@@ -587,6 +587,7 @@ jobs:
           llamadart_control_vector_test
           llamadart_load_path_log_test
           llamadart_fit_api_test
+          llamadart_auto_fa_kv_layout_test
           llamadart_device_memory_test
           llamadart_barrier_test
           llamadart_vocab_eog_test
@@ -769,6 +770,7 @@ jobs:
           llamadart_vulkan_device_info_test
           llamadart_device_memory_test
           llamadart_fit_api_test
+          llamadart_auto_fa_kv_layout_test
           llamadart_tts_api_test
           llamadart_tts_types_test
           llamadart_asr_stream_api_test
@@ -783,7 +785,7 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|auto_fa_kv_layout|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |
@@ -843,7 +845,7 @@ jobs:
       - name: Build the exit teardown test
         run: >-
           cmake --build ${{ matrix.build_dir }} --target
-          llamadart_owner_api_test llamadart_owner_reentrancy_test llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test llamadart_exit_teardown_test llamadart_image_token_limit_test llamadart_control_vector_test llamadart_fit_api_test llamadart_device_memory_test
+          llamadart_owner_api_test llamadart_owner_reentrancy_test llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test llamadart_exit_teardown_test llamadart_image_token_limit_test llamadart_control_vector_test llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test
           llamadart_load_path_log_test
           llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test
           llamadart_build_identity_test llamadart_cancel_flag_test
@@ -863,7 +865,7 @@ jobs:
       # the Metal library, which takes most of a minute.
       - name: Run the exit teardown scenarios
         run: >-
-          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|load_path_log|fit_api|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|token_batch|tts_api|^llamadart_speculative_"
+          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|load_path_log|fit_api|auto_fa_kv_layout|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|token_batch|tts_api|^llamadart_speculative_"
           --timeout 300 --output-on-failure
       # Apple CPUs have FHM, so the shipped build takes the FMLAL branch of
       # patch 0005. ARMv8.2-A with FP16 compiles its conversion branch, as on
