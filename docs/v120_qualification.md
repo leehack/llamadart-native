@@ -237,6 +237,12 @@ govern direct native callers or Mesa Turnip.
 [device admission](https://github.com/leehack/llamadart/blob/4d5f1affaa0bc75de15c27cd65872ed5f552da3e/lib/src/backends/llama_cpp/load_device_selection.dart#L309-L347),
 [load fallback](https://github.com/leehack/llamadart/blob/4d5f1affaa0bc75de15c27cd65872ed5f552da3e/lib/src/backends/llama_cpp/llama_cpp_service.dart#L2147-L2167).
 
+## Automatic Flash Attention fallback
+
+See [the patch 0014 hardware qualification](v120_1_wrapper_rebuild.md#hardware-qualification)
+for the published `v1.2.0` vs `v1.2.0-2` device results, including
+greedy parity, cache allocation, throughput and state compatibility.
+
 ## Pending qualification
 
 Use exact candidate bundles for device correctness and cold and warm
