@@ -987,7 +987,11 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_add_backend_test(llamadart_video_${scenario} llamadart_video_api_test
                 ${scenario} "${CMAKE_CURRENT_BINARY_DIR}/video-tests/${scenario}"
                 $<TARGET_FILE_DIR:llamadart_fake_ffmpeg> unused)
-            set_tests_properties(llamadart_video_${scenario} PROPERTIES TIMEOUT 17)
+            if (scenario STREQUAL "webp_stage_retry")
+                set_tests_properties(llamadart_video_${scenario} PROPERTIES TIMEOUT 60)
+            else()
+                set_tests_properties(llamadart_video_${scenario} PROPERTIES TIMEOUT 17)
+            endif()
         endforeach()
         set(video_exit_scenarios video-step video-idle)
         if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")

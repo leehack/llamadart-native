@@ -250,7 +250,21 @@ struct webp_sharing_retry {
   fs::path staged;
   std::thread reader;
   bool expect_bitmap;
+  clock::time_point hold_started{};
+  clock::time_point reader_closed{};
 };
+
+bool remove_webp_test_directory(const fs::path &dir, const char *label) {
+  std::error_code error;
+  const bool removed = fs::remove(dir, error);
+  if (!removed || error) {
+    std::fprintf(stderr, "WebP staging test could not remove %s directory "
+                         "(error %d, removed %d)\n",
+                 label, error.value(), removed);
+    return false;
+  }
+  return true;
+}
 
 void hold_webp_stage(const mtmd_bitmap *bitmap, void *opaque) {
   auto &test = *static_cast<webp_sharing_retry *>(opaque);
@@ -265,18 +279,15 @@ void hold_webp_stage(const mtmd_bitmap *bitmap, void *opaque) {
   VIDEO_CHECK(!DeleteFileW(path.c_str()) &&
               GetLastError() == ERROR_SHARING_VIOLATION);
   std::atomic<bool> ready{false};
-  test.reader = std::thread([reader, &ready, valid = test.expect_bitmap] {
-    const auto start = clock::now();
-    const auto release = start + 8ms;
+  test.reader = std::thread([reader, &ready, &test] {
+    test.hold_started = clock::now();
+    const auto release = test.hold_started + 8ms;
     ready.store(true);
     // Keep the hold below the system timer quantum on Windows.
     while (clock::now() < release)
       std::this_thread::yield();
     VIDEO_CHECK(CloseHandle(reader));
-    const double ms =
-        std::chrono::duration<double, std::milli>(clock::now() - start).count();
-    std::printf("WebP %s staging hold %.2f ms\n",
-                valid ? "decoded" : "failed", ms);
+    test.reader_closed = clock::now();
   });
   while (!ready.load())
     std::this_thread::yield();
@@ -391,22 +402,74 @@ void image_test(const std::string &scenario, const fs::path &dir,
         std::to_wstring(clock::now().time_since_epoch().count());
     const auto tmp = fs::absolute(dir) / id;
     VIDEO_CHECK(fs::create_directory(tmp));
-    for (bool valid : {true, false}) {
-      webp_sharing_retry test{tmp / (valid ? L"success" : L"failed"), {}, {}, valid};
-      VIDEO_CHECK(fs::create_directory(test.root));
-      VIDEO_CHECK(SetEnvironmentVariableW(L"TMP", test.root.c_str()));
-      env("FAKE_FFMPEG_MODE", valid ? "eof" : "probe-invalid");
-      llama_dart_test_set_webp_ready_hook(hold_webp_stage, &test);
-      const auto actual = load(still_webp, valid);
-      llama_dart_test_set_webp_ready_hook(nullptr, nullptr);
-      VIDEO_CHECK(test.reader.joinable());
-      test.reader.join();
-      VIDEO_CHECK(bool(actual) == valid);
-      VIDEO_CHECK(!fs::exists(test.staged));
+    constexpr unsigned trials_per_case = 25;
+    constexpr unsigned attempts_per_case = 40;
+    unsigned cleanup_failures = 0;
+    bool enough_trials = true;
+    for (bool expect_bitmap : {true, false}) {
+      const char *label = expect_bitmap ? "decoded" : "failed probe";
+      unsigned valid = 0;
+      unsigned discarded = 0;
+      for (unsigned attempt = 1;
+           attempt <= attempts_per_case && valid < trials_per_case; ++attempt) {
+        const auto root = tmp / (std::to_wstring(attempt) +
+                                 (expect_bitmap ? L"-decoded" : L"-failed-probe"));
+        webp_sharing_retry test{root, {}, {}, expect_bitmap};
+        VIDEO_CHECK(fs::create_directory(test.root));
+        VIDEO_CHECK(SetEnvironmentVariableW(L"TMP", test.root.c_str()));
+        env("FAKE_FFMPEG_MODE", expect_bitmap ? "eof" : "probe-invalid");
+        llama_dart_test_set_webp_ready_hook(hold_webp_stage, &test);
+        const auto actual = load(still_webp, expect_bitmap);
+        const auto returned = clock::now();
+        llama_dart_test_set_webp_ready_hook(nullptr, nullptr);
+        VIDEO_CHECK(test.reader.joinable());
+        test.reader.join();
+        VIDEO_CHECK(bool(actual) == expect_bitmap);
+        using milliseconds = std::chrono::duration<double, std::milli>;
+        const auto hold = test.reader_closed - test.hold_started;
+        const double return_ms = milliseconds(returned - test.hold_started).count();
+        const bool count_trial = hold <= 15ms;
+        std::printf("WebP %s attempt %u: reader closed at %.2f ms, "
+                    "load returned at %.2f ms (%s)\n",
+                    label, attempt, milliseconds(hold).count(), return_ms,
+                    count_trial ? "valid" : "discarded");
+        std::fflush(stdout);
+        std::error_code error;
+        if (!count_trial) {
+          ++discarded;
+          fs::remove_all(test.root, error);
+          if (error) {
+            std::fprintf(stderr, "WebP staging test could not clean discarded "
+                                 "%s attempt %u (error %d)\n",
+                         label, attempt, error.value());
+            ++cleanup_failures;
+          }
+          continue;
+        }
+        ++valid;
+        const bool remains = fs::exists(test.staged, error);
+        if (remains || error) {
+          const auto input = test.staged / L"input";
+          const DWORD attributes = GetFileAttributesW(input.c_str());
+          const DWORD input_error =
+              attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+          std::fprintf(stderr, "WebP staging remains: input lookup error %lu, "
+                               "directory lookup error %d, live children %d\n",
+                       static_cast<unsigned long>(input_error), error.value(),
+                       llama_dart_test_video_live_children());
+          ++cleanup_failures;
+        } else if (!remove_webp_test_directory(test.root, label)) {
+          ++cleanup_failures;
+        }
+      }
+      std::printf("WebP staging %s: %u valid, %u discarded\n",
+                  label, valid, discarded);
+      enough_trials &= valid == trials_per_case;
     }
-    fs::remove(tmp / L"success");
-    fs::remove(tmp / L"failed");
-    fs::remove(tmp);
+    if (!remove_webp_test_directory(tmp, "run"))
+      ++cleanup_failures;
+    std::printf("WebP staging: %u cleanup failures\n", cleanup_failures);
+    VIDEO_CHECK(enough_trials && cleanup_failures == 0);
     return;
   }
 #endif

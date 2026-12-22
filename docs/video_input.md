@@ -97,11 +97,12 @@ for up to 200 ms in the guarded call and retries outstanding reaps on later
 spawns and frees. Windows assigns the suspended process to a job before
 resuming it and cancels outstanding local pipe requests during cleanup.
 Windows attempts to delete the staged input and its private directory after
-the last child that can use them exits. If the 20 ms deletion retry expires
-or the host exits with a session open, the input bytes and directory can remain in
-the user's temp location. Later decoder launches or session cleanup in the
-same process retry a deferred deletion. If no retry succeeds before the host
-exits, the remnants stay until the user or operating system removes them.
+the last child that can use them exits. The 20 ms retry uses a high-resolution
+timer where available and makes a final attempt after waking. If the retry
+fails or the host exits with a session open, the input bytes and directory can
+remain in the user's temp location. Later decoder launches or session cleanup
+in the same process retry a deferred deletion. If no retry succeeds before the
+host exits, the remnants stay until the user or operating system removes them.
 
 The child inherits only standard input, output and error. Linux source
 builds require `posix_spawn_file_actions_addclosefrom_np` to enable the
