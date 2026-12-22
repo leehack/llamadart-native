@@ -545,7 +545,9 @@ jobs:
           test "$(git -C third_party/llama.cpp rev-parse HEAD)" = "$LLAMADART_QUALIFICATION_SHA"
       # lavapipe, so that the Vulkan device facts are read from a real loader.
       - name: Install the Mesa software Vulkan device and FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers ffmpeg locales
+      - name: Generate a comma-decimal locale for video tests
+        run: sudo locale-gen de_DE.UTF-8
       - name: Configure wrapper contract tests
         run: >-
           cmake -S . -B build/wrapper-contract -G Ninja
@@ -599,7 +601,7 @@ jobs:
           llamadart_barrier_test
           llamadart_vocab_eog_test
           llamadart_vulkan_device_info_test
-          llamadart_exit_teardown_test
+          llamadart_exit_teardown_test llamadart_video_tests
           llamadart_kv_isolation_test llamadart_token_batch_parity_test
           llamadart_tts_smoke
           llamadart_tts_lfm3_smoke
@@ -738,6 +740,24 @@ jobs:
         uses: TheMrMilchmann/setup-msvc-dev@v4.1.0
         with:
           arch: x64
+      - name: Install pinned FFmpeg for Windows video tests
+        shell: pwsh
+        run: |
+          $asset = "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1"
+          # Month-end builds are kept for two years; daily ones are deleted after 14.
+          $tag = "autobuild-2026-11-30-12-45"
+          $zip = Join-Path $env:RUNNER_TEMP "$asset.zip"
+          Invoke-WebRequest "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$tag/$asset.zip" -OutFile $zip
+          $sha = "ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e"
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw "FFmpeg archive SHA-256 mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP "$asset/bin"
+          if (!(Test-Path "$bin/ffmpeg.exe") -or !(Test-Path "$bin/ffprobe.exe")) {
+            throw "Missing FFmpeg test executables"
+          }
+          $bin | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          & "$bin/ffmpeg.exe" -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure MSVC Release build
         run: >-
           cmake --preset windows-x64-full
@@ -773,7 +793,7 @@ jobs:
           llamadart_openvino_api_test llamadart_openvino_identity_test
           llamadart_f16_dot_accumulation_test
           llamadart_cancel_flag_test
-          llamadart_exit_teardown_test
+          llamadart_exit_teardown_test llamadart_video_tests
           llamadart_vulkan_device_info_test
           llamadart_device_memory_test
           llamadart_fit_api_test
@@ -792,7 +812,7 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|auto_fa_kv_layout|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|auto_fa_kv_layout|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|video|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
       - name: Validate wrapper exports
         shell: pwsh
         run: |
@@ -852,7 +872,7 @@ jobs:
       - name: Build the exit teardown test
         run: >-
           cmake --build ${{ matrix.build_dir }} --target
-          llamadart_owner_api_test llamadart_owner_reentrancy_test llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test llamadart_exit_teardown_test llamadart_image_token_limit_test llamadart_control_vector_test llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test
+          llamadart_owner_api_test llamadart_owner_reentrancy_test llamadart_file_sha256_test llamadart_model_fd_test llamadart_threadpool_test llamadart_exit_teardown_test llamadart_video_tests llamadart_image_token_limit_test llamadart_control_vector_test llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test
           llamadart_load_path_log_test
           llamadart_grammar_top_k_test llamadart_grammar_top_k_p_test
           llamadart_build_identity_test llamadart_cancel_flag_test
@@ -872,7 +892,7 @@ jobs:
       # the Metal library, which takes most of a minute.
       - name: Run the exit teardown scenarios
         run: >-
-          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|load_path_log|fit_api|auto_fa_kv_layout|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|token_batch|tts_api|^llamadart_speculative_"
+          ctest --test-dir ${{ matrix.build_dir }} -R "owner_|file_sha256|model_fd|threadpool|exit_teardown|grammar_top_k|image_token_limit|control_vector|load_path_log|fit_api|auto_fa_kv_layout|device_memory|build_identity|cancel_flag|f16_dot_accumulation|f16_residual_kernels|upstream_abi|mtmd_compat|asr_stream|kv_isolation|token_batch|tts_api|video|^llamadart_speculative_"
           --timeout 300 --output-on-failure
       # Apple CPUs have FHM, so the shipped build takes the FMLAL branch of
       # patch 0005. ARMv8.2-A with FP16 compiles its conversion branch, as on

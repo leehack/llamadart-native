@@ -113,6 +113,8 @@ See `docs/tts_streaming.md` for streamed TTS PCM, its per-model cadence and
 the ABI delta for the Dart bindings.
 See `docs/sampler_selection_guard.md` for the non-finite selection guard of
 `llama_dart_sampler_sample` and `llama_dart_sampler_sample_and_accept_n`.
+See `docs/video_input.md` for the desktop video ABI, subprocess requirements
+and shutdown contract.
 See `docs/v070_native_contracts.md` for draft expert-cache isolation, dynamic
 export validation, ABI handoff and opt-in EmbeddingGemma-2 model qualification.
 See `docs/native192_arm_fp16_f16_route.md` for the F16 matmul and flash-attention

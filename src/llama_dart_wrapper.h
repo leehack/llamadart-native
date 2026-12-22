@@ -258,7 +258,7 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // Read it from the same thread before anything else runs there.
 //
 // The functions that free an object (llama_dart_exit_free and the
-// llama_dart_tts, llama_dart_asr_stream and speculative free functions) are the
+// llama_dart_tts, llama_dart_asr_stream, video and speculative free functions) are the
 // exception: they set the last error when they catch an exception and do not
 // clear it otherwise, because a Dart finalizer may run one on a thread
 // between a call that failed there and the read of its error. Call
@@ -276,7 +276,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // supported_model_types, cancel, get_output_info, read_pcm, last_error), and
 // the llama_dart_asr_stream_ functions api_version, supported_modes,
 // params_default, cancel and last_error, and the control-vector and
-// image-token-budget api_version functions.
+// image-token-budget api_version functions, and the video functions
+// api_version, params_default, get_support, cancel and last_error.
 // They leave the last error unchanged.
 //
 // After a caught exception, the objects that were passed to the call may be
@@ -1921,6 +1922,110 @@ LLAMADART_API enum llama_dart_asr_stream_status llama_dart_asr_stream_reset(
 LLAMADART_API const char * llama_dart_asr_stream_last_error(
     const struct llama_dart_asr_stream * stream);
 
+// Desktop video sessions use the pinned mtmd decoder hook. The exports are
+// present even when the build cannot launch subprocesses.
+#define LLAMA_DART_VIDEO_API_VERSION 1
+struct llama_dart_video;
+
+enum llama_dart_video_status {
+  LLAMA_DART_VIDEO_STATUS_OK = 0,
+  LLAMA_DART_VIDEO_STATUS_END = 1,
+  LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT = -1,
+  LLAMA_DART_VIDEO_STATUS_UNSUPPORTED = -2,
+  LLAMA_DART_VIDEO_STATUS_INVALID_STATE = -3,
+  LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR = -5,
+  LLAMA_DART_VIDEO_STATUS_CANCELLED = -6,
+  LLAMA_DART_VIDEO_STATUS_FFMPEG_NOT_FOUND = -8,
+  LLAMA_DART_VIDEO_STATUS_FFPROBE_NOT_FOUND = -9,
+  LLAMA_DART_VIDEO_STATUS_LAUNCH_FAILED = -10,
+  LLAMA_DART_VIDEO_STATUS_NOT_A_VIDEO = -11,
+  LLAMA_DART_VIDEO_STATUS_DECODE_FAILED = -12,
+  LLAMA_DART_VIDEO_STATUS_STALLED = -13,
+  LLAMA_DART_VIDEO_STATUS_LIMIT_EXCEEDED = -14,
+};
+
+struct llama_dart_video_support {
+  uint32_t struct_size;
+  bool process_launch;
+  bool ffmpeg_found;
+  bool ffprobe_found;
+};
+
+struct llama_dart_video_params {
+  uint32_t struct_size;
+  const char *ffmpeg_dir; // UTF-8 absolute directory or NULL for PATH
+  float fps_target;
+  int64_t timestamp_interval_ms;
+  bool no_soundtrack;
+  bool no_pixel_aspect;
+  int32_t stall_timeout_ms;
+  int32_t max_frames;        // zero disables the frame count limit
+  int64_t max_decoded_bytes; // zero disables the decoded byte limit
+  const int8_t *cancel_flag; // optional caller-owned atomic byte
+  const char *id;            // optional UTF-8 bitmap ID prefix
+};
+
+struct llama_dart_video_info {
+  uint32_t struct_size;
+  uint32_t width;
+  uint32_t height;
+  float fps;
+  int32_t n_frames; // upstream estimate, or -1 if unknown
+};
+
+struct llama_dart_video_progress {
+  uint32_t struct_size;
+  int32_t frames;
+  int32_t items;
+  int64_t decoded_bytes;
+};
+
+LLAMADART_API uint32_t llama_dart_video_api_version(void);
+LLAMADART_API struct llama_dart_video_params
+llama_dart_video_params_default(void);
+
+// Probes tool locations without launching any child.
+LLAMADART_API enum llama_dart_video_status
+llama_dart_video_get_support(const char *ffmpeg_dir,
+                             struct llama_dart_video_support *out);
+
+// Supply exactly one UTF-8 regular file path or nonempty buffer. The session
+// copies the buffer and uses the projector's video sampling and formatting.
+LLAMADART_API struct llama_dart_video *
+llama_dart_video_open(struct mtmd_context *ctx, const char *path,
+                      const unsigned char *buf, size_t len,
+                      const struct llama_dart_video_params *params,
+                      enum llama_dart_video_status *out_status);
+LLAMADART_API enum llama_dart_video_status
+llama_dart_video_get_info(const struct llama_dart_video *video,
+                          struct llama_dart_video_info *out);
+
+// Keeps one upstream frame, text, or soundtrack item. END means decoding is
+// complete and the child is gone. progress may be NULL.
+LLAMADART_API enum llama_dart_video_status
+llama_dart_video_step(struct llama_dart_video *video,
+                      struct llama_dart_video_progress *progress);
+
+// After END, returns a single-use lazy bitmap. Free it with mtmd_bitmap_free
+// before freeing the session. Keep the projector alive through tokenization.
+LLAMADART_API struct mtmd_bitmap *
+llama_dart_video_take_bitmap(struct llama_dart_video *video,
+                             enum llama_dart_video_status *out_status);
+
+// Serialize calls on a session except cancel, which any thread may request
+// while the session is alive. An active decode returns within 250 ms of cancel.
+// Within 250 ms of exit teardown it cleans up the child and releases its guard;
+// the thread then parks. The caller can also set the cancel byte during open.
+LLAMADART_API void llama_dart_video_cancel(struct llama_dart_video *video);
+
+// Replace the cancel byte between calls. Keep it readable until detached or
+// until the session is freed. NULL detaches it.
+LLAMADART_API enum llama_dart_video_status
+llama_dart_video_set_cancel_flag(struct llama_dart_video *video,
+                                 const int8_t *flag);
+LLAMADART_API const char *
+llama_dart_video_last_error(const struct llama_dart_video *video);
+LLAMADART_API void llama_dart_video_free(struct llama_dart_video *video);
 #ifdef __cplusplus
 }
 #endif

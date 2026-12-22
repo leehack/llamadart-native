@@ -17,7 +17,7 @@ v0.7.0 predates this family.
 | Live ASR (LFM3-Audio with its `asr` chat template) | `mtmd_audio_stream_*`, experimental | Added: the `llama_dart_asr_stream_*` session ([asr_stream.md](asr_stream.md)). LFM3-Omni has no `asr` template and is refused. |
 | Speech output (LFM3-Audio, LFM3-Omni) | `MTMD_GEN_AUDIO_TYPE_LFM3A` | Added, opt-in; streamed PCM through `llama_dart_tts_start_streaming`, see [tts_streaming.md](tts_streaming.md). |
 | d1 (d1-2B, d1-Omni-2B) | `LLM_ARCH_LFM3`, non-causal, `lfm3-d1` and `lfm3-d1-omni` decision types | None: decision scoring is the consumer's. |
-| Video (VL, d1, Omni soundtrack) | `mtmd_helper_video_*`, needs the `ffmpeg` binary | Not wrapped. |
+| Video (VL, d1, Omni soundtrack) | `mtmd_helper_video_*`, needs the `ffmpeg` binary | The desktop [video session](video_input.md) handles frames and Omni soundtrack. |
 
 d1: llama.cpp creates no memory for a non-causal LFM3 model, so one batch must
 hold the whole prompt and there is no sequence state to keep, copy or save.
@@ -79,7 +79,7 @@ Each needs its own contract, not a flag on the TTS task:
 - Omni mixed text and audio, and sequence continuation (`n_past`, `out_mode`,
   `mtmd_helper_gen_audio_next_is_text`, `mtmd_helper_gen_audio_get_logit_bias`):
   the caller samples the text slots.
-- Video input. It runs `ffmpeg` as a subprocess, which mobile platforms lack.
+- Video input on mobile. The [desktop video session](video_input.md) requires subprocess support.
 
 The `tts` prompt is tokenized with special-token parsing, so control tokens in
 `request.text` are parsed as tokens, as in upstream `llama-tts`.
