@@ -56,11 +56,20 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 133)
-        self.assertEqual(len(required), 133)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 144)
+        self.assertEqual(len(required), 144)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
+
+    def test_video_session_exports_are_required(self):
+        required = {symbol for symbol in validate_exports.DEFAULT_REQUIRED_SYMBOLS
+                    if symbol.startswith('llama_dart_video_')}
+        self.assertEqual(required, {
+            'llama_dart_video_' + suffix for suffix in (
+                'api_version', 'params_default', 'get_support', 'open', 'get_info',
+                'step', 'take_bitmap', 'cancel', 'set_cancel_flag', 'last_error', 'free')
+        })
 
     @unittest.skipIf(sys.platform == 'win32', 'the stand-in nm is a shell script')
     def test_retired_speculative_export_is_rejected(self):
@@ -88,7 +97,7 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 133 required export(s)', diagnostics)
+        self.assertIn('Validated 144 required export(s)', diagnostics)
 
     def test_every_openvino_owner_export_is_required(self):
         for name in ("api_version", "probe", "open"):

@@ -13,6 +13,7 @@
 #include "llama_dart_reasoning_budget_test_hooks.h"
 #include "llama_dart_threadpool_test_hooks.h"
 #include "llama_dart_tts_test_hooks.h"
+#include "llama_dart_video_test_hooks.h"
 #include "llama_dart_vocab_test_hooks.h"
 #endif
 #include "llama_dart_evaluate_internal.h"
@@ -30,6 +31,7 @@
 #include "llama_dart_tts_stream_internal.h"
 #include "llama_dart_tts_seed_internal.h"
 #include "llama_dart_tts_types_internal.h"
+#include "llama_dart_video_decoder_internal.h"
 #include "llama_dart_vocab_internal.h"
 
 #include "chat.h"
@@ -6137,3 +6139,478 @@ llama_dart_asr_stream_last_error(const struct llama_dart_asr_stream *stream) {
                            : stream->error.c_str();
 }
 }
+
+LLAMADART_API uint32_t llama_dart_video_api_version(void) {
+  return LLAMA_DART_VIDEO_API_VERSION;
+}
+
+LLAMADART_API llama_dart_video_params llama_dart_video_params_default(void) {
+  llama_dart_video_params params{};
+  params.struct_size = sizeof(params);
+  params.fps_target = 4;
+  params.timestamp_interval_ms = 5000;
+  params.stall_timeout_ms = 10000;
+  params.max_frames = 256;
+  params.max_decoded_bytes = int64_t{256} << 20;
+  return params;
+}
+
+LLAMADART_API llama_dart_video_status
+llama_dart_video_get_support(const char *dir, llama_dart_video_support *out) {
+  if (!out || out->struct_size < sizeof(*out))
+    return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+  out->process_launch = LLAMADART_VIDEO_SUBPROCESS;
+  out->ffmpeg_found = out->ffprobe_found = false;
+#if LLAMADART_VIDEO_SUBPROCESS
+  try {
+    out->ffmpeg_found =
+        !llama_dart_video_internal::resolve_tool("ffmpeg", dir).empty();
+    out->ffprobe_found =
+        !llama_dart_video_internal::resolve_tool("ffprobe", dir).empty();
+    return LLAMA_DART_VIDEO_STATUS_OK;
+  } catch (...) {
+    return LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR;
+  }
+#else
+  (void)dir;
+  return LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+#endif
+}
+
+#if LLAMADART_VIDEO_SUBPROCESS
+struct llama_dart_video_item {
+  std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap{
+      nullptr, mtmd_bitmap_free};
+  std::unique_ptr<char, decltype(&std::free)> text{nullptr, std::free};
+};
+
+struct llama_dart_video {
+  llama_dart_internal::session_lifetime lifetime{
+      this, llama_dart_internal::session_kind::video};
+  llama_dart_video_internal::decoder_state decoder;
+  std::unique_ptr<mtmd_helper_video, decltype(&mtmd_helper_video_free)> helper{
+      nullptr, mtmd_helper_video_free};
+  mtmd_context *ctx = nullptr;
+  std::string id;
+  std::vector<llama_dart_video_item> items;
+  llama_dart_video_progress progress{sizeof(progress), 0, 0, 0};
+  llama_dart_video_info info{sizeof(info), 0, 0, 0, -1};
+  llama_dart_video_status state = LLAMA_DART_VIDEO_STATUS_OK;
+  const char *error = nullptr;
+  bool bitmap_taken = false;
+  size_t replay_offset = 0;
+};
+
+static void llama_dart_video_free_object(void *object) {
+  if (llama_dart_session_destroy(object,
+                                 llama_dart_internal::session_kind::video)) {
+    delete static_cast<llama_dart_video *>(object);
+  }
+}
+
+static bool llama_dart_video_webp(const unsigned char *data, size_t len) {
+  return len >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
+         std::memcmp(data + 8, "WEBP", 4) == 0;
+}
+
+static llama_dart_video_status llama_dart_video_inspect_path(const char *path) {
+  const auto file = std::filesystem::u8path(path);
+  unsigned char signature[12];
+#ifdef _WIN32
+  llama_dart_video_internal::handle handle;
+  handle.reset(
+      CreateFileW(file.c_str(), GENERIC_READ,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, 0, nullptr));
+  if (!handle || GetFileType(handle.value) != FILE_TYPE_DISK) {
+    return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+  }
+  DWORD count = 0;
+  if (!ReadFile(handle.value, signature, sizeof(signature), &count, nullptr)) {
+    return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+  }
+#else
+  llama_dart_video_internal::fd handle;
+  handle.reset(::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+  struct stat info{};
+  if (handle.value < 0 || fstat(handle.value, &info) != 0 ||
+      !S_ISREG(info.st_mode)) {
+    return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+  }
+  const auto count = read(handle.value, signature, sizeof(signature));
+  if (count < 0)
+    return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+#endif
+  return llama_dart_video_webp(signature, static_cast<size_t>(count))
+             ? LLAMA_DART_VIDEO_STATUS_NOT_A_VIDEO
+             : LLAMA_DART_VIDEO_STATUS_OK;
+}
+
+static llama_dart_video_status
+llama_dart_video_finish(llama_dart_video &video, llama_dart_video_status status,
+                        const char *message = nullptr) {
+  video.helper.reset();
+  video.decoder.frames.close();
+  video.decoder.release_input();
+  std::vector<float>().swap(video.decoder.pcm);
+  video.state = status;
+  video.error = message;
+  if (status != LLAMA_DART_VIDEO_STATUS_END)
+    video.items.clear();
+  return status;
+}
+
+static int llama_dart_video_replay(size_t index, void *opaque,
+                                   mtmd_bitmap **bitmap, char **text) noexcept {
+  auto &video = *static_cast<llama_dart_video *>(opaque);
+  if (index != video.replay_offset)
+    return -2;
+  if (index == video.items.size())
+    return -1;
+  auto &item = video.items[index];
+  *bitmap = item.bitmap.release();
+  *text = item.text.release();
+  ++video.replay_offset;
+  return 0;
+}
+#endif
+
+LLAMADART_API llama_dart_video *
+llama_dart_video_open(mtmd_context *ctx, const char *path,
+                      const unsigned char *buf, size_t len,
+                      const llama_dart_video_params *params,
+                      llama_dart_video_status *out_status) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  auto *result = llama_dart_barrier<llama_dart_video *>(
+      nullptr, [&]() -> llama_dart_video * {
+        llama_dart_exit_creating_call call(nullptr, ctx);
+        const auto report =
+            [out_status](llama_dart_video_status status) -> llama_dart_video * {
+          if (out_status)
+            *out_status = status;
+          return nullptr;
+        };
+        const auto defaults = llama_dart_video_params_default();
+        if (!params)
+          params = &defaults;
+        if (!ctx || (path && (!*path || buf || len)) ||
+            (!path && (!buf || !len)) ||
+            params->struct_size < sizeof(*params) ||
+            params->stall_timeout_ms <= 0 || params->max_frames < 0 ||
+            params->max_decoded_bytes < 0 ||
+            !std::isfinite(params->fps_target) || params->fps_target < 0) {
+          return report(LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT);
+        }
+        if (!mtmd_support_vision(ctx))
+          return report(LLAMA_DART_VIDEO_STATUS_UNSUPPORTED);
+        if (llama_dart_cancel_flag_set(params->cancel_flag)) {
+          return report(LLAMA_DART_VIDEO_STATUS_CANCELLED);
+        }
+        const auto input_status = path ? llama_dart_video_inspect_path(path)
+                                  : llama_dart_video_webp(buf, len)
+                                      ? LLAMA_DART_VIDEO_STATUS_NOT_A_VIDEO
+                                      : LLAMA_DART_VIDEO_STATUS_OK;
+        if (input_status != LLAMA_DART_VIDEO_STATUS_OK)
+          return report(input_status);
+
+        auto video = std::make_unique<llama_dart_video>();
+        video->ctx = ctx;
+        if (params->id)
+          video->id = params->id;
+        auto &decoder = video->decoder;
+        decoder.context = ctx;
+        decoder.target_fps = params->fps_target;
+        decoder.no_pixel_aspect = params->no_pixel_aspect;
+        decoder.stop.flag = params->cancel_flag;
+        decoder.stop.stall_ms = params->stall_timeout_ms;
+        decoder.stop.tearing_down = [] {
+          return llama_dart_exit_state().torn_down.load(
+              std::memory_order_relaxed);
+        };
+        if (params->max_frames)
+          decoder.frame_limit = params->max_frames;
+        if (params->max_decoded_bytes) {
+          decoder.byte_limit = static_cast<size_t>(
+              std::min<uint64_t>(params->max_decoded_bytes, SIZE_MAX));
+        }
+        decoder.ffmpeg_bin = llama_dart_video_internal::resolve_tool(
+            "ffmpeg", params->ffmpeg_dir);
+        if (decoder.ffmpeg_bin.empty())
+          return report(LLAMA_DART_VIDEO_STATUS_FFMPEG_NOT_FOUND);
+        decoder.ffprobe_bin = llama_dart_video_internal::resolve_tool(
+            "ffprobe", params->ffmpeg_dir);
+        if (decoder.ffprobe_bin.empty())
+          return report(LLAMA_DART_VIDEO_STATUS_FFPROBE_NOT_FOUND);
+        const auto callbacks =
+            llama_dart_video_internal::make_decoder(&decoder);
+        auto upstream = mtmd_helper_video_init_params_default();
+        upstream.decoder = &callbacks;
+        upstream.fps_target = params->fps_target;
+        upstream.timestamp_interval_ms = params->timestamp_interval_ms;
+        upstream.no_pixel_aspect = params->no_pixel_aspect;
+        upstream.no_soundtrack = params->no_soundtrack;
+        video->helper.reset(
+            path ? mtmd_helper_video_init(ctx, path, upstream)
+                 : mtmd_helper_video_init_from_buf(ctx, buf, len, upstream));
+        if (decoder.stop.stopped())
+          return report(LLAMA_DART_VIDEO_STATUS_CANCELLED);
+        if (decoder.last != LLAMA_DART_VIDEO_STATUS_OK)
+          return report(decoder.last);
+        if (!video->helper)
+          return report(LLAMA_DART_VIDEO_STATUS_NOT_A_VIDEO);
+        // mtmd requests the soundtrack after configuring frames. Starting the
+        // frame process here leaves only one child to reap if audio is
+        // cancelled.
+        const auto started = decoder.start_frames();
+        if (started != LLAMA_DART_VIDEO_STATUS_OK)
+          return report(started);
+        if (decoder.stop.stopped())
+          return report(LLAMA_DART_VIDEO_STATUS_CANCELLED);
+        const auto info = mtmd_helper_video_get_info(video->helper.get());
+        video->info = {sizeof(video->info), info.width, info.height, info.fps,
+                       info.n_frames};
+        std::vector<float>().swap(decoder.pcm); // mtmd copied the soundtrack
+        auto *tracked = llama_dart_exit_track_created(
+            video.release(), llama_dart_video_free_object,
+            LLAMA_DART_EXIT_STAGE_SESSION);
+        if (tracked) {
+          if (out_status)
+            *out_status = LLAMA_DART_VIDEO_STATUS_OK;
+        } else {
+          report(LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR);
+        }
+        return tracked;
+      });
+  if (!result && llama_dart_error.set && out_status) {
+    *out_status = LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR;
+  }
+  return result;
+#else
+  (void)ctx;
+  (void)path;
+  (void)buf;
+  (void)len;
+  (void)params;
+  if (out_status)
+    *out_status = LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+  return nullptr;
+#endif
+}
+
+LLAMADART_API llama_dart_video_status llama_dart_video_get_info(
+    const llama_dart_video *video, llama_dart_video_info *out) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  return llama_dart_barrier(LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR, [&] {
+    llama_dart_exit_call call;
+    if (!video || !out || out->struct_size < sizeof(*out)) {
+      return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+    }
+    *out = video->info;
+    return LLAMA_DART_VIDEO_STATUS_OK;
+  });
+#else
+  (void)video;
+  (void)out;
+  return LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+#endif
+}
+
+LLAMADART_API llama_dart_video_status
+llama_dart_video_step(llama_dart_video *video, llama_dart_video_progress *out) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  return llama_dart_barrier(LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR, [&] {
+    llama_dart_exit_call call;
+    if (!video || (out && out->struct_size < sizeof(*out))) {
+      return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+    }
+    auto &progress = video->progress;
+    if (out)
+      *out = progress;
+    if (video->state != LLAMA_DART_VIDEO_STATUS_OK)
+      return video->state;
+    auto &decoder = video->decoder;
+    if (decoder.stop.stopped()) {
+      return llama_dart_video_finish(*video, LLAMA_DART_VIDEO_STATUS_CANCELLED,
+                                     "video cancelled");
+    }
+    try {
+      mtmd_bitmap *bitmap = nullptr;
+      char *text = nullptr;
+      llama_dart_video_item item;
+      const int next = [&] {
+#ifndef _WIN32
+        llama_dart_video_internal::timestamp_locale locale;
+#endif
+        return mtmd_helper_video_read_next(video->helper.get(), &bitmap, &text);
+      }();
+      item.bitmap.reset(bitmap);
+      item.text.reset(text);
+      if (decoder.stop.stopped()) {
+        return llama_dart_video_finish(
+            *video, LLAMA_DART_VIDEO_STATUS_CANCELLED, "video cancelled");
+      }
+      if (next != 0) {
+        const auto status = decoder.last;
+        if (next == -1 && progress.frames != 0 &&
+            (status == LLAMA_DART_VIDEO_STATUS_OK ||
+             status == LLAMA_DART_VIDEO_STATUS_END)) {
+          return llama_dart_video_finish(*video, LLAMA_DART_VIDEO_STATUS_END);
+        }
+        if (status == LLAMA_DART_VIDEO_STATUS_STALLED) {
+          return llama_dart_video_finish(*video, status,
+                                         "video decoder stalled");
+        }
+        if (status < 0)
+          return llama_dart_video_finish(*video, status, "video decode failed");
+        return llama_dart_video_finish(*video,
+                                       LLAMA_DART_VIDEO_STATUS_DECODE_FAILED,
+                                       "video ended before a complete frame");
+      }
+
+      const bool frame = bitmap && !mtmd_bitmap_is_audio(bitmap);
+      const size_t bytes = bitmap ? mtmd_bitmap_get_n_bytes(bitmap) : 0;
+      if ((frame && progress.frames == decoder.frame_limit) ||
+          progress.items == INT32_MAX) {
+        return llama_dart_video_finish(*video,
+                                       LLAMA_DART_VIDEO_STATUS_LIMIT_EXCEEDED,
+                                       "video exceeded max_frames");
+      }
+      const auto budget = std::min<uint64_t>(decoder.byte_limit, INT64_MAX);
+      if (bytes > budget - progress.decoded_bytes) {
+        return llama_dart_video_finish(*video,
+                                       LLAMA_DART_VIDEO_STATUS_LIMIT_EXCEEDED,
+                                       "video exceeded max_decoded_bytes");
+      }
+      if (frame && !video->id.empty()) {
+        const auto id = video->id + "+" + std::to_string(progress.frames);
+        mtmd_bitmap_set_id(bitmap, id.c_str());
+      }
+      video->items.push_back(std::move(item));
+      progress.frames += frame;
+      ++progress.items;
+      progress.decoded_bytes += static_cast<int64_t>(bytes);
+      if (out)
+        *out = progress;
+      return LLAMA_DART_VIDEO_STATUS_OK;
+    } catch (...) {
+      llama_dart_video_finish(*video, LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR,
+                              "video item failed");
+      throw;
+    }
+  });
+#else
+  (void)video;
+  (void)out;
+  return LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+#endif
+}
+
+LLAMADART_API mtmd_bitmap *
+llama_dart_video_take_bitmap(llama_dart_video *video,
+                             llama_dart_video_status *out_status) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  auto *bitmap =
+      llama_dart_barrier<mtmd_bitmap *>(nullptr, [&]() -> mtmd_bitmap * {
+        llama_dart_exit_call call;
+        if (!video || video->state != LLAMA_DART_VIDEO_STATUS_END ||
+            video->bitmap_taken) {
+          if (out_status)
+            *out_status = video ? LLAMA_DART_VIDEO_STATUS_INVALID_STATE
+                                : LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+          return nullptr;
+        }
+        auto *result = mtmd_bitmap_init_lazy(video->ctx, video->id.c_str(),
+                                             video, llama_dart_video_replay);
+        if (result) {
+          mtmd_bitmap_set_is_video(result, true);
+          video->bitmap_taken = true;
+        }
+        if (out_status)
+          *out_status = result ? LLAMA_DART_VIDEO_STATUS_OK
+                               : LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR;
+        return result;
+      });
+  if (!bitmap && llama_dart_error.set && out_status)
+    *out_status = LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR;
+  return bitmap;
+#else
+  (void)video;
+  if (out_status)
+    *out_status = LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+  return nullptr;
+#endif
+}
+
+LLAMADART_API void llama_dart_video_cancel(llama_dart_video *video) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  if (video)
+    video->decoder.stop.cancelled.store(true, std::memory_order_relaxed);
+#else
+  (void)video;
+#endif
+}
+
+LLAMADART_API llama_dart_video_status
+llama_dart_video_set_cancel_flag(llama_dart_video *video, const int8_t *flag) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  return llama_dart_barrier(LLAMA_DART_VIDEO_STATUS_UPSTREAM_ERROR, [&] {
+    llama_dart_exit_call call;
+    if (!video)
+      return LLAMA_DART_VIDEO_STATUS_INVALID_ARGUMENT;
+    video->decoder.stop.flag.store(flag, std::memory_order_relaxed);
+    return LLAMA_DART_VIDEO_STATUS_OK;
+  });
+#else
+  (void)video;
+  (void)flag;
+  return LLAMA_DART_VIDEO_STATUS_UNSUPPORTED;
+#endif
+}
+
+LLAMADART_API const char *
+llama_dart_video_last_error(const llama_dart_video *video) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  return video ? video->error : nullptr;
+#else
+  (void)video;
+  return nullptr;
+#endif
+}
+
+LLAMADART_API void llama_dart_video_free(llama_dart_video *video) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  llama_dart_free_barrier([video] {
+    llama_dart_exit_release(video, llama_dart_video_free_object);
+  });
+#else
+  (void)video;
+#endif
+}
+
+#if defined(LLAMADART_TESTING)
+LLAMADART_API int llama_dart_test_video_live_children() {
+  return llama_dart_video_internal::live_children.load();
+}
+
+LLAMADART_API uint64_t llama_dart_test_video_last_pid() {
+  return llama_dart_video_internal::last_pid.load();
+}
+#endif
+
+#if defined(LLAMADART_TESTING)
+LLAMADART_API void llama_dart_test_video_item(const llama_dart_video *video,
+                                              size_t index,
+                                              const mtmd_bitmap **bitmap,
+                                              const char **text) {
+#if LLAMADART_VIDEO_SUBPROCESS
+  const auto &item = video->items.at(index);
+  *bitmap = item.bitmap.get();
+  *text = item.text.get();
+#else
+  (void)video;
+  (void)index;
+  *bitmap = nullptr;
+  *text = nullptr;
+#endif
+}
+#endif

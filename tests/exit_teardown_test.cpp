@@ -5251,6 +5251,11 @@ int main(int argc, char **argv) {
     if (scenario == "make-model") {
       return make_model(first, false);
     }
+    if (scenario == "make-video-vocabulary-model") {
+      return make_model(first, false, true, false, false,
+                        {{224, "V"}, {225, "i"}, {226, "d"},
+                         {227, "e"}, {228, "o"}, {229, ":"}});
+    }
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
     }
