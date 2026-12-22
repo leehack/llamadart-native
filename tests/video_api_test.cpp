@@ -299,8 +299,8 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-#ifdef _WIN32
   if (scenario == "api_buffer_real") {
+#ifdef _WIN32
     using llama_dart_video_internal::extended_path;
     using llama_dart_video_internal::temporary_roots;
     fs::current_path(dir);
@@ -308,22 +308,32 @@ int main(int argc, char **argv) {
     for (auto &root : temp)
       root = fs::path(extended_path(root));
     const auto baseline = cache_entries(temp);
+#endif
     const auto bytes = y4m(64, 64, 4000);
     params.timestamp_interval_ms = 0;
     auto video = open_video(ctx.get(), nullptr, &bytes, params);
-    VIDEO_CHECK(llama_dart_video_step(video.get(), &progress) ==
-                LLAMA_DART_VIDEO_STATUS_OK);
+    // mtmd can emit its video preamble before it decodes the first frame.
+    while (progress.frames == 0) {
+      const auto status = llama_dart_video_step(video.get(), &progress);
+      if (status != LLAMA_DART_VIDEO_STATUS_OK) {
+        std::fprintf(stderr,
+                     "video returned %d before its first frame (%d items)\n",
+                     status, progress.items);
+      }
+      VIDEO_CHECK(status == LLAMA_DART_VIDEO_STATUS_OK);
+    }
     VIDEO_CHECK(progress.frames == 1);
     const auto start = clock::now();
     llama_dart_video_cancel(video.get());
     VIDEO_CHECK(llama_dart_video_step(video.get(), &progress) ==
                 LLAMA_DART_VIDEO_STATUS_CANCELLED);
     timing("buffer session cancel and cleanup", start);
-    VIDEO_CHECK(llama_dart_test_video_live_children() == 0 &&
-                cache_entries(temp) == baseline);
+    VIDEO_CHECK(llama_dart_test_video_live_children() == 0);
+#ifdef _WIN32
+    VIDEO_CHECK(cache_entries(temp) == baseline);
+#endif
     return 0;
   }
-#endif
   if (scenario == "api_tokenize") {
     params.timestamp_interval_ms = 0;
     const auto count = llama_dart_exit_tracked_count();

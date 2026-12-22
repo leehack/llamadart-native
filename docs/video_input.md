@@ -22,7 +22,9 @@ decoder, which the wrapper session does not use.
 The session takes one regular local file or a nonempty byte buffer. On macOS
 and Linux the wrapper copies buffer input into memory and feeds it over a
 pipe. On Windows it writes buffer input in cancellable chunks to a single
-exclusive file in the session's private temporary directory. FFmpeg runs
+exclusive file in the session's private temporary directory. The staging
+file and directory use an explicit ACL for the current process user. The
+wrapper only stages on volumes that support persistent ACLs. FFmpeg runs
 with that directory as its working directory and reads `file:input`.
 Wide-character paths support Unicode. If the configured temporary path is too
 long for the child working directory, the wrapper tries a shorter per-user
@@ -78,10 +80,11 @@ for up to 200 ms in the guarded call and retries outstanding reaps on later
 spawns and frees. Windows assigns the suspended process to a job before
 resuming it and cancels outstanding local pipe requests during cleanup.
 Windows deletes the staged input and its directory after the last child that
-can use them exits. A short sharing-violation retry runs during cleanup;
-later spawns and frees retry any remaining files. Abrupt host termination
-or a persistent OS cleanup failure can leave the directory in the user's
-temp location.
+can use them exits. A short sharing-violation retry runs during cleanup.
+Later spawns and frees retry any remaining files. Windows can leave the
+staging directory in the user's temp location when the host exits with an
+open session, including on normal exit. A persistent OS cleanup failure can
+also leave the directory.
 
 The child inherits only standard input, output and error. Linux source
 builds require `posix_spawn_file_actions_addclosefrom_np` to enable the

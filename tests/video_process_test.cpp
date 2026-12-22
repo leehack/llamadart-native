@@ -1,6 +1,11 @@
 #include "llama_dart_video_process_internal.h"
 #include "video_test_support.h"
 
+#ifdef _WIN32
+#include <aclapi.h>
+#include <sddl.h>
+#endif
+
 using namespace video_test;
 using namespace llama_dart_video_internal;
 
@@ -99,6 +104,184 @@ static int test_stage_retry() {
   VIDEO_CHECK(GetFileAttributesW(directory.c_str()) == INVALID_FILE_ATTRIBUTES);
   return 0;
 }
+using security_descriptor_ptr = std::unique_ptr<void, decltype(&LocalFree)>;
+
+static security_descriptor_ptr read_acl(const fs::path &path, PSID *owner,
+                                        PACL &acl) {
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  auto flags =
+      DACL_SECURITY_INFORMATION | (owner ? OWNER_SECURITY_INFORMATION : 0);
+  VIDEO_CHECK(GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, flags, owner,
+                                    nullptr, &acl, nullptr,
+                                    &descriptor) == ERROR_SUCCESS);
+  VIDEO_CHECK(acl && acl->AceCount != 0);
+  return security_descriptor_ptr(descriptor, LocalFree);
+}
+
+static const ACCESS_ALLOWED_ACE &allowed_entry(PACL acl, DWORD index) {
+  void *entry = nullptr;
+  VIDEO_CHECK(GetAce(acl, index, &entry));
+  const auto &ace = *static_cast<ACCESS_ALLOWED_ACE *>(entry);
+  VIDEO_CHECK(ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE);
+  return ace;
+}
+
+static void assert_owner_acl(const fs::path &path, PSID user) {
+  PSID owner = nullptr;
+  PACL acl = nullptr;
+  const auto descriptor = read_acl(path, &owner, acl);
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  VIDEO_CHECK(
+      GetSecurityDescriptorControl(descriptor.get(), &control, &revision));
+  // Wine synthesizes a SYSTEM entry and drops the protected bit when reading
+  // these descriptors. Still check every principal it reports.
+  const bool wine =
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
+  VIDEO_CHECK(EqualSid(owner, user) && (wine || (control & SE_DACL_PROTECTED)));
+
+  int users = 0, systems = 0;
+  for (DWORD index = 0; index < acl->AceCount; ++index) {
+    const auto &ace = allowed_entry(acl, index);
+    VIDEO_CHECK(ace.Mask == FILE_ALL_ACCESS);
+    const auto sid = const_cast<DWORD *>(&ace.SidStart);
+    if (EqualSid(sid, user))
+      ++users;
+    else {
+      VIDEO_CHECK(wine && IsWellKnownSid(sid, WinLocalSystemSid));
+      ++systems;
+    }
+  }
+  VIDEO_CHECK(users == 1 && systems <= 1);
+}
+
+static int test_stage_acl(const fs::path &dir) {
+  const auto root =
+      fs::absolute(dir) / (L"shared-" + std::to_wstring(GetCurrentProcessId()));
+  PSECURITY_DESCRIPTOR parent_descriptor = nullptr;
+  // Model a shared TMP with an inheritable Everyone ACE using synthetic input.
+  VIDEO_CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      L"D:P(A;OICI;FA;;;WD)", SDDL_REVISION_1, &parent_descriptor, nullptr));
+  const std::unique_ptr<void, decltype(&LocalFree)> cleanup(parent_descriptor,
+                                                            LocalFree);
+  SECURITY_ATTRIBUTES share{sizeof(share), parent_descriptor, FALSE};
+  VIDEO_CHECK(CreateDirectoryW(root.c_str(), &share));
+  BOOL present = FALSE, defaulted = FALSE;
+  PACL shared_acl = nullptr;
+  VIDEO_CHECK(GetSecurityDescriptorDacl(parent_descriptor, &present,
+                                        &shared_acl, &defaulted));
+  VIDEO_CHECK(present && shared_acl);
+  auto root_name = root.native();
+  VIDEO_CHECK(SetNamedSecurityInfoW(root_name.data(), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION |
+                                        PROTECTED_DACL_SECURITY_INFORMATION,
+                                    nullptr, nullptr, shared_acl,
+                                    nullptr) == ERROR_SUCCESS);
+  PACL actual_parent_acl = nullptr;
+  const auto parent = read_acl(root, nullptr, actual_parent_acl);
+  bool inherits_everyone = false;
+  for (DWORD index = 0; index < actual_parent_acl->AceCount; ++index) {
+    const auto &ace = allowed_entry(actual_parent_acl, index);
+    if ((ace.Header.AceFlags & OBJECT_INHERIT_ACE) &&
+        IsWellKnownSid(const_cast<DWORD *>(&ace.SidStart), WinWorldSid))
+      inherits_everyone = true;
+  }
+  VIDEO_CHECK(inherits_everyone);
+  VIDEO_CHECK(SetEnvironmentVariableW(L"TMP", root.c_str()));
+
+  handle token;
+  VIDEO_CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value));
+  alignas(TOKEN_USER) unsigned char
+      user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+  DWORD size = 0;
+  VIDEO_CHECK(
+      GetTokenInformation(token.value, TokenUser, user, sizeof(user), &size));
+  const auto sid = reinterpret_cast<const TOKEN_USER *>(user)->User.Sid;
+
+  staged_media media;
+  const unsigned char byte = 42;
+  VIDEO_CHECK(media.write(&byte, 1, stop_source{}) == io_status::ok);
+  const fs::path path(media.directory());
+  VIDEO_CHECK(path.parent_path() == root);
+  assert_owner_acl(path, sid);
+  assert_owner_acl(path / L"input", sid);
+  media.close();
+  VIDEO_CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+  VIDEO_CHECK(RemoveDirectoryW(root.c_str()));
+  return 0;
+}
+
+static constexpr size_t staging_chunk = 64 * 1024;
+
+static void check_partial_stage(staged_media &media) {
+  const fs::path directory(media.directory());
+  VIDEO_CHECK(!directory.empty());
+  WIN32_FILE_ATTRIBUTE_DATA attributes{};
+  VIDEO_CHECK(GetFileAttributesExW((directory / L"input").c_str(),
+                                   GetFileExInfoStandard, &attributes));
+  VIDEO_CHECK(attributes.nFileSizeHigh == 0 &&
+              attributes.nFileSizeLow == staging_chunk);
+  media.close();
+  VIDEO_CHECK(GetFileAttributesW(directory.c_str()) == INVALID_FILE_ATTRIBUTES);
+  VIDEO_CHECK(live_children == 0);
+}
+
+static int test_stage_write_cancel() {
+  stop_source stop;
+  struct write_progress {
+    std::atomic<bool> first_chunk{false};
+    stop_source *stop;
+  } progress{{false}, &stop};
+  const stage_write_test_hooks hooks{
+      nullptr,
+      [](size_t offset, void *data) {
+        auto &progress = *static_cast<write_progress *>(data);
+        VIDEO_CHECK(offset == staging_chunk);
+        progress.first_chunk = true;
+        while (!progress.stop->stopped())
+          std::this_thread::yield();
+      },
+      &progress,
+  };
+  staged_media media;
+  const std::vector<unsigned char> input(3 * staging_chunk, 42);
+  io_status result = io_status::failed;
+  std::atomic<bool> done{false};
+  std::thread writer([&] {
+    stage_write_hooks = &hooks;
+    result = media.write(input.data(), input.size(), stop);
+    stage_write_hooks = nullptr;
+    done = true;
+  });
+
+  const auto deadline = clock::now() + 5s;
+  while (!progress.first_chunk && !done && clock::now() < deadline)
+    std::this_thread::sleep_for(1ms);
+  const bool had_written = progress.first_chunk;
+  const auto start = clock::now();
+  stop.cancelled = true;
+  writer.join();
+  timing("staging write cancellation", start, 250);
+  VIDEO_CHECK(had_written && result == io_status::cancelled);
+  check_partial_stage(media);
+  return 0;
+}
+
+static int test_stage_disk_full() {
+  const stage_write_test_hooks hooks{
+      [](size_t offset, void *) -> DWORD {
+        return offset == 0 ? ERROR_SUCCESS : ERROR_DISK_FULL;
+      },
+  };
+  staged_media media;
+  const std::vector<unsigned char> input(3 * staging_chunk, 42);
+  stage_write_hooks = &hooks;
+  const auto result = media.write(input.data(), input.size(), stop_source{});
+  stage_write_hooks = nullptr;
+  VIDEO_CHECK(result == io_status::failed);
+  check_partial_stage(media);
+  return 0;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -124,6 +307,12 @@ int main(int argc, char **argv) {
     return test_custom_directory(scenario == "buffer_long", dir, file, argv[3]);
   if (scenario == "stage_retry")
     return test_stage_retry();
+  if (scenario == "stage_acl")
+    return test_stage_acl(dir);
+  if (scenario == "stage_write_cancel")
+    return test_stage_write_cancel();
+  if (scenario == "stage_disk_full")
+    return test_stage_disk_full();
 #else
   if (scenario == "sigpipe" || scenario == "close_fds") {
     const bool feed = scenario == "sigpipe";

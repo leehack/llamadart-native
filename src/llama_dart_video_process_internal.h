@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -615,6 +616,72 @@ inline std::vector<std::filesystem::path> temporary_roots() {
   return roots;
 }
 
+class staged_permissions {
+public:
+  staged_permissions() = default;
+  staged_permissions(const staged_permissions &) = delete;
+  staged_permissions &operator=(const staged_permissions &) = delete;
+
+  bool initialize() noexcept {
+    handle token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value))
+      return false;
+    DWORD size = 0;
+    if (!GetTokenInformation(token.value, TokenUser, user_, sizeof(user_),
+                             &size))
+      return false;
+    const auto sid = reinterpret_cast<const TOKEN_USER *>(user_)->User.Sid;
+    auto *acl = reinterpret_cast<ACL *>(acl_);
+    // The protected DACL excludes permissions inherited from a shared temp
+    // root.
+    return InitializeAcl(acl, sizeof(acl_), ACL_REVISION) &&
+           AddAccessAllowedAceEx(acl, ACL_REVISION,
+                                 OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                 FILE_ALL_ACCESS, sid) &&
+           InitializeSecurityDescriptor(&descriptor_,
+                                        SECURITY_DESCRIPTOR_REVISION) &&
+           SetSecurityDescriptorOwner(&descriptor_, sid, FALSE) &&
+           SetSecurityDescriptorDacl(&descriptor_, TRUE, acl, FALSE) &&
+           SetSecurityDescriptorControl(&descriptor_, SE_DACL_PROTECTED,
+                                        SE_DACL_PROTECTED);
+  }
+
+  SECURITY_ATTRIBUTES *attributes() noexcept { return &attributes_; }
+
+private:
+  alignas(TOKEN_USER) unsigned char user_[sizeof(TOKEN_USER) +
+                                          SECURITY_MAX_SID_SIZE];
+  alignas(ACL) unsigned char acl_[sizeof(ACL) +
+                                  offsetof(ACCESS_ALLOWED_ACE, SidStart) +
+                                  SECURITY_MAX_SID_SIZE];
+  SECURITY_DESCRIPTOR descriptor_{};
+  SECURITY_ATTRIBUTES attributes_{sizeof(SECURITY_ATTRIBUTES), &descriptor_,
+                                  FALSE};
+};
+
+inline bool supports_file_acls(const std::filesystem::path &root) {
+  handle directory;
+  directory.reset(
+      CreateFileW(extended_path(root).c_str(), FILE_READ_ATTRIBUTES,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+  DWORD flags = 0;
+  return directory &&
+         GetVolumeInformationByHandleW(directory.value, nullptr, 0, nullptr,
+                                       nullptr, &flags, nullptr, 0) &&
+         (flags & FILE_PERSISTENT_ACLS);
+}
+
+#if defined(LLAMADART_TESTING)
+struct stage_write_test_hooks {
+  DWORD (*write_error)(size_t offset, void *data) = nullptr;
+  void (*after_chunk)(size_t offset, void *data) = nullptr;
+  void *data = nullptr;
+};
+
+inline thread_local const stage_write_test_hooks *stage_write_hooks = nullptr;
+#endif
+
 class staged_media {
 public:
   ~staged_media() {
@@ -644,6 +711,9 @@ public:
       return io_status::cancelled;
     reaps_ = &reap_list();
     retry_reaps(*reaps_);
+    staged_permissions permissions;
+    if (!permissions.initialize())
+      return io_status::failed;
     auto entry = std::make_unique<windows_cleanup>();
     static std::atomic<uint64_t> counter{0};
     const auto name =
@@ -657,12 +727,13 @@ public:
       // The child opens a relative file through its working directory.
       // Some Windows loaders require a short working directory even when the
       // underlying file APIs support longer paths.
-      if (path.native().size() >= MAX_PATH)
+      if (path.native().size() >= MAX_PATH || !supports_file_acls(root))
         continue;
       directory_ = path.native();
       entry->directory = extended_path(path);
       file_path = extended_path(path / L"input");
-      if (CreateDirectoryW(entry->directory.c_str(), nullptr)) {
+      if (CreateDirectoryW(entry->directory.c_str(),
+                           permissions.attributes())) {
         entry_ = std::move(entry);
         break;
       }
@@ -671,9 +742,9 @@ public:
       return io_status::failed;
 
     handle file, event;
-    file.reset(
-        CreateFileW(file_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OVERLAPPED, nullptr));
+    file.reset(CreateFileW(
+        file_path.c_str(), GENERIC_WRITE, 0, permissions.attributes(),
+        CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OVERLAPPED, nullptr));
     if (!file)
       return io_status::failed;
     entry_->file = std::move(file_path);
@@ -693,8 +764,16 @@ public:
       request.OffsetHigh =
           static_cast<DWORD>(static_cast<uint64_t>(offset) >> 32);
       ResetEvent(event.value);
-      if (!WriteFile(file.value, input + offset, bytes, &written, &request)) {
-        if (GetLastError() != ERROR_IO_PENDING)
+      DWORD error = ERROR_SUCCESS;
+#if defined(LLAMADART_TESTING)
+      if (stage_write_hooks && stage_write_hooks->write_error)
+        error = stage_write_hooks->write_error(offset, stage_write_hooks->data);
+#endif
+      if (error == ERROR_SUCCESS &&
+          !WriteFile(file.value, input + offset, bytes, &written, &request))
+        error = GetLastError();
+      if (error != ERROR_SUCCESS) {
+        if (error != ERROR_IO_PENDING)
           return io_status::failed;
         const auto progress = clock::now();
         for (;;) {
@@ -719,6 +798,10 @@ public:
       if (written != bytes)
         return io_status::failed;
       offset += written;
+#if defined(LLAMADART_TESTING)
+      if (stage_write_hooks && stage_write_hooks->after_chunk)
+        stage_write_hooks->after_chunk(offset, stage_write_hooks->data);
+#endif
     }
     return stop.stopped() ? io_status::cancelled : io_status::ok;
   }

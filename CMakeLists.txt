@@ -372,6 +372,9 @@ target_include_directories(llamadart_lib SYSTEM PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/vendor/hash"
     "${LLAMADART_VULKAN_HEADERS_INCLUDE}")
 target_link_libraries(llamadart_lib PRIVATE ${CMAKE_DL_LIBS})
+if (WIN32 AND LLAMADART_VIDEO_SUBPROCESS)
+    target_link_libraries(llamadart_lib PRIVATE advapi32)
+endif()
 if (MSVC)
     # /EHsc lets the compiler assume that an extern "C" function never throws,
     # and it then drops the wrapper's catch around every llama.cpp call. With
@@ -914,7 +917,9 @@ if (LLAMADART_BUILD_TESTS)
         set(video_process_scenarios cancel_flag session_cancel teardown stall
             probe_stall stderr_flood partial_frame missing)
         if (WIN32)
-            list(APPEND video_process_scenarios buffer_staging buffer_unicode buffer_long stage_retry)
+            target_link_libraries(llamadart_video_process_test PRIVATE advapi32)
+            list(APPEND video_process_scenarios buffer_staging buffer_unicode buffer_long
+                stage_retry stage_acl stage_write_cancel stage_disk_full)
         else()
             list(APPEND video_process_scenarios orphan already_reaped sigpipe retry_reap close_fds blocked_feed)
         endif()
@@ -933,6 +938,9 @@ if (LLAMADART_BUILD_TESTS)
             LLAMADART_VIDEO_SUBPROCESS=1 LLAMADART_TESTING=1
             LLAMADART_TEST_BUILTIN_VIDEO=$<BOOL:${MTMD_VIDEO}>)
         target_link_libraries(llamadart_video_api_test PRIVATE llamadart_lib Threads::Threads)
+        if (WIN32)
+            target_link_libraries(llamadart_video_api_test PRIVATE advapi32)
+        endif()
         if (GGML_BACKEND_DL)
             target_compile_definitions(llamadart_video_api_test PRIVATE
                 LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
@@ -949,7 +957,6 @@ if (LLAMADART_BUILD_TESTS)
         endif()
         if (LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
             if (WIN32)
-                list(APPEND video_api_scenarios api_buffer_real)
                 add_test(NAME llamadart_video_process_buffer_real
                     COMMAND llamadart_video_process_test buffer_real
                     "${CMAKE_CURRENT_BINARY_DIR}/video-tests/process_buffer_real"
@@ -962,7 +969,7 @@ if (LLAMADART_BUILD_TESTS)
                 COMMAND llamadart_exit_teardown_test make-video-vocabulary-model "${video_tokenize_model}")
             set_tests_properties(llamadart_video_make-vocabulary-model PROPERTIES
                 FIXTURES_SETUP llamadart_video_vocabulary_model TIMEOUT 30)
-            list(APPEND video_api_scenarios api_tokenize process_path_forms)
+            list(APPEND video_api_scenarios api_buffer_real api_tokenize process_path_forms)
             if (MTMD_VIDEO)
                 list(APPEND video_api_scenarios api_parity)
             endif()
@@ -988,7 +995,7 @@ if (LLAMADART_BUILD_TESTS)
                 $<TARGET_FILE_DIR:llamadart_fake_ffmpeg> "${video_model}")
             set_tests_properties(${name} PROPERTIES
                 FIXTURES_REQUIRED ${video_fixture} TIMEOUT 45)
-            if (scenario STREQUAL "api_buffer_real")
+            if (WIN32 AND scenario STREQUAL "api_buffer_real")
                 set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE)
             endif()
         endforeach()
