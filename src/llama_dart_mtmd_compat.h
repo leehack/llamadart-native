@@ -3,6 +3,7 @@
 #include "mtmd-helper.h"
 #include "llama_dart_wrapper.h"
 
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -62,26 +63,41 @@ static inline mtmd_bitmap *llama_dart_take_bitmap_without_video(
   return result.bitmap;
 }
 
+#if LLAMADART_MTMD_HELPER_HAS_OPTIONS
+using llama_dart_bitmap_options = const mtmd_helper_init_opt *;
+
+static inline mtmd_helper_init_opt
+llama_dart_bitmap_options_value(llama_dart_bitmap_options options) {
+  return options ? *options : mtmd_helper_init_opt_default();
+}
+#else
+using llama_dart_bitmap_options = std::nullptr_t;
+#endif
+
 // v0.4.0 added helper options; retain builds against the published v0.3.0
 // headers and use upstream's defaults when the options API is available.
 static inline mtmd_bitmap *
 llama_dart_bitmap_from_buffer(mtmd_context *ctx, const unsigned char *buffer,
-                              size_t size) {
+                              size_t size,
+                              llama_dart_bitmap_options options = nullptr) {
 #if LLAMADART_MTMD_HELPER_HAS_OPTIONS
-  auto result = mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false,
-                                                 mtmd_helper_init_opt_default());
+  auto result = mtmd_helper_bitmap_init_from_buf(
+      ctx, buffer, size, false, llama_dart_bitmap_options_value(options));
 #else
+  (void)options;
   auto result = mtmd_helper_bitmap_init_from_buf(ctx, buffer, size, false);
 #endif
   return llama_dart_take_bitmap_without_video(result);
 }
 
 static inline mtmd_bitmap *
-llama_dart_bitmap_from_file(mtmd_context *ctx, const char *fname) {
+llama_dart_bitmap_from_file(mtmd_context *ctx, const char *fname,
+                            llama_dart_bitmap_options options) {
 #if LLAMADART_MTMD_HELPER_HAS_OPTIONS
-  auto result = mtmd_helper_bitmap_init_from_file(ctx, fname, false,
-                                                  mtmd_helper_init_opt_default());
+  auto result = mtmd_helper_bitmap_init_from_file(
+      ctx, fname, false, llama_dart_bitmap_options_value(options));
 #else
+  (void)options;
   auto result = mtmd_helper_bitmap_init_from_file(ctx, fname, false);
 #endif
   return llama_dart_take_bitmap_without_video(result);

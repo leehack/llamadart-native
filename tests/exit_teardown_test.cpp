@@ -3984,10 +3984,11 @@ int test_barrier_bitmap_video() {
       "YUV4MPEG2 W2 H2 F4:1 Ip A1:1 C420jpeg\nFRAME\n"
       "\x10\x10\x10\x10\x80\x80";
   constexpr size_t video_size = sizeof(video) - 1;
-  auto *decoder = mtmd_helper_video_init_from_buf(
-      ctx, video, video_size, mtmd_helper_video_init_params_default());
-  assert(decoder != nullptr);
-  mtmd_helper_video_free(decoder);
+  llama_dart_video_status status{};
+  auto *decoder = llama_dart_video_open(ctx, nullptr, video, video_size,
+                                        nullptr, &status);
+  assert(status == LLAMA_DART_VIDEO_STATUS_OK && decoder != nullptr);
+  llama_dart_video_free(decoder);
 
   assert(llama_dart_mtmd_bitmap_init_from_buf(ctx, video, video_size) == nullptr);
   assert(llama_dart_last_error() == nullptr);

@@ -16,8 +16,9 @@ absolute UTF-8 directory through `ffmpeg_dir`. `llama_dart_video_get_support`
 reports whether subprocesses are compiled in and whether each tool was located.
 The probe runs neither tool. Launch failures, including OS permission failures,
 are reported separately from missing tools. A projector also needs vision
-support. The upstream `mtmd_helper_cap.video` flag describes the built-in
-decoder, which the wrapper session does not use.
+support. Wrapper builds disable the upstream built-in decoder.
+`mtmd_helper_get_capabilities().video` is always false in these builds.
+Use `llama_dart_video_get_support` to query the wrapper's video support.
 
 The session takes one regular local file or a nonempty byte buffer. On macOS
 and Linux the wrapper copies buffer input into memory and feeds it over a
@@ -35,6 +36,21 @@ demuxers still interpret media-specific inputs, including
 `%d` patterns in image sequences. Stderr goes to the null device so output
 pressure and diagnostics that contain paths stay out of the wrapper. The
 installed decoders parse the media with the app's OS permissions.
+
+## WebP images
+
+`llama_dart_mtmd_bitmap_init_from_buf` and `llama_dart_mtmd_bitmap_init_from_file`
+recognize WebP by its RIFF/WEBP signature. On desktop they use the same
+process handling as video, including Windows private staging of the image
+bytes. The decoder reads one frame, with a single 10-second deadline across
+staging, probing and frame decoding. The probe rejects dimensions above
+16,384 pixels per side before allocating a frame. Animated WebP returns the
+first frame when the installed FFmpeg can decode it. Unavailable tools, failed decodes,
+timeouts and builds without subprocess support return `NULL`.
+
+Other image and audio formats are decoded in process. Invalid inputs and
+video return `NULL` from these constructors without starting a tool. Pass
+video to `llama_dart_video_open`.
 
 ## Call sequence
 
@@ -72,19 +88,20 @@ session observes cancellation at its next step, or releases its child at free.
 An active subprocess wait polls for cancellation every 20 ms. The call on the
 decode thread returns within 250 ms of cancellation. At process teardown it
 cleans up the child and releases its exit registry slot within 250 ms, then the
-thread parks as required by the exit guard. Teardown also frees sessions idle
-between steps. The timing budget applies to wrapper-controlled pipe waits and
-cleanup. OS scheduling, process creation, filesystem operations, and a child
+thread parks as required by the exit guard. This applies to WebP decoding as
+well. Teardown also frees sessions idle between steps. The timing budget
+applies to wrapper-controlled pipe waits and cleanup. OS scheduling, process
+creation, filesystem operations, and a child
 stuck in an uninterruptible kernel operation can extend completion. POSIX reaps
 for up to 200 ms in the guarded call and retries outstanding reaps on later
 spawns and frees. Windows assigns the suspended process to a job before
 resuming it and cancels outstanding local pipe requests during cleanup.
-Windows deletes the staged input and its directory after the last child that
-can use them exits. A short sharing-violation retry runs during cleanup.
-Later spawns and frees retry any remaining files. Windows can leave the
-staging directory in the user's temp location when the host exits with an
-open session, including on normal exit. A persistent OS cleanup failure can
-also leave the directory.
+Windows attempts to delete the staged input and its private directory after
+the last child that can use them exits. If the 20 ms deletion retry expires
+or the host exits with a session open, the input bytes and directory can remain in
+the user's temp location. Later decoder launches or session cleanup in the
+same process retry a deferred deletion. If no retry succeeds before the host
+exits, the remnants stay until the user or operating system removes them.
 
 The child inherits only standard input, output and error. Linux source
 builds require `posix_spawn_file_actions_addclosefrom_np` to enable the

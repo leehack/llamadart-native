@@ -56,7 +56,8 @@ New exports:
 All of them are calls in flight for exit teardown, like the existing
 wrappers. The two bitmap functions from a buffer and a file take upstream's
 default options and no placeholder and return the `bitmap` of upstream's
-result, which is how `llamadart` calls them.
+result, which is how `llamadart` calls them. From v1.2.0-3 the constructors use
+the [bounded WebP decoder](video_input.md#webp-images) for RIFF/WEBP input.
 
 `enum llama_dart_status { LLAMA_DART_STATUS_EXCEPTION = INT32_MIN }` is the
 value an `int32_t` status or count export returns after a caught exception.

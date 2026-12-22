@@ -46,6 +46,22 @@ struct stop_source {
   std::atomic<bool> cancelled{false};
   bool (*tearing_down)() = nullptr;
   int32_t stall_ms = 10000;
+  clock::time_point deadline = clock::time_point::max();
+
+  io_status check() const noexcept {
+    if (stopped())
+      return io_status::cancelled;
+    return clock::now() >= deadline ? io_status::stalled : io_status::ok;
+  }
+
+  io_status check_wait(clock::time_point progress) const noexcept {
+    const auto status = check();
+    if (status != io_status::ok)
+      return status;
+    return clock::now() - progress >= std::chrono::milliseconds(stall_ms)
+               ? io_status::stalled
+               : io_status::ok;
+  }
 
   bool stopped() const noexcept {
     static_assert(std::atomic<int8_t>::is_always_lock_free &&
@@ -345,11 +361,8 @@ public:
     got = 0;
     auto progress = clock::now();
     while (got < size) {
-      if (stop.stopped())
-        return io_status::cancelled;
-      if (clock::now() - progress >= std::chrono::milliseconds(stop.stall_ms)) {
-        return io_status::stalled;
-      }
+      if (const auto status = stop.check_wait(progress); status != io_status::ok)
+        return status;
       pollfd endpoints[] = {{output_.value, POLLIN, 0},
                             {input_.value, POLLOUT, 0}};
       if (poll(endpoints, 2, 20) < 0) {
@@ -707,8 +720,8 @@ public:
 
   io_status write(const unsigned char *input, size_t size,
                   const stop_source &stop) {
-    if (stop.stopped())
-      return io_status::cancelled;
+    if (const auto status = stop.check(); status != io_status::ok)
+      return status;
     reaps_ = &reap_list();
     retry_reaps(*reaps_);
     staged_permissions permissions;
@@ -721,8 +734,8 @@ public:
         std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++counter);
     std::wstring file_path;
     for (const auto &root : temporary_roots()) {
-      if (stop.stopped())
-        return io_status::cancelled;
+      if (const auto status = stop.check(); status != io_status::ok)
+        return status;
       const auto path = (root / name).lexically_normal();
       // The child opens a relative file through its working directory.
       // Some Windows loaders require a short working directory even when the
@@ -753,8 +766,8 @@ public:
       return io_status::failed;
 
     for (size_t offset = 0; offset < size;) {
-      if (stop.stopped())
-        return io_status::cancelled;
+      if (const auto status = stop.check(); status != io_status::ok)
+        return status;
       const DWORD bytes =
           static_cast<DWORD>(std::min<size_t>(size - offset, 1 << 16));
       DWORD written = 0;
@@ -783,15 +796,11 @@ public:
               return io_status::failed;
             break;
           }
-          const bool cancelled = stop.stopped();
-          if (cancelled || done != WAIT_TIMEOUT ||
-              clock::now() - progress >=
-                  std::chrono::milliseconds(stop.stall_ms)) {
+          const auto status = stop.check_wait(progress);
+          if (status != io_status::ok || done != WAIT_TIMEOUT) {
             CancelIoEx(file.value, &request);
             GetOverlappedResult(file.value, &request, &written, TRUE);
-            return cancelled              ? io_status::cancelled
-                   : done == WAIT_TIMEOUT ? io_status::stalled
-                                          : io_status::failed;
+            return status != io_status::ok ? status : io_status::failed;
           }
         }
       }
@@ -803,7 +812,7 @@ public:
         stage_write_hooks->after_chunk(offset, stage_write_hooks->data);
 #endif
     }
-    return stop.stopped() ? io_status::cancelled : io_status::ok;
+    return stop.check();
   }
 
 private:
@@ -898,11 +907,8 @@ public:
     got = 0;
     auto progress = clock::now();
     while (got < size) {
-      if (stop.stopped())
-        return io_status::cancelled;
-      if (clock::now() - progress >= std::chrono::milliseconds(stop.stall_ms)) {
-        return io_status::stalled;
-      }
+      if (const auto status = stop.check_wait(progress); status != io_status::ok)
+        return status;
       DWORD count = 0;
       const DWORD result = output_.transfer(
           data + got, static_cast<DWORD>(std::min<size_t>(size - got, 65536)),

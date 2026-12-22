@@ -102,6 +102,8 @@ set(LLAMA_BUILD_COMMON ON CACHE BOOL "Build llama.cpp common library" FORCE)
 # Let llama.cpp add mtmd from its own directory scope so its version variables
 # resolve before CMake assigns the shared-library VERSION and SOVERSION.
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "Build llama.cpp mtmd library" FORCE)
+# The built-in decoder takes precedence over the custom hook for WebP.
+set(MTMD_VIDEO OFF CACHE BOOL "Use only the wrapper's bounded decoder" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Build llama.cpp tests" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Build llama.cpp examples" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Build llama.cpp server" FORCE)
@@ -883,15 +885,13 @@ if (LLAMADART_BUILD_TESTS)
     endforeach()
     llamadart_add_backend_test(llamadart_exit_teardown_late-static
         llamadart_exit_teardown_test late-static)
-    if (MTMD_VIDEO)
-        find_program(LLAMADART_TEST_FFMPEG ffmpeg)
-        find_program(LLAMADART_TEST_FFPROBE ffprobe)
-        if (LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
-            llamadart_add_backend_test(llamadart_exit_teardown_barrier-bitmap-video
-                llamadart_exit_teardown_test barrier-bitmap-video)
-            set_tests_properties(llamadart_exit_teardown_barrier-bitmap-video
-                PROPERTIES TIMEOUT 30)
-        endif()
+    find_program(LLAMADART_TEST_FFMPEG ffmpeg)
+    find_program(LLAMADART_TEST_FFPROBE ffprobe)
+    if (LLAMADART_VIDEO_SUBPROCESS AND LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
+        llamadart_add_backend_test(llamadart_exit_teardown_barrier-bitmap-video
+            llamadart_exit_teardown_test barrier-bitmap-video)
+        set_tests_properties(llamadart_exit_teardown_barrier-bitmap-video
+            PROPERTIES TIMEOUT 30)
     endif()
     # A grammar sampler needs a vocabulary, which loads without a backend, so
     # this scenario runs on every platform. The test writes the model.
@@ -902,12 +902,12 @@ if (LLAMADART_BUILD_TESTS)
             "${exit_teardown_vocabulary_model}")
     set_tests_properties(llamadart_exit_teardown_make-vocabulary-model
         PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_vocabulary_model)
+    foreach(tool ffmpeg ffprobe)
+        add_executable(llamadart_fake_${tool} tests/fake_ffmpeg.c)
+        set_target_properties(llamadart_fake_${tool} PROPERTIES
+            OUTPUT_NAME "${tool}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/video-fake")
+    endforeach()
     if (LLAMADART_VIDEO_SUBPROCESS)
-        foreach(tool ffmpeg ffprobe)
-            add_executable(llamadart_fake_${tool} tests/fake_ffmpeg.c)
-            set_target_properties(llamadart_fake_${tool} PROPERTIES
-                OUTPUT_NAME "${tool}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/video-fake")
-        endforeach()
         add_executable(llamadart_video_process_test tests/video_process_test.cpp)
         target_include_directories(llamadart_video_process_test PRIVATE src)
         target_compile_definitions(llamadart_video_process_test PRIVATE
@@ -931,13 +931,15 @@ if (LLAMADART_BUILD_TESTS)
             set_tests_properties(llamadart_video_process_${scenario} PROPERTIES TIMEOUT 30)
         endforeach()
 
-        add_executable(llamadart_video_api_test tests/video_api_test.cpp)
+        # Keep the upstream decoder available as a parity reference in this test.
+        add_executable(llamadart_video_api_test tests/video_api_test.cpp
+            third_party/llama.cpp/tools/mtmd/mtmd-helper-video-ffmpeg.cpp)
         target_include_directories(llamadart_video_api_test PRIVATE
             src third_party/llama.cpp/tools/mtmd)
         target_compile_definitions(llamadart_video_api_test PRIVATE
-            LLAMADART_VIDEO_SUBPROCESS=1 LLAMADART_TESTING=1
-            LLAMADART_TEST_BUILTIN_VIDEO=$<BOOL:${MTMD_VIDEO}>)
-        target_link_libraries(llamadart_video_api_test PRIVATE llamadart_lib Threads::Threads)
+            LLAMADART_VIDEO_SUBPROCESS=1 LLAMADART_TESTING=1 MTMD_VIDEO)
+        target_link_libraries(llamadart_video_api_test PRIVATE
+            llamadart_lib Threads::Threads vendor::sheredom)
         if (WIN32)
             target_link_libraries(llamadart_video_api_test PRIVATE advapi32)
         endif()
@@ -948,13 +950,9 @@ if (LLAMADART_BUILD_TESTS)
         endif()
         add_dependencies(llamadart_video_api_test llamadart_fake_ffmpeg
             llamadart_fake_ffprobe llamadart_exit_teardown_test)
-        find_program(LLAMADART_TEST_FFMPEG ffmpeg)
-        find_program(LLAMADART_TEST_FFPROBE ffprobe)
         set(video_api_scenarios api_audio api_audio_cancel api_cancel_open api_cancel_step
-            api_limits api_partial_frame api_locale api_probe_crlf api_open_guards api_bitmap_guards api_audio_cap)
-        if (MTMD_VIDEO)
-            list(APPEND video_api_scenarios api_argv_parity)
-        endif()
+            api_limits api_partial_frame api_locale api_probe_crlf api_open_guards api_bitmap_guards
+            api_audio_cap api_argv_parity)
         if (LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
             if (WIN32)
                 add_test(NAME llamadart_video_process_buffer_real
@@ -969,11 +967,28 @@ if (LLAMADART_BUILD_TESTS)
                 COMMAND llamadart_exit_teardown_test make-video-vocabulary-model "${video_tokenize_model}")
             set_tests_properties(llamadart_video_make-vocabulary-model PROPERTIES
                 FIXTURES_SETUP llamadart_video_vocabulary_model TIMEOUT 30)
-            list(APPEND video_api_scenarios api_buffer_real api_tokenize process_path_forms)
-            if (MTMD_VIDEO)
-                list(APPEND video_api_scenarios api_parity)
-            endif()
+            list(APPEND video_api_scenarios api_buffer_real api_tokenize process_path_forms api_parity)
         endif()
+        set(webp_scenarios webp_missing webp_non_image webp_one_frame
+            webp_probe_stall webp_frame_stall webp_total_deadline
+            webp_probe_teardown webp_frame_teardown webp_dimensions webp_final_deadline)
+        if (WIN32)
+            list(APPEND webp_scenarios webp_stage_retry)
+        else()
+            list(APPEND webp_scenarios bitmap_fifo_exit)
+        endif()
+        if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            list(APPEND webp_scenarios webp_exit)
+        endif()
+        if (LLAMADART_TEST_FFMPEG AND LLAMADART_TEST_FFPROBE)
+            list(APPEND webp_scenarios webp_real)
+        endif()
+        foreach(scenario IN LISTS webp_scenarios)
+            llamadart_add_backend_test(llamadart_video_${scenario} llamadart_video_api_test
+                ${scenario} "${CMAKE_CURRENT_BINARY_DIR}/video-tests/${scenario}"
+                $<TARGET_FILE_DIR:llamadart_fake_ffmpeg> unused)
+            set_tests_properties(llamadart_video_${scenario} PROPERTIES TIMEOUT 17)
+        endforeach()
         set(video_exit_scenarios video-step video-idle)
         if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             list(APPEND video_exit_scenarios video-exit)
@@ -1005,7 +1020,11 @@ if (LLAMADART_BUILD_TESTS)
         add_executable(llamadart_video_unsupported_test tests/video_unsupported_test.cpp)
         target_link_libraries(llamadart_video_unsupported_test PRIVATE llamadart_lib)
         target_include_directories(llamadart_video_unsupported_test PRIVATE src)
-        add_test(NAME llamadart_video_process_unsupported COMMAND llamadart_video_unsupported_test)
+        add_dependencies(llamadart_video_unsupported_test llamadart_fake_ffmpeg llamadart_fake_ffprobe)
+        add_test(NAME llamadart_video_process_unsupported
+            COMMAND llamadart_video_unsupported_test
+                "${CMAKE_CURRENT_BINARY_DIR}/video-tests/unsupported"
+                $<TARGET_FILE_DIR:llamadart_fake_ffmpeg>)
         add_custom_target(llamadart_video_tests DEPENDS llamadart_video_unsupported_test)
     endif()
     llamadart_add_backend_test(llamadart_asr_stream_mrope_refusal
