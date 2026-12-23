@@ -16,13 +16,19 @@
 #include <unistd.h>
 #endif
 
-static void stall(void) {
+static void delay(unsigned seconds) {
 #ifdef _WIN32
-  Sleep(40000);
+  Sleep(seconds * 1000);
 #else
-  signal(SIGTERM, SIG_IGN);
-  sleep(40);
+  sleep(seconds);
 #endif
+}
+
+static void stall(void) {
+#ifndef _WIN32
+  signal(SIGTERM, SIG_IGN);
+#endif
+  delay(40);
 }
 
 static void log_argv(int argc, char **argv) {
@@ -62,6 +68,22 @@ int main(int argc, char **argv) {
   const int is_probe = strstr(argv[0], "ffprobe") != NULL;
   log_argv(argc, argv);
   if (is_probe) {
+    if (strcmp(mode, "probe-invalid") == 0)
+      return 1;
+    if (strcmp(mode, "webp-wide") == 0 ||
+        strcmp(mode, "webp-huge") == 0 ||
+        strcmp(mode, "webp-aspect") == 0) {
+      if (strcmp(mode, "webp-wide") == 0)
+        puts("width=16385\nheight=1");
+      else if (strcmp(mode, "webp-huge") == 0)
+        puts("width=1000000\nheight=1000000");
+      else
+        puts("width=16384\nheight=1\nsample_aspect_ratio=2:1");
+      puts("version=7.1\nr_frame_rate=1/1");
+      return 0;
+    }
+    if (strcmp(mode, "webp-slow") == 0)
+      delay(6);
     if (strcmp(mode, "probe-stall") == 0) {
       write_pid((int)getpid());
       stall();
@@ -154,6 +176,12 @@ int main(int argc, char **argv) {
   }
 #endif
   write_pid((int)getpid());
+  if (strcmp(mode, "frame-stall") == 0) {
+    stall();
+    return 0;
+  }
+  if (strcmp(mode, "webp-slow") == 0)
+    delay(6);
   for (int i = 0; i + 1 < argc; ++i) {
     if (strcmp(argv[i], "-f") == 0 && strcmp(argv[i + 1], "f32le") == 0) {
       if (strcmp(mode, "audio-stall") == 0) {

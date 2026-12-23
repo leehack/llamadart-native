@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -46,6 +47,22 @@ struct stop_source {
   std::atomic<bool> cancelled{false};
   bool (*tearing_down)() = nullptr;
   int32_t stall_ms = 10000;
+  clock::time_point deadline = clock::time_point::max();
+
+  io_status check() const noexcept {
+    if (stopped())
+      return io_status::cancelled;
+    return clock::now() >= deadline ? io_status::stalled : io_status::ok;
+  }
+
+  io_status check_wait(clock::time_point progress) const noexcept {
+    const auto status = check();
+    if (status != io_status::ok)
+      return status;
+    return clock::now() - progress >= std::chrono::milliseconds(stall_ms)
+               ? io_status::stalled
+               : io_status::ok;
+  }
 
   bool stopped() const noexcept {
     static_assert(std::atomic<int8_t>::is_always_lock_free &&
@@ -345,11 +362,8 @@ public:
     got = 0;
     auto progress = clock::now();
     while (got < size) {
-      if (stop.stopped())
-        return io_status::cancelled;
-      if (clock::now() - progress >= std::chrono::milliseconds(stop.stall_ms)) {
-        return io_status::stalled;
-      }
+      if (const auto status = stop.check_wait(progress); status != io_status::ok)
+        return status;
       pollfd endpoints[] = {{output_.value, POLLIN, 0},
                             {input_.value, POLLOUT, 0}};
       if (poll(endpoints, 2, 20) < 0) {
@@ -517,6 +531,11 @@ struct pipe_endpoint {
 
 class staged_media;
 
+struct staging_cleanup_error {
+  const char *operation = nullptr;
+  DWORD code = ERROR_SUCCESS;
+};
+
 struct windows_cleanup {
   handle process;
   std::shared_ptr<staged_media> media;
@@ -531,17 +550,24 @@ struct windows_cleanup {
       child_reaped();
     }
     media.reset();
+    return remove_staging().code == ERROR_SUCCESS;
+  }
+
+  staging_cleanup_error remove_staging() noexcept {
     if (!file.empty()) {
       if (!DeleteFileW(file.c_str())) {
         const auto error = GetLastError();
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
-          return false;
+          return {"DeleteFileW", error};
       }
       file.clear();
     }
-    return directory.empty() || RemoveDirectoryW(directory.c_str()) ||
-           GetLastError() == ERROR_PATH_NOT_FOUND ||
-           GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (!directory.empty() && !RemoveDirectoryW(directory.c_str())) {
+      const auto error = GetLastError();
+      if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+        return {"RemoveDirectoryW", error};
+    }
+    return {};
   }
 };
 
@@ -682,33 +708,39 @@ struct stage_write_test_hooks {
 inline thread_local const stage_write_test_hooks *stage_write_hooks = nullptr;
 #endif
 
+inline void wait_for_staging_retry(const handle &timer,
+                                   clock::time_point until) noexcept {
+  const auto delay = until - clock::now();
+  if (delay <= 0ns)
+    return;
+  if (timer) {
+    using timer_ticks = std::chrono::duration<int64_t, std::ratio<1, 10000000>>;
+    LARGE_INTEGER due{};
+    due.QuadPart = -std::chrono::ceil<timer_ticks>(delay).count();
+    const auto timeout = static_cast<DWORD>(
+        std::chrono::ceil<std::chrono::milliseconds>(delay).count());
+    if (SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE) &&
+        WaitForSingleObject(timer.value, timeout) == WAIT_OBJECT_0)
+      return;
+  }
+  // Older Windows versions may reject the high-resolution flag. Yield in
+  // short intervals rather than depending on the system timer tick.
+  while (clock::now() < until)
+    SwitchToThread();
+}
+
 class staged_media {
 public:
-  ~staged_media() {
-    if (entry_ && !entry_->complete())
-      defer_cleanup(*reaps_, std::move(entry_));
-  }
+  ~staged_media() { cleanup(0ms); }
 
-  void close() noexcept {
-    if (!entry_)
-      return;
-    const auto deadline = clock::now() + 20ms;
-    do {
-      if (entry_->complete()) {
-        entry_.reset();
-        return;
-      }
-      Sleep(1);
-    } while (clock::now() < deadline);
-    defer_cleanup(*reaps_, std::move(entry_));
-  }
+  void close() noexcept { cleanup(20ms); }
 
   const std::wstring &directory() const noexcept { return directory_; }
 
   io_status write(const unsigned char *input, size_t size,
                   const stop_source &stop) {
-    if (stop.stopped())
-      return io_status::cancelled;
+    if (const auto status = stop.check(); status != io_status::ok)
+      return status;
     reaps_ = &reap_list();
     retry_reaps(*reaps_);
     staged_permissions permissions;
@@ -721,8 +753,8 @@ public:
         std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++counter);
     std::wstring file_path;
     for (const auto &root : temporary_roots()) {
-      if (stop.stopped())
-        return io_status::cancelled;
+      if (const auto status = stop.check(); status != io_status::ok)
+        return status;
       const auto path = (root / name).lexically_normal();
       // The child opens a relative file through its working directory.
       // Some Windows loaders require a short working directory even when the
@@ -753,8 +785,8 @@ public:
       return io_status::failed;
 
     for (size_t offset = 0; offset < size;) {
-      if (stop.stopped())
-        return io_status::cancelled;
+      if (const auto status = stop.check(); status != io_status::ok)
+        return status;
       const DWORD bytes =
           static_cast<DWORD>(std::min<size_t>(size - offset, 1 << 16));
       DWORD written = 0;
@@ -783,15 +815,11 @@ public:
               return io_status::failed;
             break;
           }
-          const bool cancelled = stop.stopped();
-          if (cancelled || done != WAIT_TIMEOUT ||
-              clock::now() - progress >=
-                  std::chrono::milliseconds(stop.stall_ms)) {
+          const auto status = stop.check_wait(progress);
+          if (status != io_status::ok || done != WAIT_TIMEOUT) {
             CancelIoEx(file.value, &request);
             GetOverlappedResult(file.value, &request, &written, TRUE);
-            return cancelled              ? io_status::cancelled
-                   : done == WAIT_TIMEOUT ? io_status::stalled
-                                          : io_status::failed;
+            return status != io_status::ok ? status : io_status::failed;
           }
         }
       }
@@ -803,10 +831,50 @@ public:
         stage_write_hooks->after_chunk(offset, stage_write_hooks->data);
 #endif
     }
-    return stop.stopped() ? io_status::cancelled : io_status::ok;
+    return stop.check();
   }
 
 private:
+  void cleanup(std::chrono::milliseconds budget) noexcept {
+    if (!entry_)
+      return;
+    const auto start = clock::now();
+    const auto deadline = start + budget;
+#if defined(LLAMADART_TESTING)
+    unsigned attempts = 1;
+#endif
+    auto error = entry_->remove_staging();
+    if (error.code != ERROR_SUCCESS && clock::now() < deadline) {
+      handle timer;
+      // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is absent from some SDK headers.
+      constexpr DWORD high_resolution_timer = 0x00000002;
+      timer.reset(CreateWaitableTimerExW(nullptr, nullptr, high_resolution_timer,
+                                        TIMER_MODIFY_STATE | SYNCHRONIZE));
+      do {
+        wait_for_staging_retry(timer, std::min(deadline, clock::now() + 1ms));
+        // Always try once after waking, even if scheduling crossed the deadline.
+        error = entry_->remove_staging();
+#if defined(LLAMADART_TESTING)
+        ++attempts;
+#endif
+      } while (error.code != ERROR_SUCCESS && clock::now() < deadline);
+    }
+    if (error.code == ERROR_SUCCESS) {
+      entry_.reset();
+      return;
+    }
+#if defined(LLAMADART_TESTING)
+    const double elapsed =
+        std::chrono::duration<double, std::milli>(clock::now() - start).count();
+    std::fprintf(stderr,
+                 "llamadart: Windows staging cleanup deferred after %u attempts "
+                 "in %.2f ms (%s error %lu)\n",
+                 attempts, elapsed, error.operation,
+                 static_cast<unsigned long>(error.code));
+#endif
+    defer_cleanup(*reaps_, std::move(entry_));
+  }
+
   std::unique_ptr<windows_cleanup> entry_;
   std::wstring directory_;
   pending_reaps *reaps_ = nullptr;
@@ -898,11 +966,8 @@ public:
     got = 0;
     auto progress = clock::now();
     while (got < size) {
-      if (stop.stopped())
-        return io_status::cancelled;
-      if (clock::now() - progress >= std::chrono::milliseconds(stop.stall_ms)) {
-        return io_status::stalled;
-      }
+      if (const auto status = stop.check_wait(progress); status != io_status::ok)
+        return status;
       DWORD count = 0;
       const DWORD result = output_.transfer(
           data + got, static_cast<DWORD>(std::min<size_t>(size - got, 65536)),

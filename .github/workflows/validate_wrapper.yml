@@ -303,7 +303,10 @@ jobs:
           $wrapperDir = (Resolve-Path build/wa64/Release).Path
           $upstreamDir = (Resolve-Path build/wa64/bin/Release).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wa64 -C Release --timeout 120 --verbose --output-on-failure
+          ctest --test-dir build/wa64 -C Release --timeout 120 --verbose --output-on-failure -E '^llamadart_video_webp_stage_retry$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/wa64 -C Release -R '^llamadart_video_webp_stage_retry$' --no-tests=error --repeat until-fail:2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-arm64-vulkan:
     needs: changes
@@ -812,7 +815,10 @@ jobs:
           $wrapperDir = (Resolve-Path build/wx64).Path
           $upstreamDir = (Resolve-Path build/wx64/bin).Path
           $env:PATH = "$wrapperDir;$upstreamDir;$env:PATH"
-          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|auto_fa_kv_layout|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|video|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure
+          ctest --test-dir build/wx64 -R "owner_api|owner_reentrant|file_sha256|model_fd|barrier|grammar_top_k_p|build_identity|openvino|upstream_abi|cancel_flag|vocabulary|reasoning-budget|vulkan_device_info|device_memory|fit_api|auto_fa_kv_layout|tts_api|tts_types|asr_stream|tts_stream|image_token_limit|control_vector|load_path_log|video|f16_dot_accumulation|vocab_eog" --timeout 120 --output-on-failure -E '^llamadart_video_webp_stage_retry$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/wx64 -R '^llamadart_video_webp_stage_retry$' --no-tests=error --repeat until-fail:2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate wrapper exports
         shell: pwsh
         run: |

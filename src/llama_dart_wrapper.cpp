@@ -62,6 +62,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <new>
 #include <random>
 #include <stdexcept>
@@ -1814,6 +1815,91 @@ static void llama_dart_owner_release_impl(void *token, bool pending_only) {
       registry.idle.notify_all();
     }
   }
+}
+
+#if LLAMADART_VIDEO_SUBPROCESS
+static bool llama_dart_video_webp(const unsigned char *data, size_t len) {
+  return len >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
+         std::memcmp(data + 8, "WEBP", 4) == 0;
+}
+
+static bool llama_dart_video_exit_requested() {
+  return llama_dart_exit_state().torn_down.load(std::memory_order_relaxed);
+}
+
+struct llama_dart_webp_decoder {
+  // Destroy the decoder and its input before releasing the creating slot.
+  std::optional<llama_dart_exit_creating_call> call;
+  llama_dart_video_internal::decoder_state decoder;
+};
+
+#if defined(LLAMADART_TESTING)
+static thread_local void (*llama_dart_webp_ready_hook)(const mtmd_bitmap *,
+                                                       void *) = nullptr;
+static thread_local void *llama_dart_webp_ready_data = nullptr;
+#endif
+
+static void *llama_dart_webp_open(
+    void *opaque, const char *, const unsigned char *buf, size_t len,
+    mtmd_helper_video_stream_info *info) noexcept {
+  if (!llama_dart_video_webp(buf, len))
+    return nullptr;
+  using namespace llama_dart_video_internal;
+  auto &webp = *static_cast<llama_dart_webp_decoder *>(opaque);
+  auto &state = webp.decoder;
+  state.still_image = true;
+  state.stop.deadline = clock::now() + 10s;
+  try {
+    state.ffmpeg_bin = resolve_tool("ffmpeg");
+    state.ffprobe_bin = resolve_tool("ffprobe");
+    if (state.ffmpeg_bin.empty() || state.ffprobe_bin.empty())
+      return nullptr;
+    webp.call.emplace();
+    llama_dart_exit_arm();
+    // Use the bytes the helper inspected and hashed for both entry points.
+    if (!decoder_open(&state, nullptr, buf, len, info))
+      return nullptr;
+    constexpr uint32_t max_webp_dimension = 16384;
+    if (std::max({info->stored_width, info->stored_height, info->width,
+                  info->height}) > max_webp_dimension)
+      return nullptr;
+    return &state;
+  } catch (...) {
+    return nullptr;
+  }
+}
+#endif
+
+template <typename Load>
+static mtmd_bitmap *llama_dart_load_bitmap(Load load) {
+  llama_dart_exit_call call;
+#if LLAMADART_VIDEO_SUBPROCESS
+  using namespace llama_dart_video_internal;
+  llama_dart_webp_decoder webp;
+  auto &state = webp.decoder;
+  state.stop.tearing_down = llama_dart_video_exit_requested;
+  auto decoder = make_decoder(&state);
+  decoder.open = llama_dart_webp_open;
+  decoder.user_data = &webp;
+  auto options = mtmd_helper_init_opt_default();
+  options.video_params.decoder = &decoder;
+  std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(
+      load(&options), mtmd_bitmap_free);
+  if (webp.call) {
+#if defined(LLAMADART_TESTING)
+    if (llama_dart_webp_ready_hook)
+      llama_dart_webp_ready_hook(bitmap.get(), llama_dart_webp_ready_data);
+#endif
+    if (!bitmap)
+      return nullptr;
+    state.close();
+    if (state.stop.check() != io_status::ok)
+      return nullptr;
+  }
+  return bitmap.release();
+#else
+  return load(nullptr);
+#endif
 }
 
 extern "C" {
@@ -3581,8 +3667,9 @@ LLAMADART_API struct mtmd_bitmap *
 llama_dart_mtmd_bitmap_init_from_buf(struct mtmd_context *ctx,
                                      const unsigned char *buf, size_t len) {
   return llama_dart_barrier<mtmd_bitmap *>(nullptr, [ctx, buf, len] {
-    llama_dart_exit_call call;
-    return llama_dart_bitmap_from_buffer(ctx, buf, len);
+    return llama_dart_load_bitmap([&](llama_dart_bitmap_options options) {
+      return llama_dart_bitmap_from_buffer(ctx, buf, len, options);
+    });
   });
 }
 
@@ -3590,9 +3677,10 @@ LLAMADART_API struct mtmd_bitmap *
 llama_dart_mtmd_bitmap_init_from_file(struct mtmd_context *ctx,
                                       const char *fname) {
   return llama_dart_barrier<mtmd_bitmap *>(nullptr, [ctx, fname] {
-    llama_dart_exit_call call;
-    const llama_dart_log_path log_path(fname);
-    return llama_dart_bitmap_from_file(ctx, fname);
+    return llama_dart_load_bitmap([&](llama_dart_bitmap_options options) {
+      const llama_dart_log_path log_path(fname);
+      return llama_dart_bitmap_from_file(ctx, fname, options);
+    });
   });
 }
 
@@ -6208,11 +6296,6 @@ static void llama_dart_video_free_object(void *object) {
   }
 }
 
-static bool llama_dart_video_webp(const unsigned char *data, size_t len) {
-  return len >= 12 && std::memcmp(data, "RIFF", 4) == 0 &&
-         std::memcmp(data + 8, "WEBP", 4) == 0;
-}
-
 static llama_dart_video_status llama_dart_video_inspect_path(const char *path) {
   const auto file = std::filesystem::u8path(path);
   unsigned char signature[12];
@@ -6250,8 +6333,7 @@ static llama_dart_video_status
 llama_dart_video_finish(llama_dart_video &video, llama_dart_video_status status,
                         const char *message = nullptr) {
   video.helper.reset();
-  video.decoder.frames.close();
-  video.decoder.release_input();
+  video.decoder.close();
   std::vector<float>().swap(video.decoder.pcm);
   video.state = status;
   video.error = message;
@@ -6323,10 +6405,7 @@ llama_dart_video_open(mtmd_context *ctx, const char *path,
         decoder.no_pixel_aspect = params->no_pixel_aspect;
         decoder.stop.flag = params->cancel_flag;
         decoder.stop.stall_ms = params->stall_timeout_ms;
-        decoder.stop.tearing_down = [] {
-          return llama_dart_exit_state().torn_down.load(
-              std::memory_order_relaxed);
-        };
+        decoder.stop.tearing_down = llama_dart_video_exit_requested;
         if (params->max_frames)
           decoder.frame_limit = params->max_frames;
         if (params->max_decoded_bytes) {
@@ -6588,6 +6667,20 @@ LLAMADART_API void llama_dart_video_free(llama_dart_video *video) {
 }
 
 #if defined(LLAMADART_TESTING)
+#if LLAMADART_VIDEO_SUBPROCESS
+LLAMADART_API void llama_dart_test_set_webp_ready_hook(
+    void (*hook)(const mtmd_bitmap *, void *), void *data) {
+  llama_dart_webp_ready_hook = hook;
+  llama_dart_webp_ready_data = data;
+}
+
+#if defined(__APPLE__)
+LLAMADART_API bool llama_dart_test_webp_exit_armed() {
+  return llama_dart_exit_state().armed.load();
+}
+#endif
+#endif
+
 LLAMADART_API int llama_dart_test_video_live_children() {
   return llama_dart_video_internal::live_children.load();
 }

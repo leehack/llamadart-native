@@ -90,8 +90,16 @@ struct decoder_state {
   const mtmd_context *context = nullptr;
   float target_fps = 4;
   bool no_pixel_aspect = false;
+  bool still_image = false;
   size_t byte_limit = SIZE_MAX;
   int32_t frame_limit = INT32_MAX;
+
+  ~decoder_state() { close(); }
+
+  void close() noexcept {
+    frames.close();
+    release_input();
+  }
 
   bool uses_pipe() const {
 #ifdef _WIN32
@@ -101,7 +109,7 @@ struct decoder_state {
 #endif
   }
 
-  void release_input() {
+  void release_input() noexcept {
 #ifdef _WIN32
     if (media && media.use_count() == 1)
       media->close();
@@ -117,8 +125,8 @@ struct decoder_state {
 
   video_status launch(child_process &child,
                       const std::vector<std::string> &argv) {
-    if (stop.stopped())
-      return LLAMA_DART_VIDEO_STATUS_CANCELLED;
+    if (const auto status = stop.check(); status != io_status::ok)
+      return decode_status(status);
 #ifdef _WIN32
     const bool spawned = child.spawn(argv, media);
 #else
@@ -302,6 +310,8 @@ struct decoder_state {
     if (fps <= 0.0f)
       argv.insert(argv.end(),
                   {has_fps_mode ? "-fps_mode" : "-vsync", "passthrough"});
+    if (still_image)
+      argv.insert(argv.end(), {"-frames:v", "1"});
     argv.insert(argv.end(), {"-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
                              "-loglevel", "error"});
     frame_command = std::move(argv);
@@ -348,7 +358,7 @@ inline void *decoder_open(void *opaque, const char *path,
 #else
       // Chunk the copy so cancel can interrupt a large compressed input.
       state.input.reserve(len);
-      while (len != 0 && !state.stop.stopped()) {
+      while (len != 0 && state.stop.check() == io_status::ok) {
         const size_t size = std::min<size_t>(len, 1 << 20);
         state.input.insert(state.input.end(), buf, buf + size);
         len -= size;

@@ -1157,8 +1157,10 @@ LLAMADART_API int32_t llama_dart_set_control_vectors(
 // The mtmd constructors of an audio or image input, which allocate what they
 // decode. Each returns the bitmap, or NULL for unsupported or undecodable
 // input or after a caught exception. Free it with mtmd_bitmap_free.
-// The buffer and file constructors use upstream's default options, decode
-// without a placeholder, and reject lazy video results.
+// The buffer and file constructors decode WebP through desktop FFmpeg with
+// a 10 s deadline across probe and first frame. Exit teardown cancels the
+// decoder. Other inputs use in-process image and audio decoding. For video,
+// use llama_dart_video_open.
 LLAMADART_API struct mtmd_bitmap * llama_dart_mtmd_bitmap_init_from_audio(
     size_t n_samples,
     const float * data);
