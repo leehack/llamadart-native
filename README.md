@@ -327,8 +327,8 @@ buffer is still allocated. A Flutter macOS quit calls C `exit` without shutting
 the Dart isolates down, and a hot restart drops them without running their
 finalizers, so the caller cannot free its models in time.
 
-`libllamadart` therefore tracks live objects in a registry and frees what is
-left of it at exit:
+`libllamadart` therefore tracks live objects in a registry for Apple exit
+and explicit teardown:
 
 - `llama_dart_model_load_from_file`, `llama_dart_init_from_model` and
   `llama_dart_mtmd_init_from_file` create a tracked object. So do the TTS,
@@ -363,19 +363,21 @@ left of it at exit:
   switched to the tracked functions keeps its previous exit behavior.
 
 On Linux, Android excepted, owned bundle statics are retained until the
-process is gone (`src/llama_dart_static_destructors.c`). C `exit` runs no
-wrapper teardown or forced termination: earlier host callbacks, dependency
-destructors and normal libc stream flushing proceed. `-z nodelete` keeps
-held native objects and finalizer callbacks valid across `dlclose`.
+process is gone (`src/llama_dart_static_destructors.c`). Once the wrapper
+has armed for a discovered GPU, C `exit` waits for guarded work for up to
+5 s by default plus 250 ms of settling. It refuses new guarded GPU work
+during the wait and preserves host callbacks, exit status and libc stream
+flushing. Explicitly CPU-only evaluations are excluded from the wait.
+The default device list can still use GPU driver memory with zero layers
+offloaded. `-z nodelete` keeps held native objects and finalizer callbacks
+valid across `dlclose`.
 
 Before C exit, the host must stop and join workers and shut down its Dart
 isolates or Flutter engine. Await their exit and native finalizers; a kill
 request alone is insufficient. Direct C exit with live Dart isolates can
 abort the VM even without llama.cpp ([#977](https://github.com/leehack/llamadart/issues/977)).
-Owned static retention does not protect GPU-driver or BLAS destructors.
-
-[`docs/v060_2_wrapper_rebuild.md`](docs/v060_2_wrapper_rebuild.md) describes
-the host protocol, preservation regression tests and remaining qualification.
+See [Linux GPU exit](docs/v120_4_wrapper_rebuild.md) for the wait,
+coverage limits and hardware qualification.
 
 On other platforms nothing runs at exit. `llama_dart_exit_teardown` runs
 teardown on request on every platform, frees included, and must be followed

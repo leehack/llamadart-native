@@ -202,12 +202,11 @@ The shared retention shim compiles without IPO so a GCC C compiler can supply
 a native object to the LLVM linker used by HIP; GCC LTO bytecode is not a
 portable object format across those toolchains.
 
-C exit registers no automatic Linux wrapper teardown or exit handler. It does
-not set a late-call refusal state, flush streams early, wait, free live objects
-or call `_exit`. Normal host callbacks, dependency destructors and libc stdio
-flushing run in their normal order. An earlier native-host callback can still
-join a worker and free its tracked objects; the wrapper does not park that
-worker merely because libc exit began.
+From `v0.6.0-2`, C exit preserved host callbacks, dependency destructors and
+libc stdio flushing without an automatic wrapper handler. The
+[Linux GPU wait](v120_4_wrapper_rebuild.md) adds a bounded wait and refusal
+for new guarded GPU work. Hosts still own live objects and can join workers
+from an earlier callback.
 
 Apple automatic teardown and explicit `llama_dart_exit_teardown` are unchanged.
 Do not invoke explicit teardown before joining workers: it parks later guarded

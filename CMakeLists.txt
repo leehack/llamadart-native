@@ -1141,6 +1141,8 @@ if (LLAMADART_BUILD_TESTS)
         "GGUF model for the exit teardown tests instead of the generated one")
     set(LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ "" CACHE FILEPATH
         "GGUF multimodal projector of that model for the mtmd exit teardown tests")
+    set(LLAMADART_EXIT_TEARDOWN_GPU_MODULE "" CACHE FILEPATH
+        "Linux Vulkan or CUDA module for the hardware exit teardown tests")
     if (GGML_BACKEND_DL)
         target_compile_definitions(llamadart_exit_teardown_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
@@ -1257,8 +1259,62 @@ if (LLAMADART_BUILD_TESTS)
                 add_test(NAME llamadart_exit_teardown_${scenario}
                     COMMAND llamadart_exit_teardown_test ${scenario})
             endforeach()
-            set_tests_properties(llamadart_exit_teardown_exit-status
-                PROPERTIES TIMEOUT 10)
+            set_tests_properties(llamadart_exit_teardown_exit-status PROPERTIES TIMEOUT 10)
+            include(CheckCXXSymbolExists)
+            check_cxx_symbol_exists(__GLIBC__ "features.h" LLAMADART_TEST_GLIBC)
+            if (LLAMADART_TEST_GLIBC)
+                add_library(llamadart_exit_test_module MODULE tests/exit_test_module.c)
+                target_link_libraries(llamadart_exit_teardown_test PRIVATE ${CMAKE_DL_LIBS})
+                foreach(scenario exit-gpu-registers-after-create exit-gpu-wait-is-bounded
+                        exit-gpu-own-call exit-gpu-settle exit-gpu-free-during-settle
+                        exit-gpu-fork-child
+                        exit-no-gpu-not-armed)
+                    add_test(NAME llamadart_exit_teardown_${scenario}
+                        COMMAND llamadart_exit_teardown_test ${scenario})
+                    set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES TIMEOUT 10)
+                endforeach()
+                foreach(scenario exit-gpu-waits-for-call exit-gpu-first-use-after-cpu-evaluations
+                        exit-gpu-first-use-gpu-first exit-gpu-first-use-second-context
+                        exit-gpu-later-first-use exit-gpu-registers-after-library-load
+                        exit-gpu-registers-after-interval exit-gpu-registration-bound
+                        exit-gpu-default-devices-waits exit-gpu-cpu-only-not-delayed
+                        exit-gpu-cpu-only-under-plain exit-gpu-nested-under-cpu-only-waits
+                        exit-gpu-nested-under-cpu-only-refused
+                        exit-gpu-host-join)
+                    add_test(NAME llamadart_exit_teardown_${scenario}
+                        COMMAND llamadart_exit_teardown_test ${scenario}
+                            "${exit_teardown_synthetic_model}"
+                            "$<TARGET_FILE:llamadart_exit_test_module>")
+                    set_tests_properties(llamadart_exit_teardown_${scenario}
+                        PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 10)
+                endforeach()
+                set_tests_properties(llamadart_exit_teardown_exit-gpu-registration-bound
+                    PROPERTIES TIMEOUT 60)
+                add_test(NAME llamadart_exit_teardown_exit-gpu-refuses-new-work
+                    COMMAND llamadart_exit_teardown_test exit-gpu-refuses-new-work
+                        "${exit_teardown_vocabulary_model}")
+                set_tests_properties(llamadart_exit_teardown_exit-gpu-refuses-new-work
+                    PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 10)
+                add_dependencies(llamadart_exit_teardown_test llamadart_exit_test_module)
+                if (LLAMADART_EXIT_TEARDOWN_GPU_MODULE AND LLAMADART_EXIT_TEARDOWN_TEST_MODEL)
+                    foreach(scenario gpu-exit-decoding gpu-exit-decoding-cpu-layers
+                            gpu-exit-decoding-cpu-devices gpu-exit-first-decode gpu-exit-idle)
+                        add_test(NAME llamadart_exit_teardown_${scenario}
+                            COMMAND llamadart_exit_teardown_test ${scenario}
+                                "${LLAMADART_EXIT_TEARDOWN_TEST_MODEL}"
+                                "${LLAMADART_EXIT_TEARDOWN_GPU_MODULE}")
+                        set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES TIMEOUT 20)
+                    endforeach()
+                    foreach(delay 300 900)
+                        add_test(NAME llamadart_exit_teardown_gpu-exit-loading-${delay}
+                            COMMAND llamadart_exit_teardown_test gpu-exit-loading
+                                "${LLAMADART_EXIT_TEARDOWN_TEST_MODEL}"
+                                "${LLAMADART_EXIT_TEARDOWN_GPU_MODULE}" ${delay})
+                        set_tests_properties(llamadart_exit_teardown_gpu-exit-loading-${delay}
+                            PROPERTIES TIMEOUT 20)
+                    endforeach()
+                endif()
+            endif()
             foreach(scenario model-unguarded-decode model-exit-idle
                     model-exit-join-idle model-exit-join-generating)
                 llamadart_add_backend_test(llamadart_exit_teardown_${scenario}

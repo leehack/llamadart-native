@@ -466,16 +466,26 @@ LLAMADART_API int32_t llama_dart_vulkan_get_device_info(
 // of libllamadart is destroyed.
 //
 // On Linux, Android excepted, owned bundle statics are retained until the
-// process is gone. C exit() runs no wrapper handler: normal host callbacks,
-// dependency destructors and libc stream flushing proceed without a forced
-// _exit, an automatic free, a wait or late-call refusal.
+// process is gone. With a GPU device discovered, the wrapper registers a C
+// exit() handler when it first creates or tracks an object. It waits for
+// guarded calls on other threads, including frees, for up to wait_ms plus
+// 250 ms of settling for short unguarded reads. Decode, encode and process on
+// an explicitly CPU-only model are excluded unless the thread also has a
+// waited guard, such as an enclosing C begin/end scope. Setting the GPU
+// layer count to zero with the default device list can still use driver memory.
+// New guarded GPU work and creators are refused during the wait with last
+// error "the process is exiting". The handler preserves C exit status, host
+// callbacks and libc flushing and leaves live objects to the host.
+// Work before registration, later driver registrations, calls past the
+// deadline or settle window and frees that start after the handler returns
+// fall outside this protection.
 //
 // Before a native host calls C exit(), it must stop and join its workers and
 // shut down its Dart isolates / Flutter engine. Await isolate exit and native
 // finalizer completion, not just a kill request. A direct C exit() with live
 // Dart isolates can abort the VM even without llama.cpp (llamadart#977).
-// Retaining owned statics does not protect a GPU driver's or BLAS library's
-// destructors. Do not call explicit teardown before joining workers: teardown
+// External GPU and BLAS libraries retain their own shutdown behavior.
+// Do not call explicit teardown before joining workers: teardown
 // parks later guarded calls and can deadlock a host join.
 //
 // libllamadart remains loaded across dlclose so held native objects and their
@@ -586,12 +596,15 @@ LLAMADART_API int32_t llama_dart_exit_tracked_count(void);
 // Each begin needs one end on the same thread: a thread that never reaches end
 // keeps teardown from freeing anything. Do not call them from Dart, where an
 // isolate that is killed during the native call in between never reaches end.
-// begin blocks after teardown.
+// begin blocks after explicit teardown. A Linux GPU exit waits on any such
+// scope already in flight, up to the wait and settle limit, even if that scope
+// encloses a CPU-only evaluation.
 LLAMADART_API void llama_dart_exit_call_begin(void);
 LLAMADART_API void llama_dart_exit_call_end(void);
 
-// Sets how long teardown waits for calls in flight. Negative values are
-// treated as zero. The default is 5000 ms.
+// Sets the wait for calls in flight during explicit teardown or an
+// automatic exit wait. Negative values are treated as zero. The default is
+// 5000 ms. The Linux GPU handler adds up to 250 ms for settling.
 LLAMADART_API void llama_dart_exit_set_wait_ms(int32_t wait_ms);
 
 // Runs exit teardown now; later runs do nothing. Afterwards tracked objects
