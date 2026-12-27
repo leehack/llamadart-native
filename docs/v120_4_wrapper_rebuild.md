@@ -81,8 +81,9 @@ speech and draft sessions.
 
 Hardware runs used one NVIDIA L4 with driver 580.196.07 on x86-64 Ubuntu,
 Qwen text generation, and C `exit()` while another thread was inside
-llama.cpp. The fixed build is `d7552faa`. The later commits change only
-speech input tracking and this document.
+llama.cpp. The fixed build is `d7552faa`. The later commits add the device
+queries, which were not run on this hardware, and change speech input
+tracking and this document.
 
 | Case | Before | Fixed |
 | --- | --- | --- |
