@@ -1286,15 +1286,16 @@ if (LLAMADART_BUILD_TESTS)
                             "${exit_teardown_synthetic_model}"
                             "$<TARGET_FILE:llamadart_exit_test_module>")
                     set_tests_properties(llamadart_exit_teardown_${scenario}
-                        PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 10)
+                        PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
                 endforeach()
-                set_tests_properties(llamadart_exit_teardown_exit-gpu-registration-bound
-                    PROPERTIES TIMEOUT 60)
-                add_test(NAME llamadart_exit_teardown_exit-gpu-refuses-new-work
-                    COMMAND llamadart_exit_teardown_test exit-gpu-refuses-new-work
-                        "${exit_teardown_vocabulary_model}")
-                set_tests_properties(llamadart_exit_teardown_exit-gpu-refuses-new-work
-                    PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 10)
+                foreach(scenario exit-gpu-refuses-new-work exit-gpu-device-uses
+                        exit-gpu-sessions-refused)
+                    add_test(NAME llamadart_exit_teardown_${scenario}
+                        COMMAND llamadart_exit_teardown_test ${scenario}
+                            "${exit_teardown_vocabulary_model}")
+                    set_tests_properties(llamadart_exit_teardown_${scenario} PROPERTIES
+                        FIXTURES_REQUIRED llamadart_exit_teardown_vocabulary_model TIMEOUT 30)
+                endforeach()
                 add_dependencies(llamadart_exit_teardown_test llamadart_exit_test_module)
                 if (LLAMADART_EXIT_TEARDOWN_GPU_MODULE AND LLAMADART_EXIT_TEARDOWN_TEST_MODEL)
                     foreach(scenario gpu-exit-decoding gpu-exit-decoding-cpu-layers

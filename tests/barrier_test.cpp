@@ -128,31 +128,49 @@ void test_track_or_free() {
 // An exception fails the TTS task, so that the next step does not continue
 // it. A task without a generator, sampler or sequence has nothing to release
 // and needs no model.
+int releases_admitted = 0;
+struct release_guard {
+  release_guard() { ++releases_admitted; }
+};
+struct refused_release {
+  refused_release() { throw std::runtime_error("the process is exiting"); }
+};
+
 void test_tts_barrier() {
   llama_dart_tts task;
   task.state = LLAMA_DART_TTS_STATE_GENERATING;
   const int8_t flag = 0;
   task.cancel_flag = &flag;
-  assert(llama_dart_tts_barrier(&task, []() -> llama_dart_tts_status {
+  assert(llama_dart_tts_barrier<release_guard>(&task, []() -> llama_dart_tts_status {
            throw std::runtime_error("generation failed");
          }) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
   assert(task.state == LLAMA_DART_TTS_STATE_FAILED);
   assert(task.error == "generation failed");
   assert(task.cancel_flag == nullptr);
   assert(llama_dart_error.set);
+  assert(releases_admitted == 1);
+
+  // A process that is exiting keeps the task's device resources.
+  task.state = LLAMA_DART_TTS_STATE_GENERATING;
+  task.cancel_flag = &flag;
+  assert(llama_dart_tts_barrier<refused_release>(&task, []() -> llama_dart_tts_status {
+           throw std::runtime_error("the process is exiting");
+         }) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
+  assert(task.state == LLAMA_DART_TTS_STATE_FAILED);
+  assert(task.cancel_flag == &flag);
 
   // A status that the call returns itself leaves the task as the call left
   // it.
   task.state = LLAMA_DART_TTS_STATE_GENERATING;
   task.error.clear();
-  assert(llama_dart_tts_barrier(&task, [] {
+  assert(llama_dart_tts_barrier<release_guard>(&task, [] {
            return LLAMA_DART_TTS_STATUS_INVALID_STATE;
          }) == LLAMA_DART_TTS_STATUS_INVALID_STATE);
   assert(task.state == LLAMA_DART_TTS_STATE_GENERATING && task.error.empty());
   assert(!llama_dart_error.set);
 
   // Without a task there is nothing to fail.
-  assert(llama_dart_tts_barrier(nullptr, []() -> llama_dart_tts_status {
+  assert(llama_dart_tts_barrier<release_guard>(nullptr, []() -> llama_dart_tts_status {
            throw std::runtime_error("no task");
          }) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
   assert(std::string(llama_dart_error.message) == "no task");

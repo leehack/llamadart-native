@@ -1131,7 +1131,8 @@ struct llama_dart_exit_entry {
   void *uses[2] = {nullptr, nullptr};
 #if defined(LLAMA_DART_EXIT_ON_LINUX)
   bool cpu_only = false;
-  uint8_t first_uses_left = 16;
+  // One budget per llama_dart_exit_device_use.
+  std::array<uint8_t, 3> first_uses_left{16, 16, 16};
 #endif
 };
 
@@ -1280,10 +1281,14 @@ static thread_local void *llama_dart_test_exit_park_data = nullptr;
 // Calls in flight on this thread. The registry counts the outermost one.
 static thread_local int32_t llama_dart_exit_call_depth = 0;
 enum class llama_dart_exit_kind { plain, work, cpu_only };
+// What a tracked object runs on the device. A session can run its later
+// graphs for the first time after many evaluations of its earlier ones.
+enum class llama_dart_exit_device_use { input, generation, output };
 
 #if defined(LLAMA_DART_EXIT_ON_LINUX)
 static thread_local int32_t llama_dart_exit_waited_depth = 0;
 static thread_local bool llama_dart_exit_gpu_evaluation = false;
+static thread_local uint64_t llama_dart_exit_loaded_at_begin = 0;
 
 static void llama_dart_exit_stop_gpu_work(void *registered_pid) {
   if (static_cast<pid_t>(reinterpret_cast<intptr_t>(registered_pid)) != getpid())
@@ -1319,6 +1324,16 @@ static bool llama_dart_exit_has_gpu() {
   return false;
 }
 
+static uint64_t llama_dart_exit_loaded_count() {
+  uint64_t loaded = 0;
+  dl_iterate_phdr([](dl_phdr_info *info, size_t size, void *out) {
+    if (size >= offsetof(dl_phdr_info, dlpi_adds) + sizeof(info->dlpi_adds))
+      *static_cast<uint64_t *>(out) = info->dlpi_adds;
+    return 1;
+  }, &loaded);
+  return loaded;
+}
+
 enum class llama_dart_exit_registration { arm, create, work };
 
 static void llama_dart_exit_register_linux(llama_dart_exit_registration when,
@@ -1336,18 +1351,18 @@ static void llama_dart_exit_register_linux(llama_dart_exit_registration when,
     static const auto system_register =
         reinterpret_cast<Register>(dlsym(RTLD_NEXT, "__cxa_atexit"));
     if (!system_register) return;
-    uint64_t loaded = 0;
-    dl_iterate_phdr([](dl_phdr_info *info, size_t size, void *out) {
-      if (size >= offsetof(dl_phdr_info, dlpi_adds) + sizeof(info->dlpi_adds))
-        *static_cast<uint64_t *>(out) = info->dlpi_adds;
-      return 1;
-    }, &loaded);
+    const uint64_t loaded = llama_dart_exit_loaded_count();
+    // The loader counts a library before running its constructors. Another
+    // thread can register in between, so this thread checks its own load too.
+    const bool loaded_here =
+        when == llama_dart_exit_registration::work &&
+        std::exchange(llama_dart_exit_loaded_at_begin, loaded) != loaded;
 
     std::lock_guard<std::mutex> lock(registry.mutex);
     if (registry.exiting || registry.torn_down || (registry.exit_pid == pid) == arm)
       return;
     const auto now = std::chrono::steady_clock::now();
-    if (when == llama_dart_exit_registration::work && !force &&
+    if (when == llama_dart_exit_registration::work && !force && !loaded_here &&
         loaded == registry.loaded_at_registration &&
         now - registry.registered_at < registry.register_interval) return;
 
@@ -1367,6 +1382,18 @@ static void llama_dart_exit_register_linux(llama_dart_exit_registration when,
 
 static void llama_dart_exit_begin_waited(llama_dart_exit_registry &registry) {
   if (llama_dart_exit_waited_depth++ == 0) ++registry.waited_calls;
+}
+
+// Called with the registry locked.
+static bool llama_dart_exit_take_first_use(llama_dart_exit_registry &registry,
+                                           void *object,
+                                           llama_dart_exit_device_use use) {
+  const auto entry = registry.objects.find(object);
+  if (entry == registry.objects.end()) return false;
+  auto &left = entry->second.first_uses_left[static_cast<size_t>(use)];
+  if (left == 0) return false;
+  --left;
+  return true;
 }
 #endif
 
@@ -1664,6 +1691,8 @@ static void llama_dart_exit_begin_call(
 #if defined(LLAMA_DART_EXIT_ON_LINUX)
   if (creating)
     llama_dart_exit_register_linux(llama_dart_exit_registration::arm, explicit_device);
+  if (llama_dart_exit_waited_depth == 0 && llama_dart_exit_state().exit_pid != 0)
+    llama_dart_exit_loaded_at_begin = llama_dart_exit_loaded_count();
   const bool waited = kind != llama_dart_exit_kind::cpu_only;
   if (!creating && llama_dart_exit_call_depth > 0 &&
       (!waited || llama_dart_exit_waited_depth > 0)) {
@@ -1724,15 +1753,9 @@ struct llama_dart_exit_work_call {
       if (text && entry != registry.objects.end() && entry->second.cpu_only) {
         kind = llama_dart_exit_kind::cpu_only;
       } else {
-        if (entry != registry.objects.end() && entry->second.first_uses_left > 0) {
-          --entry->second.first_uses_left;
-          first_use = true;
-        }
-        const auto projection = registry.objects.find(projector);
-        if (projection != registry.objects.end() && projection->second.first_uses_left > 0) {
-          --projection->second.first_uses_left;
-          first_use = true;
-        }
+        for (void *object : {context, projector})
+          first_use |= llama_dart_exit_take_first_use(
+              registry, object, llama_dart_exit_device_use::input);
       }
     }
 #endif
@@ -1749,6 +1772,18 @@ struct llama_dart_exit_work_call {
     if (evaluation) llama_dart_exit_gpu_evaluation = previous_evaluation;
 #endif
     llama_dart_exit_end_call(kind, first_use);
+  }
+
+  // Marks device work of a session or scheduler that this call runs itself.
+  void uses_device([[maybe_unused]] void *object,
+                   [[maybe_unused]] llama_dart_exit_device_use use =
+                       llama_dart_exit_device_use::input) {
+#if defined(LLAMA_DART_EXIT_ON_LINUX)
+    auto &registry = llama_dart_exit_state();
+    if (registry.exit_pid != getpid()) return;
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    first_use |= llama_dart_exit_take_first_use(registry, object, use);
+#endif
   }
 
   llama_dart_exit_work_call(const llama_dart_exit_work_call &) = delete;
@@ -1769,6 +1804,8 @@ struct llama_dart_exit_creating_call {
   std::shared_ptr<llama_dart_owner_state> owner;
   std::shared_ptr<llama_dart_owner_state> previous;
   llama_dart_owner_scope scope;
+  // Set for a session that creates device objects the registry does not track.
+  bool device_session = false;
 
   explicit llama_dart_exit_creating_call(void *token = nullptr,
                                         void *dependency = nullptr,
@@ -1839,7 +1876,7 @@ struct llama_dart_exit_creating_call {
       registry.idle.notify_all();
     }
     scope.reset();
-    llama_dart_exit_end_call(llama_dart_exit_kind::work);
+    llama_dart_exit_end_call(llama_dart_exit_kind::work, device_session);
     if (owner && owner->closing) {
       llama_dart_owner_release_impl(reinterpret_cast<void *>(owner->token), false);
     }
@@ -4069,6 +4106,7 @@ llama_dart_ggml_backend_sched_graph_compute(ggml_backend_sched_t sched,
                                             struct ggml_cgraph *graph) {
   return llama_dart_barrier(GGML_STATUS_FAILED, [sched, graph] {
     llama_dart_exit_work_call call;
+    call.uses_device(sched);
     return ggml_backend_sched_graph_compute(sched, graph);
   });
 }
@@ -4214,6 +4252,7 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     struct llama_context *llama, struct mtmd_context *mtmd,
     uint32_t accepted_model_types, enum llama_dart_tts_status *out_status) {
   llama_dart_exit_creating_call call(nullptr, llama, mtmd);
+  call.device_session = true;
   if (out_status != nullptr) {
     *out_status = LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
   }
@@ -4487,6 +4526,7 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
   input.top_p = request->top_p;
   input.seed = seed;
   input.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+  call.uses_device(tts);
   if (mtmd_helper_gen_audio_set_input(tts->generator, &input) != 0) {
     return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
                                "TTS input setup failed");
@@ -4503,7 +4543,7 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start(
     struct llama_dart_tts *tts,
     const struct llama_dart_tts_request *request) {
-  return llama_dart_tts_barrier(
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(
       tts, [=] {
         return llama_dart_tts_start_impl(tts, request, nullptr, false);
       });
@@ -4570,7 +4610,7 @@ LLAMADART_API struct llama_dart_tts *llama_dart_tts_init_ext(
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start_with_voice(
     struct llama_dart_tts *tts, const struct llama_dart_tts_request *request,
     const char *voice) {
-  return llama_dart_tts_barrier(
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(
       tts,
       [=] { return llama_dart_tts_start_impl(tts, request, voice, false); });
 }
@@ -4578,7 +4618,7 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start_with_voice(
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_start_streaming(
     struct llama_dart_tts *tts, const struct llama_dart_tts_request *request,
     const char *voice) {
-  return llama_dart_tts_barrier(
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(
       tts,
       [=] { return llama_dart_tts_start_impl(tts, request, voice, true); });
 }
@@ -4668,8 +4708,13 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
     llama_dart_tts_write_progress(tts, out_progress);
     return status;
   }
+  const auto finish_output = [&] {
+    call.uses_device(tts, llama_dart_exit_device_use::output);
+    return llama_dart_tts_finish_output(tts);
+  };
   llama_dart_tts_eval_scope eval_scope(tts);
   if (tts->state == LLAMA_DART_TTS_STATE_PROCESSING_PROMPT) {
+    call.uses_device(tts);
     const int32_t remaining = mtmd_helper_gen_audio_step_prompt(
         tts->generator, llama_dart_tts_prompt_batch(tts->prompt_batch_size,
                                                     llama_n_batch(tts->llama)));
@@ -4690,10 +4735,20 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
   if (tts->state == LLAMA_DART_TTS_STATE_GENERATING) {
     if (tts->frames_generated >= tts->max_frames) {
       tts->truncated = true;
-      const auto status = llama_dart_tts_finish_output(tts);
+      const auto status = finish_output();
       llama_dart_tts_write_progress(tts, out_progress);
       return status;
     }
+    call.uses_device(tts, llama_dart_exit_device_use::generation);
+#if defined(LLAMADART_TESTING)
+    if (tts->generator == nullptr) {
+      const auto status = llama_dart_tts_fail(
+          tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
+          "test task has no generator");
+      llama_dart_tts_write_progress(tts, out_progress);
+      return status;
+    }
+#endif
     llama_token sampled = LLAMA_TOKEN_NULL;
     if (llama_dart_tts_samples_backbone_token(tts->model_type)) {
       sampled = llama_sampler_sample(tts->sampler, tts->llama, -1);
@@ -4714,7 +4769,7 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
         return status;
       }
       if (llama_vocab_is_eog(vocab, sampled)) {
-        const auto status = llama_dart_tts_finish_output(tts);
+        const auto status = finish_output();
         llama_dart_tts_write_progress(tts, out_progress);
         return status;
       }
@@ -4752,6 +4807,7 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
       return status;
     }
     if (tts->stream) {
+      const auto samples_before = tts->sample_count;
       int32_t sample_rate = 0;
       if (!llama_dart_tts_collect_stream_pcm(tts, &sample_rate)) {
         const auto status = llama_dart_tts_fail(
@@ -4760,12 +4816,14 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
         llama_dart_tts_write_progress(tts, out_progress);
         return status;
       }
+      if (tts->sample_count != samples_before)
+        call.uses_device(tts, llama_dart_exit_device_use::output);
     }
     if (next_state != nullptr) {
       ++tts->frames_generated;
     }
     if (stop || next_state == nullptr) {
-      const auto status = llama_dart_tts_finish_output(tts);
+      const auto status = finish_output();
       llama_dart_tts_write_progress(tts, out_progress);
       return status;
     }
@@ -4781,7 +4839,7 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_step(
     struct llama_dart_tts *tts,
     struct llama_dart_tts_progress *out_progress) {
-  return llama_dart_tts_barrier(
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(
       tts, [=] { return llama_dart_tts_step_impl(tts, out_progress); });
 }
 
@@ -4821,7 +4879,7 @@ LLAMADART_API bool llama_dart_tts_eval_callback(struct ggml_tensor *tensor,
 
 static enum llama_dart_tts_status
 llama_dart_tts_reset_impl(struct llama_dart_tts *tts) {
-  llama_dart_exit_call call;
+  llama_dart_exit_work_call call;
   if (tts == nullptr) {
     return LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
   }
@@ -4842,7 +4900,7 @@ llama_dart_tts_reset_impl(struct llama_dart_tts *tts) {
 
 LLAMADART_API enum llama_dart_tts_status
 llama_dart_tts_reset(struct llama_dart_tts *tts) {
-  return llama_dart_tts_barrier(
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(
       tts, [=] { return llama_dart_tts_reset_impl(tts); });
 }
 
@@ -5121,6 +5179,7 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
     const struct llama_logit_bias *logit_bias, int32_t n_logit_bias,
     bool ignore_eos) {
   llama_dart_exit_creating_call call(nullptr, target_context, draft_model, target_model);
+  call.device_session = true;
   if (target_context == nullptr) {
     return nullptr;
   }
@@ -5415,6 +5474,7 @@ static bool llama_dart_speculative_begin_impl(
     speculative->prompt.assign(prompt, prompt + prompt_count);
   }
 
+  call.uses_device(speculative);
   common_speculative_begin(speculative->spec, seq_id, speculative->prompt);
   return true;
 }
@@ -5437,6 +5497,7 @@ static bool llama_dart_speculative_process_batch_impl(
   if (speculative->caps_draft_process_outputs) {
     batch = llama_dart_cap_batch_outputs(batch, speculative->process_output_mask);
   }
+  call.uses_device(speculative);
   return llama_dart_speculative_process_compat(speculative->spec, batch,
                                               speculative->ctx_tgt,
                                               speculative->ctx_dft);
@@ -5489,6 +5550,7 @@ static int32_t llama_dart_speculative_draft_impl(
       /* .result   = */ &speculative->draft,
   };
 
+  call.uses_device(speculative, llama_dart_exit_device_use::generation);
   common_speculative_draft(speculative->spec);
 
   const int32_t limit = std::min(draft_token_max, out_capacity);
@@ -5769,14 +5831,14 @@ llama_dart_asr_barrier(llama_dart_asr_stream *stream, Call &&call) noexcept {
   const llama_dart_asr_stream_status status =
       llama_dart_barrier(LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR, call);
   if (stream != nullptr && llama_dart_error.set) {
-    // Releasing the session calls llama.cpp again.
-    llama_dart_exit_call_begin();
+    // Releasing the session calls llama.cpp again, which the process refuses
+    // once it is exiting.
     try {
+      llama_dart_exit_work_call call;
       llama_dart_asr_fail(stream, llama_dart_error.message);
     } catch (...) {
       stream->state = LLAMA_DART_ASR_STREAM_STATE_FAILED;
     }
-    llama_dart_exit_call_end();
   }
   return status;
 }
@@ -5997,6 +6059,7 @@ static llama_dart_asr_stream *llama_dart_asr_stream_init_impl(
     const llama_dart_asr_stream_params *params,
     llama_dart_asr_stream_status *out_status) {
   llama_dart_exit_creating_call call(nullptr, llama, mtmd);
+  call.device_session = true;
   const auto report = [&](llama_dart_asr_stream_status status) {
     if (out_status != nullptr) {
       *out_status = status;
@@ -6270,6 +6333,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
             return mtmd_audio_stream_push(stream->upstream, chunk, count) == 0;
           },
           [&]() {
+            call.uses_device(stream);
 #if defined(LLAMADART_TESTING)
             const auto &input = stream->test_input;
             if (input.flush != nullptr) {
@@ -6279,6 +6343,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
             return mtmd_audio_stream_flush(stream->upstream, true) == 0;
           },
           [&]() {
+            call.uses_device(stream);
 #if defined(LLAMADART_TESTING)
             const auto &input = stream->test_input;
             if (input.step != nullptr) {
@@ -6345,6 +6410,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
     return done(llama_dart_asr_fail(stream, "the audio rows exceed n_batch"));
   }
 
+  call.uses_device(stream, llama_dart_exit_device_use::generation);
   auto decode = llama_dart_asr_prepare_decode(stream, rows);
   const auto synchronize = [stream] {
     llama_synchronize(stream->llama);
@@ -6468,7 +6534,7 @@ llama_dart_asr_stream_set_cancel_flag(struct llama_dart_asr_stream *stream,
 
 static llama_dart_asr_stream_status
 llama_dart_asr_reset_impl(llama_dart_asr_stream *stream) {
-  llama_dart_exit_call call;
+  llama_dart_exit_work_call call;
   if (stream == nullptr) {
     return LLAMA_DART_ASR_STREAM_STATUS_INVALID_ARGUMENT;
   }

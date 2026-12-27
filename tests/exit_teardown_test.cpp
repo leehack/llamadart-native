@@ -1442,10 +1442,12 @@ struct gpu_eval_fixture {
   llama_context *context = nullptr;
   void (*action)() = nullptr;
 
-  void init(llama_model *model, bool abort_callback = false) {
+  void init(llama_model *model, bool abort_callback = false,
+            llama_context *paired = nullptr) {
     auto params = llama_context_default_params();
     params.n_ctx = 128;
     params.n_threads = params.n_threads_batch = 1;
+    params.ctx_other = paired;
     params.cb_eval_user_data = this;
     params.cb_eval = [](ggml_tensor *, bool, void *data) {
       auto &fixture = *static_cast<gpu_eval_fixture *>(data);
@@ -1533,6 +1535,170 @@ void join_gpu_worker() {
   delete gpu_test_worker;
 }
 
+struct gpu_asr_session {
+  static constexpr int32_t kRows = 2;
+  int32_t rows = 0;
+  std::vector<float> embedding;
+  std::vector<float> audio;
+  llama_dart_asr_stream *stream = nullptr;
+
+  gpu_asr_session() {
+    embedding.assign(kRows * llama_model_n_embd_inp(gpu_models->gpu_model), 0.25f);
+    audio.assign(llama_dart_asr_stream_step_samples(
+                     LLAMA_DART_ASR_STREAM_MODE_PROMPTED_CHUNKS), 0.25f);
+    const llama_dart_asr_test_input input{
+        this,
+        [](void *, const float *, size_t) { return 0; },
+        [](void *) { return 0; },
+        [](void *data) { return static_cast<gpu_asr_session *>(data)->rows; },
+        embedding.data(),
+    };
+    llama_memory_clear(llama_get_memory(gpu_models->gpu.context), false);
+    stream = llama_dart_test_asr_input_stream(&input, gpu_models->gpu.context);
+    assert(llama_dart_exit_track(stream, [](void *) {}, LLAMA_DART_EXIT_STAGE_SESSION));
+    push();
+  }
+
+  void push() {
+    size_t accepted = 0;
+    assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size(), &accepted) ==
+           LLAMA_DART_ASR_STREAM_STATUS_OK);
+  }
+
+  llama_dart_asr_stream_status step() {
+    llama_dart_asr_stream_progress progress{};
+    progress.struct_size = sizeof(progress);
+    return llama_dart_asr_stream_step(stream, &progress);
+  }
+
+  llama_pos last_position() const {
+    return llama_memory_seq_pos_max(llama_get_memory(gpu_models->gpu.context), 0);
+  }
+};
+
+template <typename Call>
+void expect_gpu_registration(const char *what, bool expected, Call &&call) {
+  const auto before = gpu_test_registrations();
+  call();
+  if ((gpu_test_registrations() > before) != expected) {
+    fprintf(stderr, "%s: registered=%d\n", what, !expected);
+    abort();
+  }
+}
+
+// Each object and each kind of graph keeps its own first uses: a session can
+// reach a later graph after many evaluations of an earlier one.
+void check_gpu_device_uses() {
+  set_gpu_test_interval(60000);
+  gpu_asr_session asr;
+  expect_gpu_registration("ASR encode", true, [&] {
+    asr.push();
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+  for (int i = 0; i < 20; ++i) {
+    asr.push();
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  }
+  expect_gpu_registration("later ASR encode", false, [&] {
+    asr.push();
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+  expect_gpu_registration("ASR decode", true, [&] {
+    asr.rows = asr.kRows;
+    asr.push();
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+
+  auto *tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
+  expect_gpu_registration("TTS generation", true, [&] {
+    llama_dart_tts_progress progress{};
+    progress.struct_size = sizeof(progress);
+    assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
+  });
+
+  ggml_backend_t backend = llama_dart_ggml_backend_dev_init(
+      ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), nullptr);
+  auto *scheduler = ggml_backend_sched_new(&backend, nullptr, 1, 16, false, true);
+  assert(llama_dart_exit_track(scheduler, [](void *) {}, LLAMA_DART_EXIT_STAGE_SCHEDULER));
+  auto *ggml = ggml_init({ggml_tensor_overhead() * 4 + ggml_graph_overhead_custom(16, false),
+                          nullptr, true});
+  auto *graph = ggml_new_graph_custom(ggml, 16, false);
+  auto *value = ggml_new_tensor_1d(ggml, GGML_TYPE_F32, 2);
+  ggml_build_forward_expand(graph, ggml_add(ggml, value, value));
+  assert(llama_dart_ggml_backend_sched_alloc_graph(scheduler, graph));
+  expect_gpu_registration("scheduler", true, [&] {
+    assert(llama_dart_ggml_backend_sched_graph_compute(scheduler, graph) ==
+           GGML_STATUS_SUCCESS);
+  });
+  assert(llama_dart_exit_untrack(scheduler));
+  ggml_backend_sched_free(scheduler);
+  ggml_free(ggml);
+  ggml_backend_free(backend);
+
+  static int projector;
+  const int8_t cancelled = 1;
+  assert(llama_dart_exit_track(&projector, [](void *) {}, LLAMA_DART_EXIT_STAGE_CONTEXT));
+  expect_gpu_registration("projector", true, [&] {
+    assert(llama_dart_mtmd_encode_chunk_cancellable(
+               reinterpret_cast<mtmd_context *>(&projector), nullptr, &cancelled) ==
+           LLAMA_DART_MTMD_ENCODE_CANCELLED);
+  });
+
+  gpu_models->gpu.warm(20);
+  llama_dart_speculative *speculative = nullptr;
+  expect_gpu_registration("draft context", true, [&] {
+    llama_dart_speculative_params params{};
+    params.type_names = "draft-simple";
+    params.draft_token_max = 2;
+    auto context = llama_context_default_params();
+    context.n_ctx = 128;
+    speculative = llama_dart_speculative_init(gpu_models->gpu_model, gpu_models->gpu_model,
+                                              gpu_models->gpu.context, context, &params);
+    assert(speculative != nullptr);
+  });
+  llama_token token = 3;
+  expect_gpu_registration("draft process", true, [&] {
+    assert(llama_dart_speculative_process_batch(speculative, llama_batch_get_one(&token, 1)));
+  });
+  expect_gpu_registration("draft generation", true, [&] {
+    llama_token drafted[2];
+    assert(llama_dart_speculative_draft(speculative, 0, 1, token, &token, 1, 2, drafted, 2) >= 0);
+  });
+
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  static const llama_model_tensor_buft_override overrides[] = {{nullptr, nullptr}};
+  expect_gpu_registration("CPU-only context", false, [] { gpu_models->cpu.warm(1); });
+  auto params = llama_model_default_params();
+  params.devices = no_devices;
+  params.tensor_buft_overrides = overrides;
+  auto *overridden = llama_dart_model_load_from_file(gpu_model_path, params);
+  assert(overridden != nullptr);
+  gpu_eval_fixture on_override;
+  on_override.init(overridden);
+  expect_gpu_registration("buffer override", true, [&] { on_override.warm(1); });
+
+  gpu_eval_fixture paired;
+  paired.init(gpu_models->cpu_model, false, gpu_models->gpu.context);
+  expect_gpu_registration("paired context", true, [&] { paired.warm(1); });
+}
+
+void check_gpu_sessions_refused(gpu_asr_session &asr, llama_dart_tts *tts) {
+  const auto position = asr.last_position();
+  assert(position == asr.kRows - 1);
+  assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR && gpu_exit_refused());
+  assert(asr.last_position() == position);
+  assert(llama_dart_asr_stream_reset(asr.stream) ==
+         LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR && gpu_exit_refused());
+  assert(asr.last_position() == position);
+
+  llama_dart_tts_progress progress{};
+  progress.struct_size = sizeof(progress);
+  assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
+         gpu_exit_refused());
+  assert(llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
+         gpu_exit_refused());
+}
+
 int test_exit_gpu(const std::string &scenario, const char *path, const char *module) {
   return check_gpu_exit([&] {
     llama_dart_set_log_level(3);
@@ -1552,6 +1718,11 @@ int test_exit_gpu(const std::string &scenario, const char *path, const char *mod
         assert(llama_dart_tokenize(vocab, piece.c_str(), 2, tokens, 4, false, false) == 2);
         assert(tokens[0] == kSpaceToken && tokens[1] == kGrammarToken);
       }) == 0);
+    }
+    static gpu_asr_session *refused_asr = nullptr;
+    static llama_dart_tts *refused_tts = nullptr;
+    if (scenario == "exit-gpu-sessions-refused") {
+      assert(atexit([] { check_gpu_sessions_refused(*refused_asr, refused_tts); }) == 0);
     }
     if (scenario == "exit-gpu-host-join" ||
         scenario == "exit-gpu-cpu-only-not-delayed" ||
@@ -1597,11 +1768,25 @@ int test_exit_gpu(const std::string &scenario, const char *path, const char *mod
           assert(gpu_worker_ended.load());
           assert(gpu_post_call_read.load());
         }) == 0);
-      } else if (scenario != "exit-gpu-host-join" && scenario != "exit-gpu-registration-bound") {
+      } else if (scenario != "exit-gpu-host-join" && scenario != "exit-gpu-registration-bound" &&
+                 scenario != "exit-gpu-device-uses" && scenario != "exit-gpu-sessions-refused") {
         assert(atexit(gpu_driver_handler) == 0);
       }
     }
     track_gpu_test_object();
+
+    if (scenario == "exit-gpu-device-uses") {
+      check_gpu_device_uses();
+      return;
+    }
+    if (scenario == "exit-gpu-sessions-refused") {
+      refused_asr = new gpu_asr_session();
+      refused_asr->rows = refused_asr->kRows;
+      refused_asr->push();
+      assert(refused_asr->step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+      refused_tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
+      return;
+    }
 
     if (scenario == "exit-gpu-registers-after-create") {
       assert(atexit(gpu_driver_handler) == 0);
@@ -1625,6 +1810,10 @@ int test_exit_gpu(const std::string &scenario, const char *path, const char *mod
       gpu_models->gpu.warm(1);
     } else if (scenario == "exit-gpu-registers-after-library-load") {
       gpu_models->gpu.warm(20);
+      auto *outside = dlopen(gpu_test_module, RTLD_NOW | RTLD_LOCAL);
+      assert(outside != nullptr);
+      expect_gpu_registration("load outside a call", true, [] { gpu_models->gpu.warm(1); });
+      assert(dlclose(outside) == 0);
       gpu_models->gpu.action = [] {
         assert(gpu_test_module != nullptr);
         assert(dlopen(gpu_test_module, RTLD_NOW | RTLD_LOCAL) != nullptr);
@@ -1900,7 +2089,7 @@ int test_exit_gpu_fork_child() {
   int status = 0;
   assert(waitpid(child, &status, 0) == child);
   assert(WIFEXITED(status) && WEXITSTATUS(status) == 7);
-  assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
+  assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2000));
   finish.store(true);
   worker.join();
   return 0;

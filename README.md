@@ -366,7 +366,7 @@ On Linux, Android excepted, owned bundle statics are retained until the
 process is gone (`src/llama_dart_static_destructors.c`). Once the wrapper
 has armed for a discovered GPU, C `exit` waits for guarded work for up to
 5 s by default plus 250 ms of settling. It refuses new guarded GPU work
-during the wait and preserves host callbacks, exit status and libc stream
+from then on and preserves host callbacks, exit status and libc stream
 flushing. Explicitly CPU-only evaluations are excluded from the wait.
 The default device list can still use GPU driver memory with zero layers
 offloaded. `-z nodelete` keeps held native objects and finalizer callbacks

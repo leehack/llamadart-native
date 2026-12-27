@@ -473,7 +473,7 @@ LLAMADART_API int32_t llama_dart_vulkan_get_device_info(
 // an explicitly CPU-only model are excluded unless the thread also has a
 // waited guard, such as an enclosing C begin/end scope. Setting the GPU
 // layer count to zero with the default device list can still use driver memory.
-// New guarded GPU work and creators are refused during the wait with last
+// New guarded GPU work and creators are refused from then on with last
 // error "the process is exiting". The handler preserves C exit status, host
 // callbacks and libc flushing and leaves live objects to the host.
 // Work before registration, later driver registrations, calls past the
