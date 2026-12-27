@@ -1556,12 +1556,11 @@ struct gpu_asr_session {
     llama_memory_clear(llama_get_memory(gpu_models->gpu.context), false);
     stream = llama_dart_test_asr_input_stream(&input, gpu_models->gpu.context);
     assert(llama_dart_exit_track(stream, [](void *) {}, LLAMA_DART_EXIT_STAGE_SESSION));
-    push();
   }
 
-  void push() {
+  void push(size_t parts = 1) {
     size_t accepted = 0;
-    assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size(), &accepted) ==
+    assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size() / parts, &accepted) ==
            LLAMA_DART_ASR_STREAM_STATUS_OK);
   }
 
@@ -1591,22 +1590,29 @@ void expect_gpu_registration(const char *what, bool expected, Call &&call) {
 void check_gpu_device_uses() {
   set_gpu_test_interval(60000);
   gpu_asr_session asr;
-  expect_gpu_registration("ASR encode", true, [&] {
-    asr.push();
+  // Microphone chunks are shorter than the encoder's window, so most steps
+  // only buffer and must not spend its first uses.
+  constexpr size_t kParts = 20;
+  const auto step_part = [&] {
+    asr.push(kParts);
     assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
-  });
-  for (int i = 0; i < 20; ++i) {
-    asr.push();
-    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
-  }
-  expect_gpu_registration("later ASR encode", false, [&] {
-    asr.push();
-    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  };
+  expect_gpu_registration("first ASR step", true, step_part);
+  expect_gpu_registration("ASR buffering", false, [&] {
+    for (int i = 0; i < 40; ++i) step_part();
   });
   expect_gpu_registration("ASR decode", true, [&] {
     asr.rows = asr.kRows;
-    asr.push();
-    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+    step_part();
+  });
+  gpu_asr_session flushed;
+  for (int i = 0; i < 2; ++i) {
+    flushed.push(kParts);
+    assert(flushed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  }
+  assert(llama_dart_asr_stream_finish(flushed.stream) == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  expect_gpu_registration("ASR flush", true, [&] {
+    assert(flushed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
   });
 
   auto *tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
@@ -1656,10 +1662,20 @@ void check_gpu_device_uses() {
                                               gpu_models->gpu.context, context, &params);
     assert(speculative != nullptr);
   });
+  expect_gpu_registration("refused session", false, [] {
+    llama_dart_tts_status tts_status;
+    assert(llama_dart_tts_init(nullptr, nullptr, &tts_status) == nullptr);
+    llama_dart_asr_stream_status asr_status;
+    assert(llama_dart_asr_stream_init(nullptr, nullptr, 0, nullptr, &asr_status) == nullptr);
+    assert(llama_dart_speculative_init(nullptr, nullptr, nullptr,
+                                       llama_context_default_params(), nullptr) == nullptr);
+  });
   llama_token token = 3;
   expect_gpu_registration("draft process", true, [&] {
     assert(llama_dart_speculative_process_batch(speculative, llama_batch_get_one(&token, 1)));
   });
+  for (int i = 0; i < 20; ++i)
+    assert(llama_dart_speculative_process_batch(speculative, llama_batch_get_one(&token, 1)));
   expect_gpu_registration("draft generation", true, [&] {
     llama_token drafted[2];
     assert(llama_dart_speculative_draft(speculative, 0, 1, token, &token, 1, 2, drafted, 2) >= 0);
@@ -1695,6 +1711,7 @@ void check_gpu_sessions_refused(gpu_asr_session &asr, llama_dart_tts *tts) {
   progress.struct_size = sizeof(progress);
   assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
          gpu_exit_refused());
+  assert(*llama_dart_tts_last_error(tts) == '\0');
   assert(llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
          gpu_exit_refused());
 }

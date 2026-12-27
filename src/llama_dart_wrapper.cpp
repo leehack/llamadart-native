@@ -1691,9 +1691,10 @@ static void llama_dart_exit_begin_call(
 #if defined(LLAMA_DART_EXIT_ON_LINUX)
   if (creating)
     llama_dart_exit_register_linux(llama_dart_exit_registration::arm, explicit_device);
-  if (llama_dart_exit_waited_depth == 0 && llama_dart_exit_state().exit_pid != 0)
-    llama_dart_exit_loaded_at_begin = llama_dart_exit_loaded_count();
   const bool waited = kind != llama_dart_exit_kind::cpu_only;
+  if (waited && llama_dart_exit_waited_depth == 0 &&
+      llama_dart_exit_state().exit_pid == getpid() && !llama_dart_linux_exit_requested())
+    llama_dart_exit_loaded_at_begin = llama_dart_exit_loaded_count();
   if (!creating && llama_dart_exit_call_depth > 0 &&
       (!waited || llama_dart_exit_waited_depth > 0)) {
     ++llama_dart_exit_call_depth;
@@ -4252,7 +4253,6 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
     struct llama_context *llama, struct mtmd_context *mtmd,
     uint32_t accepted_model_types, enum llama_dart_tts_status *out_status) {
   llama_dart_exit_creating_call call(nullptr, llama, mtmd);
-  call.device_session = true;
   if (out_status != nullptr) {
     *out_status = LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
   }
@@ -4272,6 +4272,7 @@ static struct llama_dart_tts *llama_dart_tts_init_impl(
   }
   const uint32_t capabilities =
       llama_dart_tts_context_capabilities(llama, model_type, traits);
+  call.device_session = true;
   mtmd_helper_gen_audio *generator =
 #if defined(LLAMADART_TESTING)
       llama_dart_tts_is_test_projector(mtmd) ? nullptr :
@@ -5179,7 +5180,6 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
     const struct llama_logit_bias *logit_bias, int32_t n_logit_bias,
     bool ignore_eos) {
   llama_dart_exit_creating_call call(nullptr, target_context, draft_model, target_model);
-  call.device_session = true;
   if (target_context == nullptr) {
     return nullptr;
   }
@@ -5310,6 +5310,7 @@ static struct llama_dart_speculative *llama_dart_speculative_init_impl(
     context_params.ctx_other = target_context;
     llama_dart_disable_draft_moe_cache(context_params);
 
+    call.device_session = true;
     speculative->ctx_dft =
         llama_init_from_model(resolved_draft_model, context_params);
     if (speculative->ctx_dft == nullptr) {
@@ -5474,7 +5475,6 @@ static bool llama_dart_speculative_begin_impl(
     speculative->prompt.assign(prompt, prompt + prompt_count);
   }
 
-  call.uses_device(speculative);
   common_speculative_begin(speculative->spec, seq_id, speculative->prompt);
   return true;
 }
@@ -5692,6 +5692,7 @@ struct llama_dart_asr_stream {
   llama_dart_asr_stream_state state = LLAMA_DART_ASR_STREAM_STATE_NEEDS_AUDIO;
   llama_dart_asr_step_state step;
   bool sequence_started = false;
+  bool stepped = false;
   llama_token last_token = LLAMA_TOKEN_NULL;
   llama_pos n_past = 0;
   int32_t segment_breaks = 0;
@@ -6059,7 +6060,6 @@ static llama_dart_asr_stream *llama_dart_asr_stream_init_impl(
     const llama_dart_asr_stream_params *params,
     llama_dart_asr_stream_status *out_status) {
   llama_dart_exit_creating_call call(nullptr, llama, mtmd);
-  call.device_session = true;
   const auto report = [&](llama_dart_asr_stream_status status) {
     if (out_status != nullptr) {
       *out_status = status;
@@ -6117,6 +6117,7 @@ static llama_dart_asr_stream *llama_dart_asr_stream_init_impl(
         mtmd, llama_get_model(llama), stream->logit_bias.data(),
         static_cast<int32_t>(stream->logit_bias.size()));
   }
+  call.device_session = true;
   if (!llama_dart_asr_begin(stream.get())) {
     llama_dart_asr_release(stream.get());
     report(LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR);
@@ -6320,6 +6321,10 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
   }
 
   int32_t rows = 0;
+  // Most steps only buffer audio. Upstream encodes on the first step, which
+  // can hold leading silence, on a flush, and otherwise only on a step that
+  // returns rows, which the decode below marks.
+  bool encodes = !std::exchange(stream->stepped, true);
   const llama_dart_asr_feed_outcome outcome =
       llama_dart_asr_step_feed_and_encode(
           stream->meter, stream->step,
@@ -6333,7 +6338,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
             return mtmd_audio_stream_push(stream->upstream, chunk, count) == 0;
           },
           [&]() {
-            call.uses_device(stream);
+            encodes = true;
 #if defined(LLAMADART_TESTING)
             const auto &input = stream->test_input;
             if (input.flush != nullptr) {
@@ -6343,7 +6348,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
             return mtmd_audio_stream_flush(stream->upstream, true) == 0;
           },
           [&]() {
-            call.uses_device(stream);
+            if (encodes) call.uses_device(stream);
 #if defined(LLAMADART_TESTING)
             const auto &input = stream->test_input;
             if (input.step != nullptr) {
@@ -6546,6 +6551,7 @@ llama_dart_asr_reset_impl(llama_dart_asr_stream *stream) {
         stream->step = {};
         stream->last_token = LLAMA_TOKEN_NULL;
         stream->n_past = 0;
+        stream->stepped = false;
         stream->segment_breaks = 0;
         stream->tokens_sampled = 0;
         stream->error.clear();
