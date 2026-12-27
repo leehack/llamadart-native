@@ -6321,10 +6321,10 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
   }
 
   int32_t rows = 0;
-  // Most steps only buffer audio. Upstream encodes on the first step, which
-  // can hold leading silence, on a flush, and otherwise only on a step that
-  // returns rows, which the decode below marks.
-  bool encodes = !std::exchange(stream->stepped, true);
+  // Most steps only buffer audio. Upstream reaches a new encoder graph on the
+  // first step, which can hold leading silence, on a flush, or on a step that
+  // fails or returns rows. The decode below marks a step that returns rows.
+  bool encodes = false;
   const llama_dart_asr_feed_outcome outcome =
       llama_dart_asr_step_feed_and_encode(
           stream->meter, stream->step,
@@ -6348,7 +6348,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
             return mtmd_audio_stream_flush(stream->upstream, true) == 0;
           },
           [&]() {
-            if (encodes) call.uses_device(stream);
+            if (!std::exchange(stream->stepped, true) || encodes) call.uses_device(stream);
 #if defined(LLAMADART_TESTING)
             const auto &input = stream->test_input;
             if (input.step != nullptr) {
@@ -6363,6 +6363,7 @@ llama_dart_asr_step_impl(llama_dart_asr_stream *stream,
   case llama_dart_asr_feed_outcome::failed_flush:
     return done(llama_dart_asr_fail(stream, "the audio stream has ended"));
   case llama_dart_asr_feed_outcome::failed_step:
+    call.uses_device(stream);
     return done(llama_dart_asr_fail(stream, "audio stream step failed"));
   case llama_dart_asr_feed_outcome::finished:
     return done(llama_dart_asr_end(stream, LLAMA_DART_ASR_STREAM_STATE_FINISHED,

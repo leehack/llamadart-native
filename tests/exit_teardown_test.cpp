@@ -1597,6 +1597,9 @@ void check_gpu_device_uses() {
     asr.push(kParts);
     assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
   };
+  expect_gpu_registration("ASR step without audio", false, [&] {
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
   expect_gpu_registration("first ASR step", true, step_part);
   expect_gpu_registration("ASR buffering", false, [&] {
     for (int i = 0; i < 40; ++i) step_part();
@@ -1613,6 +1616,15 @@ void check_gpu_device_uses() {
   assert(llama_dart_asr_stream_finish(flushed.stream) == LLAMA_DART_ASR_STREAM_STATUS_OK);
   expect_gpu_registration("ASR flush", true, [&] {
     assert(flushed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+
+  gpu_asr_session failed;
+  failed.push(kParts);
+  assert(failed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  failed.rows = -2;
+  failed.push(kParts);
+  expect_gpu_registration("failed ASR step", true, [&] {
+    assert(failed.step() == LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR);
   });
 
   auto *tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
