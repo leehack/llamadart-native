@@ -2406,6 +2406,10 @@ llama_dart_test_set_exit_park_hook(void (*hook)(void *), void *data) {
   llama_dart_test_exit_park_data = data;
 }
 #if defined(LLAMA_DART_EXIT_ON_LINUX)
+LLAMADART_API bool llama_dart_test_linux_exit_requested() {
+  return llama_dart_linux_exit_requested();
+}
+
 LLAMADART_API int32_t llama_dart_test_exit_registrations() {
   auto &registry = llama_dart_exit_state();
   std::lock_guard<std::mutex> lock(registry.mutex);
@@ -4151,6 +4155,92 @@ llama_dart_ggml_backend_dev_get_props(ggml_backend_dev_t device,
     memset(props, 0, sizeof(*props));
   }
   return read;
+}
+
+static void llama_dart_copy_gpu_text(char *out, size_t capacity, const char *text) {
+  if (text == nullptr) return;
+  const auto *source = reinterpret_cast<const unsigned char *>(text);
+  size_t used = 0;
+  while (used < capacity - 1) {
+    const size_t length = llama_dart_utf8_sequence_length(source + used);
+    if (length == 0 || length > capacity - 1 - used) break;
+    std::memcpy(out + used, source + used, length);
+    used += length;
+  }
+  out[used] = '\0';
+}
+
+static int32_t llama_dart_query_gpu_devices(
+    int32_t index, llama_dart_gpu_device_info *out) {
+  return llama_dart_barrier<int32_t>(LLAMA_DART_GPU_EXCEPTION, [=]() -> int32_t {
+    if (llama_dart_exit_requested()) return LLAMA_DART_GPU_EXITING;
+    // Apple teardown must wait even when no native objects are tracked.
+    // On Linux creator admission arms the wait if a GPU is registered.
+    std::optional<llama_dart_exit_creating_call> call;
+    try {
+      call.emplace();
+    } catch (...) {
+      if (!llama_dart_exit_requested()) throw;
+      return LLAMA_DART_GPU_EXITING;
+    }
+    llama_dart_exit_arm(LLAMA_DART_EXIT_STAGE_SESSION);
+
+    int32_t count = 0;
+    const size_t devices = ggml_backend_dev_count();
+    for (size_t i = 0; i < devices; ++i) {
+      const auto device = ggml_backend_dev_get(i);
+      const auto type = ggml_backend_dev_type(device);
+      if (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
+          type != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+
+      if (out != nullptr && count == index) {
+        size_t free_bytes = 0;
+        size_t total_bytes = 0;
+        ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        llama_dart_gpu_device_info info{};
+        info.struct_size = out->struct_size;
+        info.type = type == GGML_BACKEND_DEVICE_TYPE_IGPU
+                        ? LLAMA_DART_GPU_DEVICE_INTEGRATED
+                        : LLAMA_DART_GPU_DEVICE_DISCRETE;
+        info.free_bytes = llama_dart_device_free_bytes(device, free_bytes, false);
+        info.total_bytes = total_bytes;
+        llama_dart_copy_gpu_text(info.name, sizeof(info.name),
+                                 ggml_backend_dev_name(device));
+        llama_dart_copy_gpu_text(info.description, sizeof(info.description),
+                                 ggml_backend_dev_description(device));
+        *out = info;
+        return LLAMA_DART_GPU_OK;
+      }
+      if (count == std::numeric_limits<int32_t>::max())
+        throw std::overflow_error("GPU device count exceeds int32_t");
+      ++count;
+    }
+    if (count != 0)
+      return out == nullptr ? count : LLAMA_DART_GPU_INVALID_ARGUMENT;
+
+    const size_t registrations = ggml_backend_reg_count();
+    for (size_t i = 0; i < registrations; ++i) {
+      const auto reg = ggml_backend_reg_get(i);
+      const std::string_view name = ggml_backend_reg_name(reg);
+      // RPC needs endpoints; zDNN can register without an NNPA accelerator.
+      if (name != "RPC" && name != "zDNN" && ggml_backend_reg_dev_count(reg) == 0)
+        return LLAMA_DART_GPU_NO_DEVICE;
+    }
+    return LLAMA_DART_GPU_NO_BACKEND;
+  });
+}
+
+LLAMADART_API int32_t llama_dart_gpu_device_count(void) {
+  return llama_dart_query_gpu_devices(-1, nullptr);
+}
+
+LLAMADART_API int32_t
+llama_dart_gpu_device_get_info(int32_t index, llama_dart_gpu_device_info *out) {
+  if (index < 0 || out == nullptr || out->struct_size < sizeof(*out)) {
+    llama_dart_clear_last_error();
+    return LLAMA_DART_GPU_INVALID_ARGUMENT;
+  }
+  return llama_dart_query_gpu_devices(index, out);
 }
 
 LLAMADART_API ggml_backend_buffer_t
