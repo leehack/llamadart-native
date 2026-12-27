@@ -34,7 +34,8 @@ The wrapper registers again after tracked device-object creation and
 during the first 16 guarded evaluations per context, projector, scheduler,
 speech session and speculative session. Sessions count input, generation
 and output graphs apart, because they can reach the later ones after many
-evaluations of the first. It also registers after guarded work if a
+evaluations of the first. Speech input counts only the steps that can reach
+a new encoder graph, because most steps just buffer audio. It also registers after guarded work if a
 library has been loaded or at least 10 seconds have passed since the last
 registration. This puts the wrapper ahead of driver handlers already
 registered at those points, without registering on every steady-state
@@ -60,8 +61,33 @@ late-call refusal, nested work, preserved host callbacks and buffering,
 CPU-only evaluations, the wait deadline, a free entering during settling, and
 speech and draft sessions.
 
-The earlier NVIDIA L4 Vulkan baseline crashed twice during GPU decode and
-once with zero offloaded layers and the default device list. Idle, Dart
-exit and dispose-then-exit controls were clean. Qualification of this rebuild
-on the L4, including the Vulkan and CUDA first-decode, loading, and Dart
-consumer cases plus driver registration traces, is pending.
+Hardware runs used one NVIDIA L4 with driver 580.196.07 on x86-64 Ubuntu,
+Qwen text generation, and C `exit()` while another thread was inside
+llama.cpp. The fixed build is `d7552faa`. The later commits change only
+speech input tracking and this document.
+
+| Case | Before | Fixed |
+| --- | --- | --- |
+| Vulkan decode, warmed up | 3 of 3 crashed | 5 of 5 clean |
+| Vulkan decode, zero offloaded layers, default devices | 3 of 3 crashed | 3 of 3 clean |
+| Vulkan loaded, explicit empty device list | 3 of 3 clean | 3 of 3 clean |
+| Vulkan during model load | 2 of 2 crashed | 6 of 6 clean |
+| Vulkan first decode | not run | 3 of 3 clean |
+| Vulkan idle | not run | 3 of 3 clean |
+| CUDA decode and model load | 8 of 8 clean | 14 of 14 clean |
+| CUDA first decode | not run | 3 of 3 clean |
+| Dart app, Vulkan, C exit during generation | not run | 8 of 8 clean |
+| Dart app, CUDA, C exit during generation | not run | 3 of 3 clean |
+| Dart app, idle, Dart `exit`, and dispose first | not run | 3 of 3 clean |
+
+CUDA did not crash without the fix, so those rows only show no regression.
+Exit during a warmed-up Vulkan decode took about 335 ms, and exit with an
+explicit empty device list stayed at about 30 ms.
+
+Registration traces on the preceding commit `4e2d0360` show why the wrapper
+registers again: the Vulkan driver adds an exit handler inside the first
+decode and 1,668 more while a model loads. CUDA added its handlers only when
+the backend loaded.
+
+Speech, projector and speculative sessions, other drivers and other GPUs were
+not run on hardware. The stand-in covers their registration.
