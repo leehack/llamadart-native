@@ -122,8 +122,20 @@ modes, insufficient legal candidates and ambiguous cutoffs keep the full scan.
 An ambiguous top-p cutoff takes the full scan even with min-p enabled.
 
 A selector that reads only the filtered array, such as XTC, dynamic
-temperature or adaptive-p, sees the same input either way. Lazy grammars are
-not certified by this constructor.
+temperature or adaptive-p, sees the same input either way.
+
+## Lazy grammar
+
+`llama_dart_sampler_init_grammar_lazy_top_k_p` is an optional export with the
+same arguments, for a grammar that waits for a trigger. The certificates hold
+for any mask that judges each token on its own, including the empty mask of an
+untriggered grammar, and accepted tokens are forwarded, so triggering is
+unchanged. While it waits, an apply runs the grammar on up to 64 leading finite
+candidates and, when none is rejected, on the full array, which returns at
+once. The first rejection latches the progressive probe on until reset. A state
+that accepts all 64 only delays the latch: both paths give the raw chain's
+output in either grammar state. A binding that finds no such export keeps the
+raw lazy grammar.
 
 ## Strict grammar under a reasoning budget
 
@@ -133,7 +145,7 @@ through it the grammar, and frees both. After a failed init the caller still
 owns the wrapper and frees it.
 
 The legacy constructor and its behavior are unchanged. The native export
-gate now requires 123 symbols, including both constructors.
+gate requires every constructor.
 
 ## Validation
 
