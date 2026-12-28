@@ -73,11 +73,11 @@ The TTS helpers check that status before reading that backbone batch's output.
 | Soprano | No speaker encode. | Checks backbone status before advancing the prompt. | Collects fixed-size backbone embeddings only after a successful batch. | Copies the waveform or spectral floats through fixed-size buffers and shape-based ISTFT framing. |
 | Unknown | Rejected before synthesis. | Unavailable. | Unavailable. | Unavailable. |
 
-The base already allowed LFM3-Audio frame interruption. If an unfinished
-depthformer returns a mix of NaNs and unequal finite logits, the top-k
-comparison can violate the ordering required by `nth_element`. This is a
-source-level finding. No crash was reproduced for that stage, which is
-outside the reference-encode gate.
+An interrupted LFM3-Audio depthformer could pass NaNs to the top-k
+comparison, which `nth_element` does not allow. LFM3-Audio-2B does not reach
+this: each frame costs 1.594e9 units, below both the base budget (2.5e9) and
+the CPU budget here (1.8e9), and 180 cancel points stopped no frame. A
+larger depthformer could reach it.
 
 ## Verification
 
@@ -117,7 +117,8 @@ with the candidate on the same host and weights. The baseline uses five CPU
 trials and three Metal trials. The candidate uses three in each lane. Decode
 times are medians. Largest chunk is the worst observed, including the final
 tail. Eval overhead is the median paired percentage difference from a decode
-without an eval callback.
+without an eval callback. A separate paired comparison with the base on two
+CPU threads measured a 3.4% longer audio decode.
 
 | Backend | Decode (ms) | Largest chunk (ms) | Chunks | Eval overhead |
 | --- | ---: | ---: | ---: | ---: |
