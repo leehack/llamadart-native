@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
@@ -22,7 +23,15 @@ namespace {
 using sampler_ptr =
     std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
 using candidates = std::vector<llama_token_data>;
-using shortlist = std::vector<std::pair<llama_token, float>>;
+struct shortlist {
+  std::vector<std::pair<llama_token, float>> tokens;
+  bool sorted = false;
+
+  bool operator==(const shortlist &other) const {
+    return tokens == other.tokens && sorted == other.sorted;
+  }
+  size_t size() const { return tokens.size(); }
+};
 
 constexpr size_t wide = 2048;
 constexpr float masked = -std::numeric_limits<float>::infinity();
@@ -37,6 +46,7 @@ struct settings {
   bool typical = false;
   bool xtc = false;
   bool dynamic_temp = false;
+  bool adaptive = false;
 };
 
 struct trace {
@@ -124,9 +134,10 @@ llama_sampler *capture(shortlist &output) {
     callbacks.apply = [](llama_sampler *sampler,
                          llama_token_data_array *array) {
       auto &out = *static_cast<shortlist *>(sampler->ctx);
-      out.clear();
+      out.tokens.clear();
+      out.sorted = array->sorted;
       for (size_t i = 0; i < array->size; ++i) {
-        out.emplace_back(array->data[i].id, array->data[i].logit);
+        out.tokens.emplace_back(array->data[i].id, array->data[i].logit);
       }
     };
     callbacks.clone = [](const llama_sampler *sampler) {
@@ -168,9 +179,11 @@ sampler_ptr make_chain(llama_sampler *grammar, const settings &options,
     llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(1.0f));
   }
   llama_sampler_chain_add(chain.get(), capture(output));
-  llama_sampler_chain_add(chain.get(), options.greedy
-                                           ? llama_sampler_init_greedy()
-                                           : llama_sampler_init_dist(seed));
+  llama_sampler_chain_add(
+      chain.get(), options.adaptive
+                       ? llama_sampler_init_adaptive_p(0.5f, 0.9f, seed)
+                   : options.greedy ? llama_sampler_init_greedy()
+                                    : llama_sampler_init_dist(seed));
   return chain;
 }
 
@@ -318,7 +331,11 @@ void test_certificate_failures() {
   // Unsorted min-p preserves input order if it keeps enough tokens.
   input[1].logit = 21.0f;
   std::swap(input[0], input[1]);
-  comparison({0, 1.0f, 0.05f}, allowed).check(input, {wide});
+  comparison in_order({0, 1.0f, 0.05f}, allowed);
+  in_order.check(input, {256});
+  assert((in_order.fast_list.tokens ==
+          std::vector<std::pair<llama_token, float>>{{1, 21.0f}, {0, 22.0f}}));
+  assert(!in_order.fast_list.sorted);
 
   // The reference adds logf(min_p) in float, rounding the threshold down.
   input = ranked();
@@ -430,6 +447,70 @@ void test_top_p_certificate_boundaries() {
   }
 }
 
+void test_min_p_only() {
+  const settings min_p{0, 1.0f, 0.05f};
+  std::vector<bool> allowed(wide, true);
+
+  // Illegal tokens above the legal maximum push it into the second probe.
+  std::fill_n(allowed.begin(), 300, false);
+  comparison(min_p, allowed).check(ranked(), {256, 768});
+
+  // Probed tokens: one at the threshold is kept, and one at the cutoff equal
+  // to the threshold could have unseen peers.
+  auto input = ranked();
+  allowed.assign(wide, true);
+  input[0].logit = 0.0f;
+  const float threshold = logf(0.05f);
+  for (size_t i = 1; i < wide; ++i) {
+    input[i].logit = -10.0f - static_cast<float>(i) / 32.0f;
+  }
+  input[700].logit = threshold;
+  comparison at_threshold(min_p, allowed);
+  at_threshold.check(input, {256});
+  assert(at_threshold.fast_list.size() == 2);
+  for (size_t i = 1; i < 300; ++i) {
+    input[i].logit = threshold;
+  }
+  comparison(min_p, allowed).check(input, {256, 768});
+  for (size_t i = 1; i < 1100; ++i) {
+    input[i].logit = threshold;
+  }
+  comparison(min_p, allowed).check(input, {256, 768, wide});
+
+  input = sharp();
+  allowed.assign(wide, false);
+  allowed[0] = allowed[1] = allowed[1400] = true;
+  input[1].logit = 21.0f;
+  comparison({0, 1.0f, 0.05f, 3}, allowed).check(input, {256, 768, wide});
+
+  // A sorted array takes upstream's other min-p path, which keeps every token
+  // once grammar masks the first one.
+  input = ranked();
+  allowed.assign(wide, true);
+  allowed[0] = false;
+  comparison sorted(min_p, allowed);
+  sorted.check(input, {wide}, true);
+  assert(sorted.fast_list.size() == wide);
+}
+
+void test_wide_top_k() {
+  std::vector<bool> allowed(wide, true);
+  const auto input = ranked();
+  comparison({200, 0.9f}, allowed).check(input, {256});
+  comparison({200, 1.0f}, allowed).check(input, {256});
+  comparison({1023, 1.0f}, allowed).check(input, {256, 768});
+  comparison({1024, 1.0f}, allowed).check(input, {wide});
+
+  auto tied = input;
+  tied[100].logit = tied[99].logit;
+  comparison({200, 1.0f}, allowed).check(tied, {256, 768, wide});
+
+  auto huge = input;
+  huge[0].logit = 1e9f;
+  comparison({200, 1.0f}, allowed).check(huge, {wide});
+  comparison({128, 1.0f}, allowed).check(huge, {256});
+}
+
 void test_nonfinite() {
   std::vector<bool> allowed(wide, true);
   auto input = ranked();
@@ -511,13 +592,57 @@ void test_distribution() {
   }
   assert(total == draws);
   assert(statistic < 87.9679); // 51 degrees of freedom, p > 0.001
+
+  // The same nucleus is certified under K = 200.
+  std::fill(histogram.begin(), histogram.end(), 0);
+  for (uint32_t seed = 0; seed < draws; ++seed) {
+    comparison paths({200}, allowed, seed);
+    ++histogram[paths.check(input, {256})];
+  }
+  double wide_nucleus = 0.0;
+  size_t wide_count = 0;
+  while (wide_nucleus < 0.95 * sum) {
+    wide_nucleus += weights[wide_count++];
+  }
+  assert(wide_count == nucleus);
+
+  // Min-p alone: the survivors keep input order, which is not rank order, and
+  // an illegal token has the highest logit.
+  input = ranked();
+  allowed.assign(wide, false);
+  input[0].logit = 3.0f;
+  input[1].logit = 0.0f;
+  input[2].logit = 1.0f;
+  input[3].logit = 2.0f;
+  for (size_t i = 4; i < wide; ++i) {
+    input[i].logit = -20.0f;
+  }
+  allowed[1] = allowed[2] = allowed[3] = true;
+  std::array<size_t, 4> survivors{};
+  for (uint32_t seed = 0; seed < draws; ++seed) {
+    comparison paths({0, 1.0f, 0.05f}, allowed, seed);
+    const auto selected = paths.check(input, {256});
+    assert(selected >= 1 && selected <= 3);
+    assert(paths.fast_list.tokens.front().first == 1);
+    ++survivors[selected];
+  }
+  const double total_weight = 1.0 + std::exp(1.0) + std::exp(2.0);
+  double min_p_statistic = 0.0;
+  for (size_t token = 1; token <= 3; ++token) {
+    const double expected_count =
+        draws * std::exp(static_cast<double>(token - 1)) / total_weight;
+    min_p_statistic +=
+        std::pow(survivors[token] - expected_count, 2) / expected_count;
+  }
+  assert(min_p_statistic < 13.816); // 2 degrees of freedom, p > 0.001
 }
 
 void test_randomized_reference() {
   std::mt19937 random(0x2444);
   size_t hits = 0;
   size_t fallbacks = 0;
-  for (uint32_t trial = 0; trial < 3500; ++trial) {
+  std::array<std::array<size_t, 2>, 2> new_certificates{};
+  for (uint32_t trial = 0; trial < 4500; ++trial) {
     const size_t size =
         std::array<size_t, 4>{255, 257, 1025, wide}[random() % 4];
     auto input = ranked(size);
@@ -539,7 +664,8 @@ void test_randomized_reference() {
       std::shuffle(input.begin() + 1, input.end(), random);
     }
     settings options{
-        std::array<int32_t, 6>{0, 1, 2, 64, 128, 129}[random() % 6],
+        std::array<int32_t, 10>{0, 1, 2, 64, 128, 129, 200, 500, 1000,
+                                1023}[random() % 10],
         std::array<float, 6>{0.2f, 0.5f, 0.95f, 0.95003f, 0.9999f,
                              1.0f}[random() % 6],
         std::array<float, 3>{0.0f, 0.05f, 0.5f}[random() % 3],
@@ -550,11 +676,38 @@ void test_randomized_reference() {
       options.p =
           std::nextafter(1.0f / two_weights, trial % 16 == 1 ? 1.0f : 0.0f);
     }
+    if (trial % 3 == 0) {
+      options.xtc = random() % 2 == 0;
+      options.dynamic_temp = random() % 2 == 0;
+      options.adaptive = random() % 2 == 0;
+    }
+    if (trial % 9 == 4) {
+      options.k = 0;
+      options.p = 1.0f;
+      options.min_p = 0.05f;
+    }
     comparison paths(options, allowed, trial);
-    paths.check(input, {}, sorted);
-    (paths.fast.sizes.back() == size ? fallbacks : hits)++;
+    // The second apply compares the state that the first one left behind.
+    for (int apply = 0; apply < 2; ++apply) {
+      const llama_token token = paths.check(input, {}, sorted);
+      const bool fallback = paths.fast.sizes.back() == size;
+      (fallback ? fallbacks : hits)++;
+      const bool min_p_only =
+          options.k == 0 && options.p == 1.0f && options.min_p > 0.0f;
+      if (size > 256 && (min_p_only || options.k > 128)) {
+        ++new_certificates[min_p_only ? 0 : 1][fallback ? 1 : 0];
+      }
+      if (token == LLAMA_TOKEN_NULL) {
+        break;
+      }
+      assert(llama_dart_sampler_accept(paths.optimized.get(), token));
+      assert(llama_dart_sampler_accept(paths.oracle.get(), token));
+    }
   }
   assert(hits > 100 && fallbacks > 100);
+  for (const auto &[certified, fallen] : new_certificates) {
+    assert(certified > 100 && fallen > 100);
+  }
 }
 
 void test_ownership() {
@@ -616,6 +769,92 @@ llama_token token_for(const llama_vocab *vocab, const std::string &piece) {
   }
   assert(false && "missing grammar fixture token");
   return LLAMA_TOKEN_NULL;
+}
+
+// The budget forces its end sequence while the wrapped grammar is applied to
+// every step it is not paused for.
+void test_reasoning_budget_composite(const char *path) {
+  auto params = llama_model_default_params();
+  params.vocab_only = true;
+  llama_model *model = llama_dart_model_load_from_file(path, params);
+  assert(model != nullptr);
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  const auto tag = [&](const char *text) {
+    llama_token tokens[8];
+    assert(llama_tokenize(vocab, text, static_cast<int32_t>(std::strlen(text)),
+                          tokens, 8, false, true) == 1);
+    return tokens[0];
+  };
+  const llama_token open = tag("<think>");
+  const llama_token close = tag("</think>");
+  const std::vector<bool> allowed(wide, true);
+  const auto compose = [&](llama_sampler *grammar, bool pause) {
+    return llama_dart_sampler_init_reasoning_budget(
+        vocab, "<think>", "</think>", nullptr, 2, pause, grammar, nullptr, 0);
+  };
+
+  for (const bool pause : {false, true}) {
+    trace record;
+    {
+      sampler_ptr owned(wrap(recording_grammar(record, allowed), {}),
+                        llama_sampler_free);
+      // A failed init leaves the wrapper with the caller.
+      assert(llama_dart_sampler_init_reasoning_budget(
+                 vocab, "", "</think>", nullptr, 2, pause, owned.get(), nullptr,
+                 0) == nullptr);
+      assert(record.frees == 0);
+
+      sampler_ptr budget(compose(owned.get(), pause), llama_sampler_free);
+      assert(budget);
+      owned.release();
+
+      const auto step = [&](llama_sampler *sampler, size_t kept,
+                            bool grammar_runs) {
+        const size_t probes = record.sizes.size();
+        auto input = ranked();
+        llama_token_data_array array{input.data(), input.size(), -1, false};
+        llama_sampler_apply(sampler, &array);
+        assert((record.sizes.size() != probes) == grammar_runs);
+        if (kept != 0) {
+          assert(array.size == kept);
+        }
+        return array;
+      };
+      const auto only = [&](llama_sampler *sampler, llama_token forced,
+                            bool grammar_runs) {
+        auto input = ranked();
+        llama_token_data_array array{input.data(), input.size(), -1, false};
+        const size_t probes = record.sizes.size();
+        llama_sampler_apply(sampler, &array);
+        assert((record.sizes.size() != probes) == grammar_runs);
+        for (size_t i = 0; i < array.size; ++i) {
+          if (std::isfinite(array.data[i].logit)) {
+            assert(array.data[i].id == forced);
+          }
+        }
+      };
+
+      step(budget.get(), 64, true); // idle
+      llama_sampler_accept(budget.get(), open);
+      step(budget.get(), pause ? wide : 64, !pause); // counting
+      llama_sampler_accept(budget.get(), 3);
+      llama_sampler_accept(budget.get(), 4);
+      only(budget.get(), close, !pause); // forced close
+      sampler_ptr fork(llama_sampler_clone(budget.get()), llama_sampler_free);
+      assert(fork && record.clones == 1);
+      llama_sampler_accept(budget.get(), close);
+      step(budget.get(), 64, true); // done
+      assert((record.accepted ==
+              (pause ? std::vector<llama_token>{open}
+                     : std::vector<llama_token>{open, 3, 4, close})));
+      only(fork.get(), close, !pause);
+      llama_sampler_reset(budget.get());
+      assert(record.resets == 1);
+      step(budget.get(), 64, true);
+    }
+    assert(record.frees == 2);
+  }
+  llama_dart_exit_free(model);
 }
 
 void test_real_grammar(const char *path) {
@@ -686,16 +925,51 @@ void test_real_grammar(const char *path) {
   llama_dart_exit_free(model);
 }
 
+void test_real_grammar_filters(const char *path) {
+  auto params = llama_model_default_params();
+  params.vocab_only = true;
+  llama_model *model = llama_dart_model_load_from_file(path, params);
+  assert(model != nullptr);
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  const auto make_grammar = [&] {
+    llama_sampler *result = llama_sampler_init_grammar(
+        vocab, R"gbnf(root ::= "{" "\"" "a" "\"" "}")gbnf", "root");
+    assert(result != nullptr);
+    return result;
+  };
+  const std::vector<bool> unused;
+  for (const settings options :
+       {settings{0, 1.0f, 0.05f}, settings{200, 0.9f}}) {
+    comparison paths(options, unused, 42, make_grammar(), make_grammar());
+    for (const char *piece : {"{", "\"", "a", "\"", "}"}) {
+      const llama_token next = token_for(vocab, piece);
+      auto input = ranked(llama_vocab_n_tokens(vocab));
+      for (auto &token : input) {
+        token.logit = token.id == next ? 22.0f : -40.0f;
+      }
+      // K = 200 needs that many legal tokens, so it falls back here.
+      assert(paths.check(input, options.k == 0
+                                    ? std::vector<size_t>{256}
+                                    : std::vector<size_t>{}) == next);
+    }
+  }
+  llama_dart_exit_free(model);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   assert(argc == 2);
   test_probe_paths();
   test_certificate_failures();
+  test_min_p_only();
+  test_wide_top_k();
   test_top_p_certificate_boundaries();
   test_nonfinite();
   test_distribution();
   test_randomized_reference();
   test_ownership();
   test_real_grammar(argv[1]);
+  test_real_grammar_filters(argv[1]);
+  test_reasoning_budget_composite(argv[1]);
 }

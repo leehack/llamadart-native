@@ -3277,6 +3277,7 @@ struct llama_dart_grammar_top_k_p {
   std::array<const llama_token_data *, grammar_probe_second + 1> ranked;
   std::array<llama_token_data, grammar_probe_second> probed;
   std::array<llama_token_data, grammar_probe_second> valid;
+  std::array<const llama_token_data *, grammar_probe_second> valid_source;
 };
 
 static bool grammar_higher_rank(const llama_token_data *a,
@@ -3408,6 +3409,36 @@ static bool grammar_certify_min_p(const llama_dart_grammar_top_k_p &context,
          grammar_unique_prefix(context.valid.data(), count, kept);
 }
 
+// Upstream's min-p keeps the survivors of an unsorted array in its order, and
+// which tokens survive does not depend on ties.
+static bool
+grammar_certify_min_p_unsorted(llama_dart_grammar_top_k_p &context,
+                               llama_token_data_array &candidates,
+                               size_t count, float cutoff) {
+  if (count == 0) {
+    return false;
+  }
+  const float threshold = context.valid[0].logit + logf(context.min_p);
+  if (!(cutoff < threshold)) {
+    return false;
+  }
+  size_t kept = 0;
+  while (kept < count && context.valid[kept].logit >= threshold) {
+    ++kept;
+  }
+  if (kept < context.min_keep) {
+    return false;
+  }
+  auto *const source = context.valid_source.data();
+  std::sort(source, source + kept);
+  // Forward in place: the i-th source is at or after data + i.
+  for (size_t i = 0; i < kept; ++i) {
+    candidates.data[i] = *source[i];
+  }
+  candidates.size = kept;
+  return true;
+}
+
 static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
                                  llama_token_data_array &candidates,
                                  size_t start, size_t end) {
@@ -3422,6 +3453,7 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
   size_t count = 0;
   for (size_t i = 0; i < end; ++i) {
     if (std::isfinite(context.probed[i].logit)) {
+      context.valid_source[count] = context.ranked[i];
       context.valid[count++] = context.probed[i];
     }
   }
@@ -3433,6 +3465,9 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
 
   if (candidates.sorted || (context.k != 0 && count >= context.k)) {
     return false;
+  }
+  if (context.k == 0 && context.top_p >= 1.0f) {
+    return grammar_certify_min_p_unsorted(context, candidates, count, cutoff);
   }
   size_t tail = candidates.size - end;
   // Tied probed tokens cannot be placed ahead of their unseen peers. Count
@@ -3458,17 +3493,20 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
 
 static bool grammar_progressive_probe(llama_dart_grammar_top_k_p &context,
                                       llama_token_data_array &candidates) {
-  // Above 128, upstream top-k changes to its bucket sort. Keep the full
-  // grammar path for those K values.
+  // Without a filter the output is every legal token, and min-p alone takes
+  // another path for a sorted array.
   if (candidates.size <= 1 ||
       candidates.size >
           static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
-      candidates.selected != -1 || context.k > 128 ||
-      (context.k == 0 && context.top_p >= 1.0f)) {
+      candidates.selected != -1 || context.k >= grammar_probe_second ||
+      (context.k == 0 && context.top_p >= 1.0f &&
+       (context.min_p == 0.0f || candidates.sorted))) {
     return false;
   }
   const auto infinity = std::numeric_limits<float>::infinity();
-  // Top-p without top-k can bucket logits using int(6.4*x + 64).
+  // Top-p without top-k, and top-k above 128, can bucket logits using
+  // int(6.4*x + 64). Their result matches the certified prefix because every
+  // certificate needs strictly ordered logits.
   constexpr float max_bucket_logit =
       static_cast<float>(std::numeric_limits<int32_t>::max()) / 8.0f;
   const bool single = context.k == 1 && context.top_p >= 1.0f &&
@@ -3478,7 +3516,8 @@ static bool grammar_progressive_probe(llama_dart_grammar_top_k_p &context,
   for (size_t i = 0; i < candidates.size; ++i) {
     const auto *candidate = candidates.data + i;
     if (!(candidate->logit < infinity) ||
-        (context.k == 0 && candidate->logit > max_bucket_logit) ||
+        ((context.k == 0 || context.k > 128) &&
+         candidate->logit > max_bucket_logit) ||
         (candidates.sorted && i != 0 &&
          candidate[-1].logit < candidate->logit)) {
       return false;
@@ -3572,7 +3611,7 @@ static llama_sampler *llama_dart_grammar_top_k_p_wrap(llama_sampler *grammar,
                                                       size_t min_keep) {
   auto context =
       std::make_unique<llama_dart_grammar_top_k_p>(llama_dart_grammar_top_k_p{
-          grammar, k, top_p, min_p, min_keep, {}, {}, {}});
+          grammar, k, top_p, min_p, min_keep, {}, {}, {}, {}});
 #if defined(LLAMADART_TESTING)
   if (g_test_grammar_top_k_p_init_hook != nullptr) {
     g_test_grammar_top_k_p_init_hook();
