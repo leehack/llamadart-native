@@ -1,7 +1,7 @@
 // Manual probe, not run by CI: C exit() through FFI from the main isolate of
 // a Dart program while its isolates use libllamadart. It shows what the exit
-// handler of libllamadart costs a Dart VM, which aborts when its isolates run
-// while exit() takes its time (docs/v060_2_wrapper_rebuild.md).
+// wait in libllamadart can expose a separate Dart VM abort when isolates are
+// still active (docs/v120_4_wrapper_rebuild.md).
 //
 //   g++ -std=c++17 -shared -fPIC -Ithird_party/llama.cpp/include \
 //     -Ithird_party/llama.cpp/ggml/include \

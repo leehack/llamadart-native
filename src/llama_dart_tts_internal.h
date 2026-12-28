@@ -95,21 +95,21 @@ llama_dart_tts_release_task_resources(llama_dart_tts *tts) {
 
 // A TTS call behind the barrier. An exception fails the task like any other
 // upstream error, so that the next step does not continue it.
-template <typename Call>
+// Guard admits the release of the task's resources, which calls llama.cpp
+// again; it throws when the process is exiting, and the task keeps them.
+template <typename Guard, typename Call>
 static llama_dart_tts_status llama_dart_tts_barrier(llama_dart_tts *tts,
                                                     Call &&call) noexcept {
   const llama_dart_tts_status status =
       llama_dart_barrier(LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR, call);
   if (tts != nullptr && llama_dart_error.set) {
-    // Releasing the task's resources calls llama.cpp again.
-    llama_dart_exit_call_begin();
     try {
+      Guard guard;
       llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
                           llama_dart_error.message);
     } catch (...) {
       tts->state = LLAMA_DART_TTS_STATE_FAILED;
     }
-    llama_dart_exit_call_end();
   }
   return status;
 }

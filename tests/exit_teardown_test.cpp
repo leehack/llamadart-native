@@ -36,6 +36,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__has_feature)
@@ -48,6 +49,7 @@
 #endif
 
 #if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__)
+#include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -859,6 +861,110 @@ int test_exit_status() {
   return 0;
 }
 
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__)
+int32_t gpu_test_registrations() {
+  const auto get_count = reinterpret_cast<decltype(&llama_dart_test_exit_registrations)>(
+      dlsym(RTLD_DEFAULT, "llama_dart_test_exit_registrations"));
+  assert(get_count != nullptr);
+  return get_count();
+}
+
+void set_gpu_test_interval(int32_t ms) {
+  const auto set_interval =
+      reinterpret_cast<decltype(&llama_dart_test_set_exit_register_interval_ms)>(
+          dlsym(RTLD_DEFAULT, "llama_dart_test_set_exit_register_interval_ms"));
+  assert(set_interval != nullptr);
+  set_interval(ms);
+}
+
+void register_test_gpu() {
+  static ggml_backend_device device{};
+  device.iface.get_name = [](ggml_backend_dev_t) { return "test-gpu"; };
+  device.iface.get_description = [](ggml_backend_dev_t) { return "Exit ordering stand-in"; };
+  device.iface.get_type = [](ggml_backend_dev_t) { return GGML_BACKEND_DEVICE_TYPE_GPU; };
+  ggml_backend_device_register(&device);
+}
+
+std::atomic<bool> gpu_worker_started{false};
+std::atomic<bool> gpu_worker_ended{false};
+int8_t gpu_cancel_flag = 0;
+
+void gpu_driver_handler() {
+  if (!gpu_worker_ended.load() || llama_dart_test_exit_in_flight_calls() != 0) {
+    fputs("driver teardown started before the guarded call ended\n", stderr);
+    _Exit(EXIT_FAILURE);
+  }
+}
+
+// Outlasts the settle time, which must not stand in for the wait itself.
+constexpr int kGpuCallTailMs = 300;
+
+std::atomic<bool> gpu_test_exit_observed{false};
+std::atomic<bool> gpu_test_observer_started{false};
+std::chrono::steady_clock::time_point gpu_exit_start;
+
+int64_t gpu_exit_elapsed_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - gpu_exit_start).count();
+}
+
+bool gpu_exit_refused() {
+  const char *error = llama_dart_last_error();
+  return error != nullptr && strcmp(error, "the process is exiting") == 0;
+}
+
+void start_gpu_exit_observer() {
+  gpu_test_observer_started.store(true);
+  std::thread([] {
+    auto params = llama_model_default_params();
+    for (;;) {
+      // An invalid owner exercises creator admission without starting a load.
+      assert(llama_dart_owner_model_load_from_file(
+                 reinterpret_cast<void *>(1), nullptr, params) == nullptr);
+      if (gpu_exit_refused()) break;
+      sleep_ms(1);
+    }
+    gpu_test_exit_observed.store(true);
+  }).detach();
+}
+
+void track_gpu_test_object() {
+  static int object;
+  assert(llama_dart_exit_track(&object, [](void *) {}, LLAMA_DART_EXIT_STAGE_MODEL));
+}
+
+template <typename Child>
+int check_gpu_exit(Child &&run_child) {
+  int output[2];
+  assert(pipe(output) == 0);
+  const pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    close(output[0]);
+    assert(dup2(output[1], STDOUT_FILENO) >= 0);
+    close(output[1]);
+    assert(atexit([] { printf(";host handler ran"); }) == 0);
+    run_child();
+    printf("flushed at exit");
+    gpu_exit_start = std::chrono::steady_clock::now();
+    exit(37);
+  }
+  close(output[1]);
+  std::string text;
+  char buffer[64];
+  for (ssize_t count; (count = read(output[0], buffer, sizeof(buffer))) > 0;) {
+    text.append(buffer, static_cast<size_t>(count));
+  }
+  close(output[0]);
+  int status = 0;
+  assert(waitpid(child, &status, 0) == child);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 37);
+  assert(text == "flushed at exit;host handler ran");
+  return 0;
+}
+
+#endif
+
 std::string g_system_info;
 
 // Uses the static behind llama_print_system_info, which teardown must find
@@ -1330,6 +1436,694 @@ model_fixture load_model(const char *path, model_options options = {}) {
   }
   return fixture;
 }
+
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__)
+struct gpu_eval_fixture {
+  llama_context *context = nullptr;
+  void (*action)() = nullptr;
+
+  void init(llama_model *model, bool abort_callback = false,
+            llama_context *paired = nullptr) {
+    auto params = llama_context_default_params();
+    params.n_ctx = 128;
+    params.n_threads = params.n_threads_batch = 1;
+    params.ctx_other = paired;
+    params.cb_eval_user_data = this;
+    params.cb_eval = [](ggml_tensor *, bool, void *data) {
+      auto &fixture = *static_cast<gpu_eval_fixture *>(data);
+      if (auto once = std::exchange(fixture.action, nullptr)) once();
+      return false;
+    };
+    if (abort_callback) {
+      params.abort_callback = llama_dart_cancel_flag_abort_callback;
+      params.abort_callback_data = &gpu_cancel_flag;
+    }
+    context = llama_dart_init_from_model(model, params);
+    assert(context != nullptr);
+  }
+
+  int32_t decode() const {
+    llama_token token = 3;
+    return llama_dart_decode(context, llama_batch_get_one(&token, 1));
+  }
+
+  void warm(int count) const {
+    for (int i = 0; i < count; ++i) {
+      llama_memory_clear(llama_get_memory(context), false);
+      assert(decode() == 0);
+    }
+  }
+};
+
+struct gpu_test_models {
+  llama_model *gpu_model = nullptr;
+  llama_model *cpu_model = nullptr;
+  gpu_eval_fixture gpu, second, cpu;
+
+  explicit gpu_test_models(const char *path) {
+    init_backends();
+    static ggml_backend_dev_t no_devices[] = {nullptr};
+    auto params = llama_model_default_params();
+    params.n_gpu_layers = 0;
+    gpu_model = llama_dart_model_load_from_file(path, params);
+    assert(gpu_model != nullptr);
+    params.devices = no_devices;
+    cpu_model = llama_dart_model_load_from_file(path, params);
+    assert(cpu_model != nullptr);
+    gpu.init(gpu_model);
+    second.init(gpu_model);
+    cpu.init(cpu_model, true);
+  }
+};
+
+gpu_test_models *gpu_models = nullptr;
+const char *gpu_model_path = nullptr;
+const char *gpu_test_module = nullptr;
+std::atomic<bool> gpu_post_call_read{false};
+std::atomic<bool> gpu_free_finished{false};
+std::thread *gpu_test_worker = nullptr;
+static int gpu_free_object;
+
+void assert_refused_work() {
+  llama_token token = 3;
+  assert(llama_dart_decode(gpu_models->second.context, llama_batch_get_one(&token, 1)) ==
+         LLAMA_DART_STATUS_EXCEPTION);
+  assert(gpu_exit_refused());
+  assert(llama_dart_model_load_from_file(gpu_model_path,
+                                        llama_model_default_params()) == nullptr);
+  assert(gpu_exit_refused());
+}
+
+void hold_gpu_eval_until_exit() {
+  gpu_worker_started.store(true);
+  while (!llama_dart_cancel_flag_abort_callback(&gpu_cancel_flag)) sleep_ms(1);
+  sleep_ms(kGpuCallTailMs);
+}
+
+void start_held_gpu_eval() {
+  gpu_models->gpu.action = hold_gpu_eval_until_exit;
+  std::thread([] {
+    llama_memory_clear(llama_get_memory(gpu_models->gpu.context), false);
+    assert(gpu_models->gpu.decode() == 0);
+    gpu_worker_ended.store(true);
+  }).detach();
+  while (!gpu_worker_started.load()) sleep_ms(1);
+}
+
+void join_gpu_worker() {
+  gpu_test_worker->join();
+  delete gpu_test_worker;
+}
+
+struct gpu_asr_session {
+  static constexpr int32_t kRows = 2;
+  int32_t rows = 0;
+  std::vector<float> embedding;
+  std::vector<float> audio;
+  llama_dart_asr_stream *stream = nullptr;
+
+  gpu_asr_session() {
+    embedding.assign(kRows * llama_model_n_embd_inp(gpu_models->gpu_model), 0.25f);
+    audio.assign(llama_dart_asr_stream_step_samples(
+                     LLAMA_DART_ASR_STREAM_MODE_PROMPTED_CHUNKS), 0.25f);
+    const llama_dart_asr_test_input input{
+        this,
+        [](void *, const float *, size_t) { return 0; },
+        [](void *) { return 0; },
+        [](void *data) { return static_cast<gpu_asr_session *>(data)->rows; },
+        embedding.data(),
+    };
+    llama_memory_clear(llama_get_memory(gpu_models->gpu.context), false);
+    stream = llama_dart_test_asr_input_stream(&input, gpu_models->gpu.context);
+    assert(llama_dart_exit_track(stream, [](void *) {}, LLAMA_DART_EXIT_STAGE_SESSION));
+  }
+
+  void push(size_t parts = 1) {
+    size_t accepted = 0;
+    assert(llama_dart_asr_stream_push(stream, audio.data(), audio.size() / parts, &accepted) ==
+           LLAMA_DART_ASR_STREAM_STATUS_OK);
+  }
+
+  llama_dart_asr_stream_status step() {
+    llama_dart_asr_stream_progress progress{};
+    progress.struct_size = sizeof(progress);
+    return llama_dart_asr_stream_step(stream, &progress);
+  }
+
+  llama_pos last_position() const {
+    return llama_memory_seq_pos_max(llama_get_memory(gpu_models->gpu.context), 0);
+  }
+};
+
+template <typename Call>
+void expect_gpu_registration(const char *what, bool expected, Call &&call) {
+  const auto before = gpu_test_registrations();
+  call();
+  if ((gpu_test_registrations() > before) != expected) {
+    fprintf(stderr, "%s: registered=%d\n", what, !expected);
+    abort();
+  }
+}
+
+// Each object and each kind of graph keeps its own first uses: a session can
+// reach a later graph after many evaluations of an earlier one.
+void check_gpu_device_uses() {
+  set_gpu_test_interval(60000);
+  gpu_asr_session asr;
+  // Microphone chunks are shorter than the encoder's window, so most steps
+  // only buffer and must not spend its first uses.
+  constexpr size_t kParts = 20;
+  const auto step_part = [&] {
+    asr.push(kParts);
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  };
+  expect_gpu_registration("ASR step without audio", false, [&] {
+    assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+  expect_gpu_registration("first ASR step", true, step_part);
+  expect_gpu_registration("ASR buffering", false, [&] {
+    for (int i = 0; i < 40; ++i) step_part();
+  });
+  expect_gpu_registration("ASR decode", true, [&] {
+    asr.rows = asr.kRows;
+    step_part();
+  });
+  gpu_asr_session flushed;
+  for (int i = 0; i < 2; ++i) {
+    flushed.push(kParts);
+    assert(flushed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  }
+  assert(llama_dart_asr_stream_finish(flushed.stream) == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  expect_gpu_registration("ASR flush", true, [&] {
+    assert(flushed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  });
+
+  gpu_asr_session failed;
+  failed.push(kParts);
+  assert(failed.step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+  failed.rows = -2;
+  failed.push(kParts);
+  expect_gpu_registration("failed ASR step", true, [&] {
+    assert(failed.step() == LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR);
+  });
+
+  auto *tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
+  expect_gpu_registration("TTS generation", true, [&] {
+    llama_dart_tts_progress progress{};
+    progress.struct_size = sizeof(progress);
+    assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
+  });
+
+  ggml_backend_t backend = llama_dart_ggml_backend_dev_init(
+      ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), nullptr);
+  auto *scheduler = ggml_backend_sched_new(&backend, nullptr, 1, 16, false, true);
+  assert(llama_dart_exit_track(scheduler, [](void *) {}, LLAMA_DART_EXIT_STAGE_SCHEDULER));
+  auto *ggml = ggml_init({ggml_tensor_overhead() * 4 + ggml_graph_overhead_custom(16, false),
+                          nullptr, true});
+  auto *graph = ggml_new_graph_custom(ggml, 16, false);
+  auto *value = ggml_new_tensor_1d(ggml, GGML_TYPE_F32, 2);
+  ggml_build_forward_expand(graph, ggml_add(ggml, value, value));
+  assert(llama_dart_ggml_backend_sched_alloc_graph(scheduler, graph));
+  expect_gpu_registration("scheduler", true, [&] {
+    assert(llama_dart_ggml_backend_sched_graph_compute(scheduler, graph) ==
+           GGML_STATUS_SUCCESS);
+  });
+  assert(llama_dart_exit_untrack(scheduler));
+  ggml_backend_sched_free(scheduler);
+  ggml_free(ggml);
+  ggml_backend_free(backend);
+
+  static int projector;
+  const int8_t cancelled = 1;
+  assert(llama_dart_exit_track(&projector, [](void *) {}, LLAMA_DART_EXIT_STAGE_CONTEXT));
+  expect_gpu_registration("projector", true, [&] {
+    assert(llama_dart_mtmd_encode_chunk_cancellable(
+               reinterpret_cast<mtmd_context *>(&projector), nullptr, &cancelled) ==
+           LLAMA_DART_MTMD_ENCODE_CANCELLED);
+  });
+
+  gpu_models->gpu.warm(20);
+  llama_dart_speculative *speculative = nullptr;
+  expect_gpu_registration("draft context", true, [&] {
+    llama_dart_speculative_params params{};
+    params.type_names = "draft-simple";
+    params.draft_token_max = 2;
+    auto context = llama_context_default_params();
+    context.n_ctx = 128;
+    speculative = llama_dart_speculative_init(gpu_models->gpu_model, gpu_models->gpu_model,
+                                              gpu_models->gpu.context, context, &params);
+    assert(speculative != nullptr);
+  });
+  expect_gpu_registration("refused session", false, [] {
+    llama_dart_tts_status tts_status;
+    assert(llama_dart_tts_init(nullptr, nullptr, &tts_status) == nullptr);
+    llama_dart_asr_stream_status asr_status;
+    assert(llama_dart_asr_stream_init(nullptr, nullptr, 0, nullptr, &asr_status) == nullptr);
+    assert(llama_dart_speculative_init(nullptr, nullptr, nullptr,
+                                       llama_context_default_params(), nullptr) == nullptr);
+  });
+  llama_token token = 3;
+  expect_gpu_registration("draft process", true, [&] {
+    assert(llama_dart_speculative_process_batch(speculative, llama_batch_get_one(&token, 1)));
+  });
+  for (int i = 0; i < 20; ++i)
+    assert(llama_dart_speculative_process_batch(speculative, llama_batch_get_one(&token, 1)));
+  expect_gpu_registration("draft generation", true, [&] {
+    llama_token drafted[2];
+    assert(llama_dart_speculative_draft(speculative, 0, 1, token, &token, 1, 2, drafted, 2) >= 0);
+  });
+
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  static const llama_model_tensor_buft_override overrides[] = {{nullptr, nullptr}};
+  expect_gpu_registration("CPU-only context", false, [] { gpu_models->cpu.warm(1); });
+  auto params = llama_model_default_params();
+  params.devices = no_devices;
+  params.tensor_buft_overrides = overrides;
+  auto *overridden = llama_dart_model_load_from_file(gpu_model_path, params);
+  assert(overridden != nullptr);
+  gpu_eval_fixture on_override;
+  on_override.init(overridden);
+  expect_gpu_registration("buffer override", true, [&] { on_override.warm(1); });
+
+  gpu_eval_fixture paired;
+  paired.init(gpu_models->cpu_model, false, gpu_models->gpu.context);
+  expect_gpu_registration("paired context", true, [&] { paired.warm(1); });
+}
+
+void check_gpu_sessions_refused(gpu_asr_session &asr, llama_dart_tts *tts) {
+  const auto position = asr.last_position();
+  assert(position == asr.kRows - 1);
+  assert(asr.step() == LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR && gpu_exit_refused());
+  assert(asr.last_position() == position);
+  assert(llama_dart_asr_stream_reset(asr.stream) ==
+         LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR && gpu_exit_refused());
+  assert(asr.last_position() == position);
+
+  llama_dart_tts_progress progress{};
+  progress.struct_size = sizeof(progress);
+  assert(llama_dart_tts_step(tts, &progress) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
+         gpu_exit_refused());
+  assert(*llama_dart_tts_last_error(tts) == '\0');
+  assert(llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR &&
+         gpu_exit_refused());
+}
+
+int test_exit_gpu(const std::string &scenario, const char *path, const char *module) {
+  return check_gpu_exit([&] {
+    llama_dart_set_log_level(3);
+    gpu_model_path = path;
+    gpu_test_module = module;
+    const bool contexts = path != nullptr;
+    if (contexts) gpu_models = new gpu_test_models(path);
+
+    if (scenario == "exit-gpu-refuses-new-work") {
+      assert(atexit([] {
+        assert_refused_work();
+        llama_dart_exit_free(&gpu_free_object);
+        assert(gpu_free_finished.load());
+        const auto *vocab = llama_model_get_vocab(gpu_models->gpu_model);
+        llama_token tokens[4]{};
+        const auto piece = vocabulary_piece(kGrammarToken);
+        assert(llama_dart_tokenize(vocab, piece.c_str(), 2, tokens, 4, false, false) == 2);
+        assert(tokens[0] == kSpaceToken && tokens[1] == kGrammarToken);
+      }) == 0);
+    }
+    static gpu_asr_session *refused_asr = nullptr;
+    static llama_dart_tts *refused_tts = nullptr;
+    if (scenario == "exit-gpu-sessions-refused") {
+      assert(atexit([] { check_gpu_sessions_refused(*refused_asr, refused_tts); }) == 0);
+    }
+    if (scenario == "exit-gpu-host-join" ||
+        scenario == "exit-gpu-cpu-only-not-delayed" ||
+        scenario == "exit-gpu-cpu-only-under-plain" ||
+        scenario == "exit-gpu-nested-under-cpu-only-refused") {
+      assert(atexit(join_gpu_worker) == 0);
+    }
+
+    if (scenario == "exit-no-gpu-not-armed") {
+      assert(atexit([] {
+        assert(gpu_exit_elapsed_ms() < 500);
+        auto *ngram = make_test_ngram(4, 8);
+        assert(ngram != nullptr);
+        llama_dart_exit_free(ngram);
+        assert(gpu_test_registrations() == 0);
+      }) == 0);
+    } else {
+      register_test_gpu();
+      if (scenario == "exit-gpu-cpu-only-not-delayed") {
+        assert(atexit([] {
+          assert(gpu_exit_elapsed_ms() < 500);
+          assert(!gpu_worker_ended.load());
+        }) == 0);
+      } else if (scenario == "exit-gpu-wait-is-bounded") {
+        assert(atexit([] {
+          assert(gpu_exit_elapsed_ms() < 1500);
+          assert(!gpu_worker_ended.load());
+        }) == 0);
+      } else if (scenario == "exit-gpu-own-call") {
+        assert(atexit([] { assert(gpu_exit_elapsed_ms() < 1500); }) == 0);
+      } else if (scenario == "exit-gpu-settle") {
+        assert(atexit([] {
+          gpu_driver_handler();
+          assert(gpu_post_call_read.load());
+        }) == 0);
+      } else if (scenario == "exit-gpu-free-during-settle") {
+        assert(atexit([] {
+          gpu_driver_handler();
+          assert(gpu_free_finished.load());
+        }) == 0);
+      } else if (scenario == "exit-gpu-nested-under-cpu-only-waits") {
+        assert(atexit([] {
+          assert(gpu_worker_ended.load());
+          assert(gpu_post_call_read.load());
+        }) == 0);
+      } else if (scenario != "exit-gpu-host-join" && scenario != "exit-gpu-registration-bound" &&
+                 scenario != "exit-gpu-device-uses" && scenario != "exit-gpu-sessions-refused") {
+        assert(atexit(gpu_driver_handler) == 0);
+      }
+    }
+    track_gpu_test_object();
+
+    if (scenario == "exit-gpu-device-uses") {
+      check_gpu_device_uses();
+      return;
+    }
+    if (scenario == "exit-gpu-sessions-refused") {
+      refused_asr = new gpu_asr_session();
+      refused_asr->rows = refused_asr->kRows;
+      refused_asr->push();
+      assert(refused_asr->step() == LLAMA_DART_ASR_STREAM_STATUS_OK);
+      refused_tts = llama_dart_test_tts_create_streamed_dummy(gpu_models->gpu.context);
+      return;
+    }
+
+    if (scenario == "exit-gpu-registers-after-create") {
+      assert(atexit(gpu_driver_handler) == 0);
+      static int second;
+      assert(llama_dart_exit_track(&second, [](void *) {}, LLAMA_DART_EXIT_STAGE_MODEL));
+    } else if (scenario == "exit-gpu-first-use-after-cpu-evaluations") {
+      gpu_models->cpu.warm(20);
+      gpu_models->gpu.action = [] { assert(atexit(gpu_driver_handler) == 0); };
+      gpu_models->gpu.warm(1);
+    } else if (scenario == "exit-gpu-first-use-gpu-first") {
+      gpu_models->gpu.action = [] { assert(atexit(gpu_driver_handler) == 0); };
+      gpu_models->gpu.warm(1);
+      gpu_models->cpu.warm(20);
+    } else if (scenario == "exit-gpu-first-use-second-context") {
+      gpu_models->gpu.warm(20);
+      gpu_models->second.action = [] { assert(atexit(gpu_driver_handler) == 0); };
+      gpu_models->second.warm(1);
+    } else if (scenario == "exit-gpu-later-first-use") {
+      gpu_models->gpu.warm(4);
+      gpu_models->gpu.action = [] { assert(atexit(gpu_driver_handler) == 0); };
+      gpu_models->gpu.warm(1);
+    } else if (scenario == "exit-gpu-registers-after-library-load") {
+      gpu_models->gpu.warm(20);
+      auto *outside = dlopen(gpu_test_module, RTLD_NOW | RTLD_LOCAL);
+      assert(outside != nullptr);
+      expect_gpu_registration("load outside a call", true, [] { gpu_models->gpu.warm(1); });
+      assert(dlclose(outside) == 0);
+      gpu_models->gpu.action = [] {
+        assert(gpu_test_module != nullptr);
+        assert(dlopen(gpu_test_module, RTLD_NOW | RTLD_LOCAL) != nullptr);
+        assert(atexit(gpu_driver_handler) == 0);
+      };
+      gpu_models->gpu.warm(1);
+    } else if (scenario == "exit-gpu-registers-after-interval") {
+      gpu_models->gpu.warm(20);
+      set_gpu_test_interval(50);
+      sleep_ms(60);
+      gpu_models->gpu.action = [] { assert(atexit(gpu_driver_handler) == 0); };
+      gpu_models->gpu.warm(1);
+    } else if (scenario == "exit-gpu-registration-bound") {
+      set_gpu_test_interval(60000);
+      gpu_models->gpu.warm(16);
+      const auto registrations = gpu_test_registrations();
+      gpu_models->gpu.warm(200);
+      assert(gpu_test_registrations() == registrations);
+      gpu_models->cpu.warm(20);
+      assert(gpu_test_registrations() == registrations);
+      return;
+    }
+
+    if (scenario == "exit-gpu-own-call") {
+      // The exiting thread never returns to end its own call.
+      llama_dart_exit_call_begin();
+    } else if (scenario == "exit-gpu-waits-for-call" || scenario == "exit-gpu-default-devices-waits") {
+      start_held_gpu_eval();
+    } else if (scenario == "exit-gpu-host-join") {
+      auto *stream = tmpfile();
+      assert(stream != nullptr);
+      gpu_models->gpu.action = [] { gpu_worker_started.store(true); };
+      gpu_test_worker = new std::thread([stream] {
+        flockfile(stream);
+        for (;;) {
+          const int32_t status = gpu_models->gpu.decode();
+          if (status == LLAMA_DART_STATUS_EXCEPTION) {
+            assert(gpu_exit_refused());
+            break;
+          }
+          assert(status == 0);
+          llama_dart_memory_clear(llama_get_memory(gpu_models->gpu.context), false);
+        }
+        funlockfile(stream);
+        fclose(stream);
+      });
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-cpu-only-not-delayed" ||
+               scenario == "exit-gpu-cpu-only-under-plain") {
+      const bool wrapped = scenario == "exit-gpu-cpu-only-under-plain";
+      if (wrapped) start_gpu_exit_observer();
+      gpu_test_worker = new std::thread([wrapped] {
+        if (wrapped) llama_dart_exit_call_begin();
+        gpu_models->cpu.action = [] {
+          gpu_worker_started.store(true);
+          if (gpu_test_observer_started.load()) {
+            while (!gpu_test_exit_observed.load()) sleep_ms(1);
+          } else {
+            sleep_ms(2000);
+          }
+          assert(!llama_dart_cancel_flag_abort_callback(&gpu_cancel_flag));
+        };
+        assert(gpu_models->cpu.decode() == 0);
+        gpu_worker_ended.store(true);
+        if (wrapped) llama_dart_exit_call_end();
+      });
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-nested-under-cpu-only-waits") {
+      start_gpu_exit_observer();
+      gpu_models->cpu.action = [] {
+        llama_dart_exit_call_begin();
+        gpu_worker_started.store(true);
+        while (!gpu_test_exit_observed.load()) sleep_ms(1);
+        sleep_ms(kGpuCallTailMs);
+        gpu_worker_ended.store(true);
+        llama_dart_exit_call_end();
+        sleep_ms(100);
+        gpu_post_call_read.store(true);
+        sleep_ms(500);
+      };
+      std::thread([] { assert(gpu_models->cpu.decode() == 0); }).detach();
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-nested-under-cpu-only-refused") {
+      gpu_models->gpu.action = [] {
+        hold_gpu_eval_until_exit();
+        llama_dart_synchronize(gpu_models->second.context);
+        assert(llama_dart_last_error() == nullptr);
+      };
+      gpu_models->cpu.action = [] {
+        llama_dart_synchronize(gpu_models->second.context);
+        assert(gpu_exit_refused());
+      };
+      gpu_test_worker = new std::thread([] {
+        assert(gpu_models->gpu.decode() == 0);
+        gpu_worker_ended.store(true);
+        assert(gpu_models->cpu.decode() == 0);
+      });
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-refuses-new-work") {
+      assert(llama_dart_exit_track(&gpu_free_object, [](void *) {
+        gpu_free_finished.store(true);
+      }, LLAMA_DART_EXIT_STAGE_SESSION));
+      gpu_models->gpu.action = hold_gpu_eval_until_exit;
+      std::thread([] {
+        assert(gpu_models->gpu.decode() == 0);
+        assert_refused_work();
+        gpu_worker_ended.store(true);
+      }).detach();
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-wait-is-bounded" || scenario == "exit-no-gpu-not-armed") {
+      if (scenario == "exit-gpu-wait-is-bounded") llama_dart_exit_set_wait_ms(200);
+      std::thread([] {
+        llama_dart_exit_call_begin();
+        gpu_worker_started.store(true);
+        sleep_ms(2500);
+        gpu_worker_ended.store(true);
+        llama_dart_exit_call_end();
+      }).detach();
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else if (scenario == "exit-gpu-free-during-settle") {
+      assert(llama_dart_exit_track(&gpu_free_object, [](void *) {
+        sleep_ms(350);
+        gpu_free_finished.store(true);
+      }, LLAMA_DART_EXIT_STAGE_SESSION));
+      start_gpu_exit_observer();
+      std::thread([] {
+        llama_dart_exit_call_begin();
+        gpu_worker_started.store(true);
+        while (!gpu_test_exit_observed.load()) sleep_ms(1);
+        gpu_worker_ended.store(true);
+        llama_dart_exit_call_end();
+        sleep_ms(60);
+        llama_dart_exit_free(&gpu_free_object);
+      }).detach();
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    } else {
+      const bool settle = scenario == "exit-gpu-settle";
+      start_gpu_exit_observer();
+      std::thread([settle] {
+        llama_dart_exit_call_begin();
+        gpu_worker_started.store(true);
+        while (!gpu_test_exit_observed.load()) sleep_ms(1);
+        sleep_ms(kGpuCallTailMs);
+        gpu_worker_ended.store(true);
+        llama_dart_exit_call_end();
+        if (settle) {
+          sleep_ms(100);
+          gpu_post_call_read.store(true);
+        }
+      }).detach();
+      while (!gpu_worker_started.load()) sleep_ms(1);
+    }
+  });
+}
+
+const char *volatile gpu_exit_phase = "startup";
+volatile int gpu_exit_decode_number = 0;
+std::atomic<bool> hardware_decode_entered{false};
+
+int test_gpu_hardware_exit(const std::string &scenario, const char *path,
+                           const char *module, int load_delay_ms) {
+  assert(path != nullptr && module != nullptr);
+  assert(atexit([] { fprintf(stderr, "HOST_EXIT_MS=%lld\n",
+                            static_cast<long long>(gpu_exit_elapsed_ms())); }) == 0);
+  llama_dart_set_log_level(2);
+  gpu_exit_phase = "backend-load";
+  init_backends();
+  auto *backend = ggml_backend_load(module);
+  assert(backend != nullptr && ggml_backend_reg_dev_count(backend) > 0);
+
+  auto setup = llama_model_default_params();
+  setup.n_gpu_layers = 99;
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  if (scenario == "gpu-exit-decoding-cpu-devices") setup.devices = no_devices;
+  if (scenario == "gpu-exit-decoding-cpu-layers" || setup.devices) setup.n_gpu_layers = 0;
+  gpu_exit_phase = "model-load";
+  if (scenario == "gpu-exit-loading") {
+    static std::atomic<bool> started{false}, done{false};
+    std::thread([path, setup] {
+      started.store(true);
+      llama_dart_model_load_from_file(path, setup);
+      done.store(true);
+    }).detach();
+    while (!started.load()) sleep_ms(1);
+    sleep_ms(load_delay_ms);
+    if (done.load()) {
+      fputs("PROBE_MISSED_LOAD\n", stderr);
+      return 2;
+    }
+    fputs("PROBE_EXIT_REACHED loading\n", stderr);
+    gpu_exit_start = std::chrono::steady_clock::now();
+    exit(0);
+  }
+
+  auto *model = llama_dart_model_load_from_file(path, setup);
+  assert(model != nullptr);
+  gpu_exit_phase = "context-create";
+  auto config = llama_context_default_params();
+  config.n_ctx = 4096;
+  config.n_batch = config.n_ubatch = 512;
+  config.n_threads = config.n_threads_batch = 2;
+  config.cb_eval = [](ggml_tensor *, bool, void *) {
+    hardware_decode_entered.store(true);
+    return false;
+  };
+  auto *context = llama_dart_init_from_model(model, config);
+  assert(context != nullptr);
+
+  const auto decode = [context](int number, int batch_size) {
+    gpu_exit_phase = "decode";
+    gpu_exit_decode_number = number;
+    std::array<llama_token, 512> tokens;
+    tokens.fill(3);
+    return llama_dart_decode(context, llama_batch_get_one(tokens.data(), batch_size));
+  };
+
+  if (scenario == "gpu-exit-registration-trace") {
+    for (int number = 1; number <= 25; ++number)
+      assert(decode(number, number == 1 ? 512 : number == 25 ? 96 : 1) == 0);
+    gpu_exit_phase = "cleanup";
+    llama_dart_exit_free(context);
+    llama_dart_exit_free(model);
+    return 0;
+  }
+
+  if (scenario == "gpu-exit-idle") {
+    assert(decode(1, 512) == 0);
+  } else {
+    const int exit_decode = scenario == "gpu-exit-first-decode" ? 1 : 21;
+    static std::atomic<bool> reached_decode{false}, finished_decode{false};
+    std::thread([decode, exit_decode] {
+      for (int number = 1;; ++number) {
+        if (number == exit_decode) {
+          hardware_decode_entered.store(false);
+          reached_decode.store(true);
+        }
+        const auto status = decode(number, number == 1 ? 512 : 1);
+        if (number == exit_decode) finished_decode.store(true);
+        if (status == LLAMA_DART_STATUS_EXCEPTION && gpu_exit_refused()) return;
+        assert(status == 0);
+      }
+    }).detach();
+    while (!reached_decode.load() || !hardware_decode_entered.load()) {
+      if (finished_decode.load()) break;
+      std::this_thread::yield();
+    }
+    if (!hardware_decode_entered.load() || finished_decode.load()) {
+      fputs("PROBE_MISSED_DECODE\n", stderr);
+      return 2;
+    }
+    fprintf(stderr, "PROBE_DECODE_IN_FLIGHT=%d\n", exit_decode);
+  }
+  fprintf(stderr, "PROBE_EXIT_REACHED %s\n", scenario.c_str());
+  gpu_exit_start = std::chrono::steady_clock::now();
+  exit(0);
+}
+
+int test_exit_gpu_fork_child() {
+  register_test_gpu();
+  track_gpu_test_object();
+  std::atomic<bool> finish{false};
+  std::thread worker([&] {
+    llama_dart_exit_call_begin();
+    gpu_worker_started.store(true);
+    while (!finish.load()) sleep_ms(1);
+    llama_dart_exit_call_end();
+  });
+  while (!gpu_worker_started.load()) sleep_ms(1);
+  const auto start = std::chrono::steady_clock::now();
+  const pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) exit(7);
+  int status = 0;
+  assert(waitpid(child, &status, 0) == child);
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 7);
+  assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2000));
+  finish.store(true);
+  worker.join();
+  return 0;
+}
+#endif
 
 int test_model_asr_mrope_refusal(const char *path) {
   model_options options;
@@ -5168,6 +5962,17 @@ int main(int argc, char **argv) {
   if (scenario == "exit-status") {
     return test_exit_status();
   }
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__)
+  if (scenario.rfind("gpu-exit-", 0) == 0) {
+    return test_gpu_hardware_exit(scenario, first, second, argc > 4 ? atoi(argv[4]) : 300);
+  }
+  if (scenario == "exit-gpu-fork-child") {
+    return test_exit_gpu_fork_child();
+  }
+  if (scenario.rfind("exit-gpu-", 0) == 0 || scenario == "exit-no-gpu-not-armed") {
+    return test_exit_gpu(scenario, first, second);
+  }
+#endif
   // Keeps llama.cpp's device, load and decode logs out of the test output.
   llama_dart_set_log_level(3);
   if (scenario == "process-type") {
