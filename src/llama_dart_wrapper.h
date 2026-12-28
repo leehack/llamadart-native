@@ -1022,6 +1022,15 @@ LLAMADART_API struct llama_sampler * llama_dart_sampler_init_grammar_top_k_p(
     struct llama_sampler * grammar, int32_t top_k, float top_p, float min_p,
     size_t min_keep);
 
+// The same for a lazy grammar, such as one of
+// llama_dart_sampler_init_grammar_lazy_patterns: while the grammar awaits its
+// trigger, an apply costs a probe of 64 tokens instead of a certificate. The
+// output is that of the raw chain before and after the trigger.
+LLAMADART_API struct llama_sampler *
+llama_dart_sampler_init_grammar_lazy_top_k_p(
+    struct llama_sampler * grammar, int32_t top_k, float top_p, float min_p,
+    size_t min_keep);
+
 // The DRY sampler constructor, which detokenizes the whole vocabulary and
 // tokenizes every sequence breaker: it throws for a vocabulary that cannot
 // tokenize a breaker, and for an allocation failure. NULL after a caught

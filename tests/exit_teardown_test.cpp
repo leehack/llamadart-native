@@ -592,6 +592,12 @@ int test_blocked() {
       },
       grammar);
   late(
+      [](void *argument) {
+        llama_dart_sampler_init_grammar_lazy_top_k_p(
+            static_cast<llama_sampler *>(argument), 64, 0.95f, 0.0f, 1);
+      },
+      grammar);
+  late(
       [](void *) {
         llama_dart_sampler_init_reasoning_budget(nullptr, "<think>", "</think>",
                                                  nullptr, 1, false, nullptr,

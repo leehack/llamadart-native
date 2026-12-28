@@ -47,6 +47,7 @@ struct settings {
   bool xtc = false;
   bool dynamic_temp = false;
   bool adaptive = false;
+  bool lazy = false;
 };
 
 struct trace {
@@ -119,7 +120,9 @@ llama_sampler *recording_grammar(trace &record,
 
 llama_sampler *wrap(llama_sampler *grammar, const settings &options) {
   sampler_ptr owned(grammar, llama_sampler_free);
-  auto *wrapped = llama_dart_sampler_init_grammar_top_k_p(
+  const auto init = options.lazy ? llama_dart_sampler_init_grammar_lazy_top_k_p
+                                 : llama_dart_sampler_init_grammar_top_k_p;
+  auto *wrapped = init(
       grammar, options.k, options.typical ? 1.0f : options.p,
       options.typical ? 0.0f : options.min_p, options.keep);
   assert(wrapped != nullptr);
@@ -686,6 +689,7 @@ void test_randomized_reference() {
       options.p = 1.0f;
       options.min_p = 0.05f;
     }
+    options.lazy = trial % 4 == 0;
     comparison paths(options, allowed, trial);
     // The second apply compares the state that the first one left behind.
     for (int apply = 0; apply < 2; ++apply) {
@@ -739,6 +743,16 @@ void test_ownership() {
   assert(llama_dart_last_error() != nullptr);
   assert(record.frees == 0);
   llama_dart_test_set_grammar_top_k_p_init_hook(nullptr);
+  assert(llama_dart_sampler_init_grammar_lazy_top_k_p(nullptr, 64, 0.95f, 0,
+                                                      1) == nullptr);
+  assert(llama_dart_sampler_init_grammar_lazy_top_k_p(grammar.get(), -1, 0.95f,
+                                                      0, 1) == nullptr);
+  assert(llama_dart_last_error() != nullptr);
+  llama_dart_test_set_grammar_top_k_p_init_hook([] { throw std::bad_alloc(); });
+  assert(llama_dart_sampler_init_grammar_lazy_top_k_p(grammar.get(), 64, 0.95f,
+                                                      0, 1) == nullptr);
+  llama_dart_test_set_grammar_top_k_p_init_hook(nullptr);
+  assert(record.frees == 0);
   sampler_ptr optimized(wrap(grammar.release(), {}), llama_sampler_free);
   assert(llama_dart_last_error() == nullptr);
   sampler_ptr clone(llama_sampler_clone(optimized.get()), llama_sampler_free);
@@ -857,6 +871,98 @@ void test_reasoning_budget_composite(const char *path) {
   llama_dart_exit_free(model);
 }
 
+// Before, at and after the trigger of a real lazy grammar, with a trigger
+// token and with a trigger pattern.
+void test_lazy_grammar(const char *path) {
+  auto params = llama_model_default_params();
+  params.vocab_only = true;
+  llama_model *model = llama_dart_model_load_from_file(path, params);
+  assert(model != nullptr);
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  llama_token trigger[1];
+  assert(llama_tokenize(vocab, "<tool_call>", 11, trigger, 1, false, true) == 1);
+  const size_t size = static_cast<size_t>(llama_vocab_n_tokens(vocab));
+  const std::vector<bool> unused;
+  const auto favour = [&](llama_token next) {
+    auto input = ranked(size);
+    for (auto &token : input) {
+      token.logit = token.id == next ? 22.0f
+                                     : -40.0f - static_cast<float>(token.id) /
+                                                    1024.0f;
+    }
+    return input;
+  };
+
+  for (const bool pattern : {false, true}) {
+    const auto make_grammar = [&] {
+      const char *patterns[] = {"\\{"};
+      llama_sampler *result = llama_dart_sampler_init_grammar_lazy_patterns(
+          vocab,
+          pattern ? R"gbnf(root ::= "{" "\"" "a" "\"" "}")gbnf"
+                  : R"gbnf(root ::= "<tool_call>" "{" "\"" "a" "\"" "}")gbnf",
+          "root", patterns, pattern ? 1 : 0, trigger, pattern ? 0 : 1);
+      assert(result != nullptr);
+      return result;
+    };
+    settings options;
+    options.lazy = true;
+    comparison paths(options, unused, 42, make_grammar(), make_grammar());
+    assert(std::strcmp(llama_sampler_name(llama_sampler_chain_get(
+                           paths.optimized.get(), 0)),
+                       "llamadart-grammar-lazy-top-k-p") == 0);
+    const auto awaiting = std::vector<size_t>{64, size};
+    const llama_token open = token_for(vocab, "{");
+    const llama_token quote = token_for(vocab, "\"");
+    const llama_token a = token_for(vocab, "a");
+
+    const auto run_to_grammar = [&] {
+      assert(paths.check(favour(a), awaiting) == a);
+      if (pattern) {
+        assert(paths.check(favour(open), awaiting) == open);
+        // The favoured token is illegal once the grammar is active.
+        auto input = favour(quote);
+        input[a].logit = 24.0f;
+        assert(paths.check(input, {64, 256}) == quote);
+      } else {
+        assert(paths.check(favour(trigger[0]), awaiting) == trigger[0]);
+        assert(paths.check(favour(open), {64, 256}) == open);
+      }
+    };
+    sampler_ptr early(llama_sampler_clone(paths.optimized.get()),
+                      llama_sampler_free);
+    run_to_grammar();
+    sampler_ptr late(llama_sampler_clone(paths.optimized.get()),
+                     llama_sampler_free);
+    paths.fast.sizes.clear();
+    assert(sample(early.get(), favour(a), false).first == a);
+    assert(paths.fast.sizes == awaiting);
+    paths.fast.sizes.clear();
+    const llama_token next = pattern ? a : quote;
+    assert(sample(late.get(), favour(next), false).first == next);
+    assert(paths.fast.sizes == std::vector<size_t>{256});
+    paths.fast.accepted.resize(paths.full.accepted.size());
+
+    assert(paths.check(favour(next), {256}) == next);
+    llama_sampler_reset(paths.optimized.get());
+    llama_sampler_reset(paths.oracle.get());
+    run_to_grammar();
+  }
+  llama_dart_exit_free(model);
+
+  // A grammar that accepts the whole probe only delays the latch.
+  std::vector<bool> allowed(wide, true);
+  allowed[100] = false;
+  settings options;
+  options.lazy = true;
+  comparison paths(options, allowed);
+  const auto input = ranked();
+  paths.check(input, {64, wide});
+  paths.check(input, {64, wide});
+  allowed[3] = false;
+  paths.check(input, {64, 256});
+  paths.check(input, {256});
+}
+
 void test_real_grammar(const char *path) {
   auto params = llama_model_default_params();
   params.vocab_only = true;
@@ -972,4 +1078,5 @@ int main(int argc, char **argv) {
   test_real_grammar(argv[1]);
   test_real_grammar_filters(argv[1]);
   test_reasoning_budget_composite(argv[1]);
+  test_lazy_grammar(argv[1]);
 }
