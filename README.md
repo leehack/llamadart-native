@@ -545,15 +545,22 @@ states depend on the family's streaming capability. The caller owns the
 give the TTS task exclusive access to both contexts until the task reaches a
 terminal state or is reset.
 
-A step sees a cancel when it starts and when its frame generation or audio
-output returns. Qwen3-TTS decodes
-audio in 72-frame windows, inside the step that fills a window and the step that
-ends speech. Install `llama_dart_tts_eval_callback` as the mtmd context's
-`cb_eval` to stop that decode at its next chunk boundary, and attach a
-caller-owned cancel byte with `llama_dart_tts_set_cancel_flag` to cancel from a
-thread that must not touch the task. Public Dart support should remain
-experimental and capability-gated until artifact and platform validation is
-complete.
+Attach a caller-owned cancel byte with `llama_dart_tts_set_cancel_flag` before
+starting or while the task is active. Attaching it in `IDLE` lets the byte
+cancel reference-voice setup. Install `llama_dart_tts_eval_callback` as the mtmd
+context's `cb_eval` to stop CPU reference encodes and audio decoding at chunk
+boundaries. Qwen3-TTS decodes audio in 72-frame windows, when a step fills a
+window or ends speech. CPU chunks are finer after the first boundary.
+
+A prompt step returns `CANCELLED` when it observes the task flag. To shorten
+the wait during CPU prompt decoding, the caller can install
+`llama_dart_cancel_flag_abort_callback` on the llama context with the same
+byte. The caller owns that installation and keeps the byte readable until it
+clears the callback and the TTS task releases the flag.
+See [the v1.2.0-5 wrapper notes](docs/v120_5_wrapper_rebuild.md) for the
+cancellation contract.
+Public Dart support should remain experimental and capability-gated until
+artifact and platform validation is complete.
 
 For Qwen3-TTS, `request.seed` seeds all 16 codebooks through the talker sampler
 and the projector's code predictor. The code predictor's RNG belongs to the `mtmd_context` and
@@ -601,13 +608,13 @@ It also streams a long utterance: no samples before frame 72, then a 138,240
 sample window, earlier samples unchanged on re-read, and a final PCM equal to
 the plain task's; a plain task refuses both reads mid-generation, and a streamed
 cancel withdraws the PCM.
-It also checks the eval callback: uncancelled PCM stays byte-identical, frame
-steps stay whole, no chunk of the final decode exceeds a quarter of it, and a
-cancel issued a quarter of the way into a decode step, through
-`llama_dart_tts_cancel` or a cancel flag, makes that step return `CANCELLED`
-within a third of the decode's duration. That holds at the end-of-speech and
-frame-72 decodes even when the flag returns to zero right after the decode
-breaks, and no step returns `OK` after a break.
+It also checks that uncancelled PCM stays byte-identical, frame steps stay
+whole, and the longest chunk takes at most one twelfth of the CPU decode or
+one quarter of the GPU decode. A cancel issued a quarter of the way into a
+decode step, through `llama_dart_tts_cancel` or a cancel flag, makes that step
+return `CANCELLED` within a third of the decode's duration. That holds at the
+end-of-speech and frame-72 decodes even when the flag returns to zero right
+after the decode breaks, and no step returns `OK` after a break.
 Omit `--gpu` for a CPU-only run. An optional speaker-reference audio path may
 appear before the final `--gpu` flag.
 

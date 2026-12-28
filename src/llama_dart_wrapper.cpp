@@ -141,9 +141,10 @@ struct llama_dart_tts_eval_scope {
   llama_dart_tts *tts;
   llama_dart_tts_eval_chunker chunker;
   llama_dart_tts_eval_scope *previous;
+  bool cpu_only;
 
-  explicit llama_dart_tts_eval_scope(llama_dart_tts *task)
-      : tts(task), previous(llama_dart_tts_active_eval) {
+  explicit llama_dart_tts_eval_scope(llama_dart_tts *task, bool cpu_only = false)
+      : tts(task), previous(llama_dart_tts_active_eval), cpu_only(cpu_only) {
     llama_dart_tts_active_eval = this;
   }
   ~llama_dart_tts_eval_scope() { llama_dart_tts_active_eval = previous; }
@@ -4525,7 +4526,10 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
   }
 #endif
 
+  const int8_t *cancel_flag = tts->state == LLAMA_DART_TTS_STATE_IDLE
+                                 ? tts->cancel_flag : nullptr;
   llama_dart_tts_release_task_resources(tts);
+  tts->cancel_flag = cancel_flag;
   tts->pcm.clear();
   tts->stream = stream;
   tts->sample_rate = 0;
@@ -4617,8 +4621,22 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
   input.top_p = request->top_p;
   input.seed = seed;
   input.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+  if (llama_dart_tts_cancelled(tts)) {
+    return llama_dart_tts_mark_cancelled(tts);
+  }
   call.uses_device(tts);
-  if (mtmd_helper_gen_audio_set_input(tts->generator, &input) != 0) {
+  const int32_t input_status = [&] {
+    if (tts->speaker != nullptr) {
+      // Reference setup did not previously split accelerator graphs.
+      llama_dart_tts_eval_scope eval_scope(tts, true);
+      return mtmd_helper_gen_audio_set_input(tts->generator, &input);
+    }
+    return mtmd_helper_gen_audio_set_input(tts->generator, &input);
+  }();
+  if (llama_dart_tts_cancelled(tts)) {
+    return llama_dart_tts_mark_cancelled(tts);
+  }
+  if (input_status != 0) {
     return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
                                "TTS input setup failed");
   }
@@ -4809,6 +4827,11 @@ static enum llama_dart_tts_status llama_dart_tts_step_impl(
     const int32_t remaining = mtmd_helper_gen_audio_step_prompt(
         tts->generator, llama_dart_tts_prompt_batch(tts->prompt_batch_size,
                                                     llama_n_batch(tts->llama)));
+    if (llama_dart_tts_cancelled(tts)) {
+      const auto status = llama_dart_tts_mark_cancelled(tts);
+      llama_dart_tts_write_progress(tts, out_progress);
+      return status;
+    }
     if (remaining < 0) {
       const auto status = llama_dart_tts_fail(
           tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
@@ -4947,10 +4970,11 @@ llama_dart_tts_set_cancel_flag(struct llama_dart_tts *tts,
     if (tts == nullptr || flag == nullptr) {
       return LLAMA_DART_TTS_STATUS_INVALID_ARGUMENT;
     }
-    if (tts->state != LLAMA_DART_TTS_STATE_PROCESSING_PROMPT &&
+    if (tts->state != LLAMA_DART_TTS_STATE_IDLE &&
+        tts->state != LLAMA_DART_TTS_STATE_PROCESSING_PROMPT &&
         tts->state != LLAMA_DART_TTS_STATE_GENERATING) {
       return llama_dart_tts_error(tts, LLAMA_DART_TTS_STATUS_INVALID_STATE,
-                                  "no TTS task is active");
+                                  "reset the finished TTS task before attaching a cancel flag");
     }
     tts->cancel_flag = flag;
     return LLAMA_DART_TTS_STATUS_OK;
@@ -4964,8 +4988,13 @@ LLAMADART_API bool llama_dart_tts_eval_callback(struct ggml_tensor *tensor,
   if (scope == nullptr) {
     return !ask;
   }
+  const bool on_cpu = ask && (tensor->flags & GGML_TENSOR_FLAG_COMPUTE) != 0 &&
+                      llama_dart_tts_eval_is_cpu_tensor(tensor);
+  if (ask && scope->cpu_only && !on_cpu) {
+    return false;
+  }
   return llama_dart_tts_eval_answer(&scope->chunker, tensor, ask,
-                                    llama_dart_tts_cancelled(scope->tts));
+                                    llama_dart_tts_cancelled(scope->tts), on_cpu);
 }
 
 static enum llama_dart_tts_status

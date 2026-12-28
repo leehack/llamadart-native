@@ -1252,17 +1252,17 @@ enum llama_dart_mtmd_encode_status {
 // because upstream cannot roll recurrent state back: clear the sequence and
 // prefill it again. Upstream installs the callback only on the CPU backend,
 // so a graph on a GPU backend runs to its end, though a multi-ubatch decode
-// still stops at the next ubatch's CPU split. On a context that
-// llama_dart_tts_* drives, a stop during the prompt step fails the task with
-// LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR rather than cancelling it; reset the
-// task to reuse it. The byte must stay readable until
+// still stops at the next ubatch's CPU split. For TTS, attach the same byte
+// with llama_dart_tts_set_cancel_flag to report a stopped prompt step as
+// CANCELLED. A stop without a TTS cancel request reports UPSTREAM_ERROR.
+// The caller owns the context's callback. Keep the byte readable until
 // llama_set_abort_callback(ctx, NULL, NULL) returns or the context is freed.
 // The callback touches no llama.cpp object.
 LLAMADART_API bool llama_dart_cancel_flag_abort_callback(void * data);
 
 // ggml_backend_sched_eval_callback for mtmd_context_params.cb_eval, in place
 // of llama_dart_tts_eval_callback; cb_eval_user_data is unused. While
-// llama_dart_tts_step runs on the calling thread it answers as
+// a TTS step or reference input setup runs on the calling thread it answers as
 // llama_dart_tts_eval_callback does. While
 // llama_dart_mtmd_encode_chunk_cancellable runs on the calling thread, it
 // splits the encode's graph computes into chunks as the TTS callback does and,
@@ -1425,27 +1425,28 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_step(
     struct llama_dart_tts * tts,
     struct llama_dart_tts_progress * out_progress);
 
-// May be called from another thread. A step returns CANCELLED when the cancel
-// arrives before the step starts or before its frame generation or audio
-// output returns. With llama_dart_tts_eval_callback installed, the audio
-// decode stops at its next chunk boundary instead of running to the end.
+// May be called from another thread. A step returns CANCELLED when it sees
+// the request before starting or after work such as prompt decoding, frame
+// generation, or audio decoding. With llama_dart_tts_eval_callback installed,
+// audio decoding can stop at a chunk boundary.
 LLAMADART_API void llama_dart_tts_cancel(struct llama_dart_tts * tts);
 
-// Attaches a caller-owned cancel byte to the active task. Any thread may set
-// *flag to nonzero. The task reads *flag only inside llama_dart_tts_step. Once
-// a read sees nonzero, the task behaves as after llama_dart_tts_cancel, even if
-// *flag returns to zero. The task drops the flag when it ends, is reset, or is
-// freed; *flag must stay readable until then. Returns INVALID_STATE when no
-// task is active.
+// Attaches a caller-owned cancel byte in IDLE or while a task is active. Any
+// thread may set *flag to nonzero. A flag attached in IDLE carries into the
+// next start, which can return CANCELLED before or during reference input
+// setup. Start and step latch a nonzero byte even if it later returns to zero.
+// The task drops the flag when it reaches a terminal state, is reset, or is
+// freed. Keep *flag readable until then. Returns INVALID_STATE in a terminal
+// state. A rejected request that leaves the task in IDLE keeps the flag.
 LLAMADART_API enum llama_dart_tts_status llama_dart_tts_set_cancel_flag(
     struct llama_dart_tts * tts,
     const int8_t * flag);
 
 // ggml_backend_sched_eval_callback for mtmd_context_params.cb_eval;
-// cb_eval_user_data is unused. While llama_dart_tts_step runs on the calling
-// thread, it splits mtmd graph computes into chunks and, once the task is
-// cancelled, ends each split's compute at its next chunk boundary. Outside a
-// step it requests no tensors.
+// cb_eval_user_data is unused. During a TTS step on the calling thread, it
+// splits mtmd graph computes into chunks and stops each split at a boundary
+// on cancel. CPU chunks get finer after the first boundary. During reference
+// input setup it chunks CPU computations. Otherwise it requests no tensors.
 LLAMADART_API bool llama_dart_tts_eval_callback(
     struct ggml_tensor * tensor,
     bool ask,

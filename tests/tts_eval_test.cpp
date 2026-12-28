@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -103,6 +104,95 @@ void test_cancel_flag_latches() {
   std::atomic<bool> requested{true};
   assert(llama_dart_tts_cancel_observed(&requested, nullptr));
   assert(llama_dart_tts_cancel_observed(&requested, byte));
+}
+
+void test_concurrent_cancel_flag() {
+  std::atomic<bool> latched{false};
+  std::atomic<int8_t> flag{0};
+  const int8_t *byte = reinterpret_cast<const int8_t *>(&flag);
+  std::thread canceller([&] { flag.store(1, std::memory_order_relaxed); });
+  while (!llama_dart_tts_cancel_observed(&latched, byte)) {
+    std::this_thread::yield();
+  }
+  canceller.join();
+  flag.store(0, std::memory_order_relaxed);
+  assert(llama_dart_tts_cancel_observed(&latched, byte));
+}
+
+enum ggml_backend_dev_type mock_gpu_type(ggml_backend_dev_t) {
+  return GGML_BACKEND_DEVICE_TYPE_IGPU;
+}
+
+void test_cpu_and_gpu_chunk_bounds() {
+  ggml_backend_buffer_t cpu =
+      ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 1);
+  assert(cpu != nullptr);
+  ggml_backend_device gpu_device{};
+  gpu_device.iface.get_type = mock_gpu_type;
+  ggml_backend_buffer_type gpu_type{};
+  gpu_type.device = &gpu_device;
+  gpu_type.iface.is_host = [](ggml_backend_buffer_type_t) { return true; };
+  ggml_backend_buffer gpu{};
+  gpu.buft = &gpu_type;
+
+  ggml_tensor weight{};
+  ggml_tensor node{};
+  node.flags = GGML_TENSOR_FLAG_COMPUTE;
+  node.ne[0] = 1'000'000;
+  node.ne[1] = node.ne[2] = node.ne[3] = 1;
+  node.src[0] = &weight;
+  node.op = GGML_OP_MUL_MAT;
+  const auto eval = [&](llama_dart_tts_eval_chunker &chunker) {
+    return llama_dart_tts_eval_answer(&chunker, &node, true, false,
+                                     llama_dart_tts_eval_is_cpu_tensor(&node));
+  };
+
+  for (auto *buffer : {static_cast<ggml_backend_buffer_t>(nullptr), &gpu, cpu}) {
+    node.buffer = buffer;
+    llama_dart_tts_eval_chunker chunker;
+    weight.ne[0] = 1320; // One Qwen3-TTS code-predictor graph.
+    assert(!eval(chunker));
+    weight.ne[0] = 480;
+    assert(eval(chunker) == (buffer == cpu));
+    if (buffer != cpu) {
+      node.op = GGML_OP_ADD;
+      node.ne[0] = 700'000'000;
+      assert(!eval(chunker));
+      node.op = GGML_OP_MUL_MAT;
+      node.ne[0] = 1'000'000;
+      assert(eval(chunker));
+      weight.ne[0] = 800;
+      assert(!eval(chunker));
+      node.op = GGML_OP_ADD;
+      node.ne[0] = 2'000'000'000;
+      assert(!eval(chunker));
+      node.op = GGML_OP_MUL_MAT;
+      node.ne[0] = 1'000'000;
+      assert(eval(chunker));
+    }
+  }
+
+  for (auto op : {GGML_OP_SIN, GGML_OP_MUL, GGML_OP_IM2COL, GGML_OP_ADD}) {
+    llama_dart_tts_eval_chunker chunker;
+    chunker.past_first_boundary = true;
+    node.op = op;
+    node.ne[0] = 7'812'500;
+    assert(!eval(chunker));
+    assert(eval(chunker));
+    assert(!eval(chunker));
+  }
+
+  llama_dart_tts_eval_chunker chunker;
+  chunker.past_first_boundary = true;
+  node.ne[0] = 15'625'000;
+  node.op = GGML_OP_RMS_NORM;
+  assert(!eval(chunker));
+  node.op = GGML_OP_VIEW;
+  assert(!eval(chunker));
+  node.op = GGML_OP_MUL;
+  assert(eval(chunker));
+
+  ggml_backend_buffer_free(cpu);
 }
 
 struct probe {
@@ -339,6 +429,8 @@ int main() {
   test_boundaries_follow_budget_and_mul_mat(ctx);
   test_cancel_waits_for_first_boundary(ctx);
   test_cancel_flag_latches();
+  test_concurrent_cancel_flag();
+  test_cpu_and_gpu_chunk_bounds();
   test_cancel_check_rejects_a_decode_that_runs_on(ctx);
   ggml_free(ctx);
 

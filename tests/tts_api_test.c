@@ -9,6 +9,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+LLAMADART_API struct llama_dart_tts *llama_dart_test_tts_create_streamed_dummy(
+    struct llama_context *llama);
+
+static void test_cancel_flag_attachment(void) {
+    struct llama_dart_tts *tts = llama_dart_test_tts_create_streamed_dummy(NULL);
+    assert(tts != NULL);
+    const int8_t flag = 0;
+    assert(llama_dart_tts_set_cancel_flag(tts, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_set_cancel_flag(tts, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    llama_dart_tts_free(tts);
+}
+
 static void test_context_probe_invalid_arguments(uint32_t accepted_types) {
     // MSVC's default C mode lacks max_align_t. Neither handle may be dereferenced.
     union {
@@ -98,6 +111,7 @@ int main(void) {
     assert(llama_dart_tts_eval_callback(&node, false, NULL));
 
     llama_dart_tts_free(NULL);
+    test_cancel_flag_attachment();
 
     const uint32_t qwen3 = 1u << LLAMA_DART_TTS_MODEL_TYPE_QWEN3;
     const uint32_t lfm3 = 1u << LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO;
