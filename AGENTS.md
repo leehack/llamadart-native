@@ -100,6 +100,9 @@ See `docs/lfm3_support.md` for which LFM3 variants need wrapper surface, the
 opt-in LFM3-Audio speech exports and what stays unwrapped.
 See `docs/asr_stream.md` for the live ASR session (`llama_dart_asr_stream_*`),
 its bounded step, modes and local smoke.
+See `docs/diffusion_generation.md` for the diffusion language model session
+(`llama_dart_diffusion_*`) and `docs/v120_6_wrapper_rebuild.md` for its ABI
+delta.
 See `docs/legacy_batch_retirement.md` for how `llama_dart_decode` and
 `llama_dart_encode` use the extended-batch API and the plan to drop upstream's
 deprecated one.

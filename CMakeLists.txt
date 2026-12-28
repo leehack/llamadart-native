@@ -622,6 +622,39 @@ if (LLAMADART_BUILD_TESTS)
     )
     add_test(NAME llamadart_asr_stream_meter_test COMMAND llamadart_asr_stream_meter_test)
 
+    add_executable(llamadart_diffusion_c_api_test tests/diffusion_c_api_test.c)
+    target_link_libraries(llamadart_diffusion_c_api_test PRIVATE llamadart_lib)
+    target_include_directories(llamadart_diffusion_c_api_test PRIVATE src)
+    add_test(NAME llamadart_diffusion_c_api_test COMMAND llamadart_diffusion_c_api_test)
+
+    # Upstream's loop is compiled here only, as the parity reference.
+    add_executable(llamadart_diffusion_api_test tests/diffusion_api_test.cpp
+        third_party/llama.cpp/examples/diffusion/diffusion.cpp)
+    target_compile_features(llamadart_diffusion_api_test PRIVATE cxx_std_17)
+    target_compile_definitions(llamadart_diffusion_api_test PRIVATE LLAMADART_TESTING=1)
+    target_include_directories(llamadart_diffusion_api_test PRIVATE
+        src
+        third_party/llama.cpp/common
+        third_party/llama.cpp/examples/diffusion)
+    target_link_libraries(llamadart_diffusion_api_test PRIVATE llamadart_lib)
+    if (LLAMADART_CONSOLIDATE)
+        # The library exports upstream's symbols, and a second static copy
+        # would have its own backend registry.
+        target_include_directories(llamadart_diffusion_api_test PRIVATE
+            third_party/llama.cpp/include
+            third_party/llama.cpp/ggml/include
+            third_party/llama.cpp/vendor)
+    else()
+        target_link_libraries(llamadart_diffusion_api_test PRIVATE llama-common llama)
+    endif()
+    if (GGML_BACKEND_DL)
+        target_compile_definitions(llamadart_diffusion_api_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_diffusion_api_test ggml-cpu)
+    endif()
+    llamadart_add_backend_test(llamadart_diffusion_api_test
+        llamadart_diffusion_api_test "${CMAKE_CURRENT_BINARY_DIR}")
+
     add_executable(llamadart_tts_stream_test tests/tts_stream_test.cpp)
     target_compile_features(llamadart_tts_stream_test PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_tts_stream_test PRIVATE LLAMADART_TESTING=1)
@@ -1031,6 +1064,20 @@ if (LLAMADART_BUILD_TESTS)
                 $<TARGET_FILE_DIR:llamadart_fake_ffmpeg>)
         add_custom_target(llamadart_video_tests DEPENDS llamadart_video_unsupported_test)
     endif()
+    set(exit_teardown_diffusion_model
+        "${CMAKE_CURRENT_BINARY_DIR}/exit_teardown_test_diffusion_model.gguf")
+    add_test(NAME llamadart_diffusion_make-model
+        COMMAND llamadart_exit_teardown_test make-diffusion-model
+            "${exit_teardown_diffusion_model}")
+    set_tests_properties(llamadart_diffusion_make-model
+        PROPERTIES FIXTURES_SETUP llamadart_exit_teardown_diffusion_model)
+    foreach(scenario session session-untracked step-wait)
+        llamadart_add_backend_test(llamadart_diffusion_exit_${scenario}
+            llamadart_exit_teardown_test model-diffusion-${scenario}
+                "${exit_teardown_diffusion_model}")
+        set_tests_properties(llamadart_diffusion_exit_${scenario} PROPERTIES
+            FIXTURES_REQUIRED llamadart_exit_teardown_diffusion_model TIMEOUT 30)
+    endforeach()
     llamadart_add_backend_test(llamadart_asr_stream_mrope_refusal
         llamadart_exit_teardown_test model-asr-mrope-refusal
             "${exit_teardown_vocabulary_model}")
@@ -1595,6 +1642,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_mtmd_compat_test
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
             llamadart_vocab_eog_test
+            llamadart_diffusion_c_api_test llamadart_diffusion_api_test
             llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test llamadart_control_vector_test)
         if (MSVC)
             target_compile_options(${test_target} PRIVATE /UNDEBUG)

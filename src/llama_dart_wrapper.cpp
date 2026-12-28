@@ -2,6 +2,7 @@
 #include "llama_dart_asr_stream_internal.h"
 #include "llama_dart_barrier_internal.h"
 #include "llama_dart_cancel_eval_internal.h"
+#include "llama_dart_diffusion_internal.h"
 #include "llama_dart_device_memory.h"
 #if defined(LLAMADART_TESTING)
 #include "llama_dart_asr_test_hooks.h"
@@ -7205,3 +7206,601 @@ LLAMADART_API void llama_dart_test_video_item(const llama_dart_video *video,
 #endif
 }
 #endif
+
+struct llama_dart_diffusion {
+  llama_dart_internal::session_lifetime lifetime{
+      this, llama_dart_internal::session_kind::diffusion};
+  llama_context *ctx = nullptr;
+  llama_dart_diffusion_params params{};
+  llama_token mask = LLAMA_TOKEN_NULL;
+  int32_t n_vocab = 0;
+  int32_t n_input = 0;
+  bool shift_logits = true;
+  int32_t num_blocks = 1;
+  int32_t steps_per_block = 0;
+
+  std::vector<llama_token> tokens;
+  std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler{
+      nullptr, llama_sampler_free};
+  std::mt19937 rng;
+  std::vector<llama_token_data> candidates;
+
+  // The next step. A block holds [block_start, block_end) of the canvas; the
+  // timestep schedule has one block that is all of it.
+  int32_t block = 0;
+  int32_t step = 0;
+  int32_t block_start = 0;
+  int32_t block_end = 0;
+  int32_t block_masks = 0;
+
+  llama_dart_diffusion_state state = LLAMA_DART_DIFFUSION_STATE_RUNNING;
+  std::atomic<bool> cancel_requested{false};
+  const int8_t *cancel_flag = nullptr;
+  std::string error;
+};
+
+#if defined(LLAMADART_TESTING)
+static thread_local const llama_dart_diffusion_test_hooks
+    *diffusion_test_hooks = nullptr;
+#endif
+
+static int32_t llama_dart_diffusion_masked(const llama_dart_diffusion *session,
+                                           int32_t begin, int32_t end) {
+  return begin < end ? static_cast<int32_t>(std::count(
+                           session->tokens.begin() + begin,
+                           session->tokens.begin() + end, session->mask))
+                     : 0;
+}
+
+static void llama_dart_diffusion_end(llama_dart_diffusion *session,
+                                     llama_dart_diffusion_state state) {
+  session->state = state;
+  session->cancel_flag = nullptr;
+}
+
+// Moves to the next step that has a position to fill, passing over the steps
+// of blocks that have none, and ends the session when there is none.
+static void llama_dart_diffusion_settle(llama_dart_diffusion *session) {
+  const bool blocks = session->params.schedule ==
+                      LLAMA_DART_DIFFUSION_SCHEDULE_BLOCK_BASED;
+  const int32_t length = session->params.max_length;
+  if (session->step == session->steps_per_block) {
+    ++session->block;
+    session->step = 0;
+  }
+  for (; session->block < session->num_blocks;
+       ++session->block, session->step = 0) {
+    session->block_start =
+        blocks ? session->n_input +
+                     session->block * session->params.block_length
+               : 0;
+    session->block_end =
+        blocks ? std::min(session->n_input + (session->block + 1) *
+                                                 session->params.block_length,
+                          length)
+               : length;
+    const int32_t masked = llama_dart_diffusion_masked(
+        session, session->block_start, session->block_end);
+    if (masked > 0) {
+      if (session->step == 0) {
+        session->block_masks = masked;
+      }
+      return;
+    }
+  }
+  llama_dart_diffusion_end(session, LLAMA_DART_DIFFUSION_STATE_DONE);
+}
+
+static llama_dart_diffusion_status
+llama_dart_diffusion_probe(const llama_context *ctx,
+                           llama_dart_diffusion_info &info) {
+  const llama_model *model = llama_get_model(ctx);
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  if (!llama_model_is_diffusion(model) ||
+      llama_vocab_mask(vocab) == LLAMA_TOKEN_NULL) {
+    return LLAMA_DART_DIFFUSION_STATUS_UNSUPPORTED;
+  }
+  info.api_version = LLAMA_DART_DIFFUSION_API_VERSION;
+  info.mask_token_id = llama_vocab_mask(vocab);
+  info.n_vocab = llama_vocab_n_tokens(vocab);
+  char shift[8];
+  info.shift_logits =
+      llama_model_meta_val_str(model, "diffusion.shift_logits", shift,
+                               sizeof(shift)) < 0 ||
+      std::strcmp(shift, "true") == 0;
+  info.max_length = static_cast<int32_t>(std::min<uint32_t>(
+      {llama_n_ctx(ctx), llama_n_batch(ctx), llama_n_ubatch(ctx),
+       static_cast<uint32_t>(std::numeric_limits<int32_t>::max() / 2)}));
+  return LLAMA_DART_DIFFUSION_STATUS_OK;
+}
+
+static bool
+llama_dart_diffusion_valid(const llama_dart_diffusion_params &params) {
+  if (params.steps <= 0 ||
+      params.algorithm < LLAMA_DART_DIFFUSION_ALGORITHM_ORIGIN ||
+      params.algorithm > LLAMA_DART_DIFFUSION_ALGORITHM_CONFIDENCE_BASED ||
+      !std::isfinite(params.temperature) || !std::isfinite(params.top_p) ||
+      params.top_p < 0.0f || !std::isfinite(params.cfg_scale) ||
+      params.cfg_scale < 0.0f || params.max_output_bytes <= 0) {
+    return false;
+  }
+  if (params.schedule == LLAMA_DART_DIFFUSION_SCHEDULE_TIMESTEP_BASED) {
+    return params.eps >= 0.0f && params.eps <= 1.0f;
+  }
+  return params.schedule == LLAMA_DART_DIFFUSION_SCHEDULE_BLOCK_BASED &&
+         params.block_length > 0 &&
+         params.max_length % params.block_length == 0 &&
+         params.steps % (params.max_length / params.block_length) == 0;
+}
+
+static void llama_dart_diffusion_free_object(void *object);
+
+static llama_dart_diffusion *llama_dart_diffusion_init_impl(
+    llama_context *ctx, const llama_token *tokens, int32_t n_input,
+    const llama_dart_diffusion_params *params,
+    llama_dart_diffusion_status *out_status) {
+  llama_dart_exit_creating_call call(nullptr, ctx);
+  const auto report = [&](llama_dart_diffusion_status status) {
+    if (out_status != nullptr) {
+      *out_status = status;
+    }
+  };
+  report(LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT);
+  if (ctx == nullptr || tokens == nullptr || n_input <= 0 ||
+      params == nullptr || params->struct_size < sizeof(*params)) {
+    return nullptr;
+  }
+  llama_dart_diffusion_info info{};
+  const llama_dart_diffusion_status probed =
+      llama_dart_diffusion_probe(ctx, info);
+  if (probed != LLAMA_DART_DIFFUSION_STATUS_OK) {
+    report(probed);
+    return nullptr;
+  }
+  if (params->max_length <= n_input || params->max_length > info.max_length ||
+      !llama_dart_diffusion_valid(*params) || llama_get_causal_attn(ctx) ||
+      std::any_of(tokens, tokens + n_input, [&](llama_token token) {
+        return token < 0 || token >= info.n_vocab;
+      })) {
+    return nullptr;
+  }
+  const uint64_t position_bytes = static_cast<uint64_t>(info.n_vocab) *
+                                  sizeof(float) *
+                                  (params->cfg_scale > 0.0f ? 2 : 1);
+  if (static_cast<uint64_t>(params->max_length) >
+      static_cast<uint64_t>(params->max_output_bytes) / position_bytes) {
+    report(LLAMA_DART_DIFFUSION_STATUS_MEMORY_LIMIT);
+    return nullptr;
+  }
+
+  auto session = std::make_unique<llama_dart_diffusion>();
+  session->ctx = ctx;
+  session->params = *params;
+  session->mask = info.mask_token_id;
+  session->n_vocab = info.n_vocab;
+  session->n_input = n_input;
+  session->shift_logits = info.shift_logits != 0;
+  if (params->schedule == LLAMA_DART_DIFFUSION_SCHEDULE_BLOCK_BASED) {
+    session->num_blocks = params->max_length / params->block_length;
+  }
+  session->steps_per_block = params->steps / session->num_blocks;
+  session->tokens.assign(static_cast<size_t>(params->max_length),
+                         info.mask_token_id);
+  std::copy(tokens, tokens + n_input, session->tokens.begin());
+  session->rng.seed(params->seed);
+  session->candidates.resize(static_cast<size_t>(info.n_vocab));
+  session->sampler.reset(
+      llama_sampler_chain_init(llama_sampler_chain_default_params()));
+  if (!session->sampler) {
+    report(LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR);
+    return nullptr;
+  }
+  if (params->top_k > 0) {
+    llama_sampler_chain_add(session->sampler.get(),
+                            llama_sampler_init_top_k(params->top_k));
+  }
+  if (params->top_p < 1.0f) {
+    llama_sampler_chain_add(session->sampler.get(),
+                            llama_sampler_init_top_p(params->top_p, 1));
+  }
+  if (params->temperature > 0.0f) {
+    llama_sampler_chain_add(session->sampler.get(),
+                            llama_sampler_init_temp(params->temperature));
+  }
+  // Also for greedy sampling: it sets the probabilities that the confidence of
+  // a position is read from.
+  llama_sampler_chain_add(session->sampler.get(),
+                          llama_sampler_init_dist(params->seed));
+  llama_dart_diffusion_settle(session.get());
+
+  // track_created owns the session from here.
+  llama_dart_diffusion *created = llama_dart_exit_track_created(
+      session.release(), llama_dart_diffusion_free_object,
+      LLAMA_DART_EXIT_STAGE_SESSION, ctx);
+  report(created == nullptr ? LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR
+                            : LLAMA_DART_DIFFUSION_STATUS_OK);
+  return created;
+}
+
+static void llama_dart_diffusion_free_object(void *object) {
+  if (!llama_dart_session_destroy(
+          object, llama_dart_internal::session_kind::diffusion))
+    return;
+  delete static_cast<llama_dart_diffusion *>(object);
+}
+
+static bool llama_dart_diffusion_cancelled(llama_dart_diffusion *session) {
+  return session->cancel_requested.load(std::memory_order_acquire) ||
+         llama_dart_cancel_flag_set(session->cancel_flag);
+}
+
+static llama_dart_diffusion_status
+llama_dart_diffusion_fail(llama_dart_diffusion *session, const char *message) {
+  session->error = message;
+  llama_dart_diffusion_end(session, LLAMA_DART_DIFFUSION_STATE_FAILED);
+  return LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR;
+}
+
+static llama_dart_diffusion_status
+llama_dart_diffusion_cancel_now(llama_dart_diffusion *session) {
+  session->error = "diffusion cancelled";
+  llama_dart_diffusion_end(session, LLAMA_DART_DIFFUSION_STATE_CANCELLED);
+  return LLAMA_DART_DIFFUSION_STATUS_CANCELLED;
+}
+
+// Decodes the canvas with every position as an output, so that the logits of
+// position i are the i-th row.
+static llama_dart_diffusion_status
+llama_dart_diffusion_decode(llama_dart_diffusion *session,
+                            const std::vector<llama_token> &canvas) {
+  std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
+      llama_batch_ext_init(session->ctx), llama_batch_ext_free);
+  if (!batch) {
+    return llama_dart_diffusion_fail(session, "no batch for the canvas");
+  }
+  for (size_t i = 0; i < canvas.size(); ++i) {
+    const int32_t index =
+        llama_batch_ext_add_token(batch.get(), 0, canvas[i]);
+    const llama_pos position = static_cast<llama_pos>(i);
+    if (index < 0 ||
+        !llama_batch_ext_set_pos(batch.get(), index, &position) ||
+        !llama_batch_ext_set_output_logits(batch.get(), index, true)) {
+      return llama_dart_diffusion_fail(session,
+                                       "the canvas does not fit a batch");
+    }
+  }
+  int32_t result =
+      llama_process(session->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+#if defined(LLAMADART_TESTING)
+  if (diffusion_test_hooks != nullptr &&
+      diffusion_test_hooks->decode_status != nullptr) {
+    result = diffusion_test_hooks->decode_status(diffusion_test_hooks->data,
+                                                 result);
+  }
+#endif
+  if (result != 0) {
+    // 2 is what an abort callback makes a decode return.
+    if (result == 2 && llama_dart_diffusion_cancelled(session)) {
+      return llama_dart_diffusion_cancel_now(session);
+    }
+    return llama_dart_diffusion_fail(
+        session,
+        ("decode failed with status " + std::to_string(result)).c_str());
+  }
+#if defined(LLAMADART_TESTING)
+  if (diffusion_test_hooks != nullptr &&
+      diffusion_test_hooks->after_decode != nullptr) {
+    diffusion_test_hooks->after_decode(diffusion_test_hooks->data);
+  }
+#endif
+  return LLAMA_DART_DIFFUSION_STATUS_OK;
+}
+
+// The sampler chain over one position's logits. The result points into
+// session->candidates.
+static llama_token_data_array
+llama_dart_diffusion_sample(llama_dart_diffusion *session,
+                            const float *logits) {
+  for (int32_t id = 0; id < session->n_vocab; id++) {
+    session->candidates[id] = {id, logits[id], 0.0f};
+  }
+  llama_token_data_array cur_p = {session->candidates.data(),
+                                  session->candidates.size(), -1, false};
+  llama_sampler_apply(session->sampler.get(), &cur_p);
+  if (session->params.temperature <= 0.0f) {
+    cur_p.selected = std::max_element(
+                         cur_p.data, cur_p.data + cur_p.size,
+                         [](const llama_token_data &a,
+                            const llama_token_data &b) {
+                           return a.logit < b.logit;
+                         }) -
+                     cur_p.data;
+  }
+  return cur_p;
+}
+
+static void llama_dart_diffusion_transfer(llama_dart_diffusion *session,
+                                          const float *logits) {
+  const auto &params = session->params;
+  std::vector<int32_t> masked;
+  for (int32_t i = session->block_start; i < session->block_end; i++) {
+    if (session->tokens[i] == session->mask) {
+      masked.push_back(i);
+    }
+  }
+  const int32_t remaining = static_cast<int32_t>(masked.size());
+  const auto position_logits = [&](int32_t position) {
+    const int32_t row =
+        session->shift_logits && position > 0 ? position - 1 : position;
+    return logits + static_cast<size_t>(row) * session->n_vocab;
+  };
+  const int32_t transfer_count =
+      params.schedule == LLAMA_DART_DIFFUSION_SCHEDULE_BLOCK_BASED
+          ? llama_dart_diffusion_block_transfer(
+                session->step, session->steps_per_block, session->block_masks)
+          : llama_dart_diffusion_timestep_transfer(
+                session->step, session->steps_per_block, remaining,
+                params.eps);
+
+  if (params.algorithm == LLAMA_DART_DIFFUSION_ALGORITHM_ORIGIN) {
+    const float p_transfer = (float)transfer_count / remaining;
+    for (int32_t position : masked) {
+      if (std::uniform_real_distribution<float>(0.0f, 1.0f)(session->rng) <
+          p_transfer) {
+        const auto cur_p =
+            llama_dart_diffusion_sample(session, position_logits(position));
+        session->tokens[position] = cur_p.data[cur_p.selected].id;
+      }
+    }
+    return;
+  }
+
+  std::vector<std::pair<float, int32_t>> confidences;
+  std::vector<llama_token> sampled(masked.size());
+  for (int32_t i = 0; i < remaining; i++) {
+    const auto cur_p =
+        llama_dart_diffusion_sample(session, position_logits(masked[i]));
+    sampled[i] = cur_p.data[cur_p.selected].id;
+    confidences.emplace_back(llama_dart_diffusion_confidence(
+                                 cur_p, params.algorithm, session->rng),
+                             i);
+  }
+  const int32_t count = std::min(transfer_count, remaining);
+  if (count <= 0) {
+    return;
+  }
+  std::partial_sort(confidences.begin(), confidences.begin() + count,
+                    confidences.end(), [](const auto &a, const auto &b) {
+                      return a.first != b.first ? a.first > b.first
+                                                : a.second < b.second;
+                    });
+  for (int32_t i = 0; i < count; i++) {
+    const int32_t index = confidences[i].second;
+    session->tokens[masked[index]] = sampled[index];
+  }
+}
+
+static llama_dart_diffusion_status
+llama_dart_diffusion_denoise(llama_dart_diffusion *session) {
+  llama_dart_diffusion_status status =
+      llama_dart_diffusion_decode(session, session->tokens);
+  if (status != LLAMA_DART_DIFFUSION_STATUS_OK) {
+    return status;
+  }
+  const float *logits = llama_get_logits(session->ctx);
+  std::vector<float> guided;
+  const float cfg_scale = session->params.cfg_scale;
+  if (logits != nullptr && cfg_scale > 0.0f) {
+    const size_t size = session->tokens.size() *
+                        static_cast<size_t>(session->n_vocab);
+    guided.assign(logits, logits + size);
+    std::vector<llama_token> unconditional = session->tokens;
+    std::fill_n(unconditional.begin(), session->n_input, session->mask);
+    status = llama_dart_diffusion_decode(session, unconditional);
+    if (status != LLAMA_DART_DIFFUSION_STATUS_OK) {
+      return status;
+    }
+    logits = llama_get_logits(session->ctx);
+    if (logits != nullptr) {
+      for (size_t i = 0; i < size; i++) {
+        guided[i] = logits[i] + (cfg_scale + 1.0f) * (guided[i] - logits[i]);
+      }
+      logits = guided.data();
+    }
+  }
+  if (logits == nullptr) {
+    return llama_dart_diffusion_fail(session, "the decode left no logits");
+  }
+  llama_dart_diffusion_transfer(session, logits);
+  ++session->step;
+  llama_dart_diffusion_settle(session);
+  return LLAMA_DART_DIFFUSION_STATUS_OK;
+}
+
+static void llama_dart_diffusion_write_progress(
+    const llama_dart_diffusion *session,
+    llama_dart_diffusion_progress *progress) {
+  progress->state = session->state;
+  progress->total_steps = session->params.steps;
+  progress->step = session->state == LLAMA_DART_DIFFUSION_STATE_DONE
+                       ? session->params.steps
+                       : session->block * session->steps_per_block +
+                             session->step;
+  progress->masked_remaining = llama_dart_diffusion_masked(
+      session, 0, session->params.max_length);
+  progress->n_tokens = session->params.max_length;
+}
+
+static llama_dart_diffusion_status
+llama_dart_diffusion_step_impl(llama_dart_diffusion *session,
+                               llama_dart_diffusion_progress *progress) {
+  llama_dart_exit_work_call call;
+  if (session == nullptr || progress == nullptr ||
+      progress->struct_size < sizeof(*progress)) {
+    return LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT;
+  }
+  const auto done = [&](llama_dart_diffusion_status status) {
+    llama_dart_diffusion_write_progress(session, progress);
+    return status;
+  };
+  if (session->state == LLAMA_DART_DIFFUSION_STATE_CANCELLED) {
+    return done(LLAMA_DART_DIFFUSION_STATUS_CANCELLED);
+  }
+  if (session->state != LLAMA_DART_DIFFUSION_STATE_RUNNING) {
+    session->error = "the diffusion session has ended";
+    return done(LLAMA_DART_DIFFUSION_STATUS_INVALID_STATE);
+  }
+  if (llama_dart_diffusion_cancelled(session)) {
+    return done(llama_dart_diffusion_cancel_now(session));
+  }
+  call.uses_device(session);
+  // A backend can still be computing when a step throws.
+  llama_dart_diffusion_status status;
+  try {
+    status = llama_dart_diffusion_denoise(session);
+  } catch (...) {
+    try {
+      llama_synchronize(session->ctx);
+    } catch (...) {
+    }
+    throw;
+  }
+  llama_synchronize(session->ctx);
+  return done(status);
+}
+
+extern "C" {
+
+#if defined(LLAMADART_TESTING)
+LLAMADART_API void llama_dart_test_diffusion_set_hooks(
+    const llama_dart_diffusion_test_hooks *hooks) {
+  diffusion_test_hooks = hooks;
+}
+#endif
+
+LLAMADART_API uint32_t llama_dart_diffusion_api_version(void) {
+  return LLAMA_DART_DIFFUSION_API_VERSION;
+}
+
+LLAMADART_API struct llama_dart_diffusion_params
+llama_dart_diffusion_params_default(void) {
+  llama_dart_diffusion_params params{};
+  params.struct_size = sizeof(params);
+  params.steps = 128;
+  params.algorithm = LLAMA_DART_DIFFUSION_ALGORITHM_CONFIDENCE_BASED;
+  params.schedule = LLAMA_DART_DIFFUSION_SCHEDULE_UNSET;
+  params.top_p = 1.0f;
+  params.max_output_bytes = int64_t{1} << 30;
+  return params;
+}
+
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_get_info(
+    const struct llama_context *ctx,
+    struct llama_dart_diffusion_info *out_info) {
+  return llama_dart_barrier(LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR, [=] {
+    llama_dart_exit_call call;
+    if (ctx == nullptr || out_info == nullptr ||
+        out_info->struct_size < sizeof(*out_info)) {
+      return LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT;
+    }
+    llama_dart_diffusion_info info{};
+    info.struct_size = out_info->struct_size;
+    const llama_dart_diffusion_status status =
+        llama_dart_diffusion_probe(ctx, info);
+    if (status == LLAMA_DART_DIFFUSION_STATUS_OK) {
+      *out_info = info;
+    }
+    return status;
+  });
+}
+
+LLAMADART_API struct llama_dart_diffusion *llama_dart_diffusion_init(
+    struct llama_context *ctx, const llama_token *tokens, int32_t n_input,
+    const struct llama_dart_diffusion_params *params,
+    enum llama_dart_diffusion_status *out_status) {
+  llama_dart_diffusion *session =
+      llama_dart_barrier<llama_dart_diffusion *>(nullptr, [=] {
+        return llama_dart_diffusion_init_impl(ctx, tokens, n_input, params,
+                                              out_status);
+      });
+  if (session == nullptr && llama_dart_error.set && out_status != nullptr) {
+    *out_status = LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR;
+  }
+  return session;
+}
+
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_step(
+    struct llama_dart_diffusion *session,
+    struct llama_dart_diffusion_progress *out_progress) {
+  const llama_dart_diffusion_status status = llama_dart_barrier(
+      LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR,
+      [=] { return llama_dart_diffusion_step_impl(session, out_progress); });
+  if (session != nullptr && llama_dart_error.set) {
+    // The step's guard is gone, so teardown may be freeing the session.
+    try {
+      llama_dart_exit_work_call call;
+      llama_dart_diffusion_fail(session, llama_dart_error.message);
+    } catch (...) {
+      llama_dart_diffusion_end(session, LLAMA_DART_DIFFUSION_STATE_FAILED);
+    }
+  }
+  return status;
+}
+
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_read_tokens(
+    struct llama_dart_diffusion *session, llama_token *out, size_t capacity,
+    size_t *out_count) {
+  return llama_dart_barrier(LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR, [=] {
+    llama_dart_exit_call call;
+    if (session == nullptr || out_count == nullptr) {
+      return LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT;
+    }
+    *out_count = session->tokens.size();
+    if (out == nullptr) {
+      return LLAMA_DART_DIFFUSION_STATUS_OK;
+    }
+    if (capacity < session->tokens.size()) {
+      return LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT;
+    }
+    std::copy(session->tokens.begin(), session->tokens.end(), out);
+    return LLAMA_DART_DIFFUSION_STATUS_OK;
+  });
+}
+
+LLAMADART_API void
+llama_dart_diffusion_cancel(struct llama_dart_diffusion *session) {
+  if (session != nullptr) {
+    session->cancel_requested.store(true, std::memory_order_release);
+  }
+}
+
+LLAMADART_API enum llama_dart_diffusion_status
+llama_dart_diffusion_set_cancel_flag(struct llama_dart_diffusion *session,
+                                     const int8_t *flag) {
+  return llama_dart_barrier(LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR, [=] {
+    llama_dart_exit_call call;
+    if (session == nullptr || flag == nullptr) {
+      return LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT;
+    }
+    if (session->state != LLAMA_DART_DIFFUSION_STATE_RUNNING) {
+      session->error = "the diffusion session has ended";
+      return LLAMA_DART_DIFFUSION_STATUS_INVALID_STATE;
+    }
+    session->cancel_flag = flag;
+    return LLAMA_DART_DIFFUSION_STATUS_OK;
+  });
+}
+
+LLAMADART_API const char *
+llama_dart_diffusion_last_error(const struct llama_dart_diffusion *session) {
+  return session == nullptr ? "invalid diffusion handle"
+                            : session->error.c_str();
+}
+
+LLAMADART_API void
+llama_dart_diffusion_free(struct llama_dart_diffusion *session) {
+  llama_dart_free_barrier([session] {
+    llama_dart_exit_release(session, llama_dart_diffusion_free_object);
+  });
+}
+}

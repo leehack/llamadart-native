@@ -249,6 +249,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 //   LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR and fails the task;
 // - a function that returns llama_dart_asr_stream_status returns
 //   LLAMA_DART_ASR_STREAM_STATUS_UPSTREAM_ERROR and fails the session;
+// - a function that returns llama_dart_diffusion_status returns
+//   LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR and fails the session;
 // - a function that returns nothing only records the message.
 //
 // Where the failure value is also what llama.cpp returns for a failure of its
@@ -258,7 +260,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // Read it from the same thread before anything else runs there.
 //
 // The functions that free an object (llama_dart_exit_free and the
-// llama_dart_tts, llama_dart_asr_stream, video and speculative free functions) are the
+// llama_dart_tts, llama_dart_asr_stream, llama_dart_diffusion, video and
+// speculative free functions) are the
 // exception: they set the last error when they catch an exception and do not
 // clear it otherwise, because a Dart finalizer may run one on a thread
 // between a call that failed there and the read of its error. Call
@@ -277,7 +280,9 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // the llama_dart_asr_stream_ functions api_version, supported_modes,
 // params_default, cancel and last_error, and the control-vector and
 // image-token-budget api_version functions, and the video functions
-// api_version, params_default, get_support, cancel and last_error.
+// api_version, params_default, get_support, cancel and last_error, and the
+// llama_dart_diffusion_ functions api_version, params_default, cancel and
+// last_error.
 // They leave the last error unchanged.
 //
 // After a caught exception, the objects that were passed to the call may be
@@ -299,6 +304,7 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 // - Speculative, MTP and n-gram state: free it.
 // - A TTS task: it is FAILED. Free it and the llama context it ran on.
 // - A live ASR session: it is FAILED. Free it and the llama context it ran on.
+// - A diffusion session: it is FAILED. Free it and the llama context it ran on.
 // - A ggml backend, scheduler or buffer (the llama_dart_ggml_backend_
 //   functions other than the two device queries): free it.
 // - Nothing changes for the model or vocabulary of llama_dart_tokenize,
@@ -497,14 +503,15 @@ LLAMADART_API int32_t llama_dart_vulkan_get_device_info(
 // llama_dart_model_load_from_file, llama_dart_model_load_from_fd,
 // llama_dart_init_from_model,
 // llama_dart_mtmd_init_from_file and the llama_dart_tts,
-// llama_dart_asr_stream and llama_dart_speculative init functions,
+// llama_dart_asr_stream, llama_dart_diffusion and llama_dart_speculative init
+// functions,
 // and by llama_dart_exit_track.
 //
 // Teardown waits a bounded time for the calls in flight and then frees the
 // tracked objects in llama_dart_exit_stage order, latest tracked first within
 // a stage. If a call is still in flight when the wait ends, it frees nothing.
-// It leaves TTS, live ASR, speculative and MTP state alone while the llama or
-// mtmd context that state was created over is not tracked: a caller that creates
+// It leaves TTS, live ASR, diffusion, speculative and MTP state alone while the
+// llama or mtmd context that state was created over is not tracked: a caller that creates
 // contexts with the upstream functions may be using them in calls teardown
 // cannot see. With nothing to free and no creating call or free in flight, it
 // does not wait.
@@ -2092,6 +2099,198 @@ llama_dart_video_set_cancel_flag(struct llama_dart_video *video,
 LLAMADART_API const char *
 llama_dart_video_last_error(const struct llama_dart_video *video);
 LLAMADART_API void llama_dart_video_free(struct llama_dart_video *video);
+// Text generation with diffusion language models (llamadart-native#299): the
+// architectures llama_model_is_diffusion reports, which denoise a canvas of
+// mask tokens instead of appending one token at a time. A session is a port of
+// the loop of llama.cpp's examples/diffusion, one denoising step per
+// llama_dart_diffusion_step. See docs/diffusion_generation.md.
+//
+// The caller keeps the llama context and leaves its causal attention off. Other
+// calls on the context must stay idle while a step runs. A step writes no
+// state to the context, so it is usable again after the session ends. The
+// caller owns the context's abort callback.
+//
+// Every function but api_version, params_default, cancel and last_error runs
+// behind the exit-teardown guard and the exception barrier of llama_dart_exit_*.
+// The session is tracked in LLAMA_DART_EXIT_STAGE_SESSION before init returns
+// and is freed by llama_dart_diffusion_free or llama_dart_exit_free. Exit
+// teardown leaves it alone while its llama context is untracked.
+#define LLAMA_DART_DIFFUSION_API_VERSION 1
+
+// Opaque diffusion session owned by libllamadart.
+struct llama_dart_diffusion;
+
+enum llama_dart_diffusion_status {
+    LLAMA_DART_DIFFUSION_STATUS_OK = 0,
+    LLAMA_DART_DIFFUSION_STATUS_INVALID_ARGUMENT = -1,
+    // Not a diffusion model, or its vocabulary has no mask token.
+    LLAMA_DART_DIFFUSION_STATUS_UNSUPPORTED = -2,
+    LLAMA_DART_DIFFUSION_STATUS_INVALID_STATE = -3,
+    // The logits of the canvas would exceed max_output_bytes.
+    LLAMA_DART_DIFFUSION_STATUS_MEMORY_LIMIT = -4,
+    LLAMA_DART_DIFFUSION_STATUS_UPSTREAM_ERROR = -5,
+    LLAMA_DART_DIFFUSION_STATUS_CANCELLED = -6,
+};
+
+// Which masked positions a step fills. The values are upstream's.
+enum llama_dart_diffusion_algorithm {
+    LLAMA_DART_DIFFUSION_ALGORITHM_ORIGIN = 0,
+    LLAMA_DART_DIFFUSION_ALGORITHM_ENTROPY_BASED = 1,
+    LLAMA_DART_DIFFUSION_ALGORITHM_MARGIN_BASED = 2,
+    LLAMA_DART_DIFFUSION_ALGORITHM_RANDOM = 3,
+    LLAMA_DART_DIFFUSION_ALGORITHM_CONFIDENCE_BASED = 4,
+};
+
+// How many positions a step fills. Apart from UNSET the values are upstream's.
+enum llama_dart_diffusion_schedule {
+    // What params_default sets. init refuses it.
+    LLAMA_DART_DIFFUSION_SCHEDULE_UNSET = -1,
+    // Over the whole canvas, shaped by eps (Dream).
+    LLAMA_DART_DIFFUSION_SCHEDULE_TIMESTEP_BASED = 0,
+    // One block of block_length canvas positions after the other (LLaDA).
+    LLAMA_DART_DIFFUSION_SCHEDULE_BLOCK_BASED = 1,
+};
+
+enum llama_dart_diffusion_state {
+    LLAMA_DART_DIFFUSION_STATE_RUNNING = 0,
+    // No step is left. A position the model filled with the mask token itself
+    // stays masked, as upstream.
+    LLAMA_DART_DIFFUSION_STATE_DONE = 1,
+    LLAMA_DART_DIFFUSION_STATE_CANCELLED = 2,
+    LLAMA_DART_DIFFUSION_STATE_FAILED = 3,
+};
+
+struct llama_dart_diffusion_info {
+    // Set to sizeof(struct llama_dart_diffusion_info) before calling get_info.
+    uint32_t struct_size;
+    uint32_t api_version;
+    llama_token mask_token_id;
+    int32_t n_vocab;
+    // 1 when the logits of a position are read one position earlier: the model's
+    // diffusion.shift_logits, or 1 when it has none.
+    int32_t shift_logits;
+    // Longest canvas the context takes: the smallest of n_ctx, n_batch and
+    // n_ubatch. max_output_bytes can lower it further.
+    int32_t max_length;
+};
+
+struct llama_dart_diffusion_params {
+    // Set by llama_dart_diffusion_params_default. Callers should start from it.
+    uint32_t struct_size;
+    // Denoising steps (default 128). The block schedule needs a multiple of the
+    // block count.
+    int32_t steps;
+    // Canvas length in tokens, prompt included. Must be set.
+    int32_t max_length;
+    // enum llama_dart_diffusion_algorithm (default CONFIDENCE_BASED).
+    int32_t algorithm;
+    // enum llama_dart_diffusion_schedule. Must be set.
+    int32_t schedule;
+    // Timestep schedule only, 0 to 1 (default 0). Upstream's Dream example
+    // uses 0.001.
+    float eps;
+    // Block schedule only. max_length must be a multiple of it.
+    int32_t block_length;
+    // 0 or less picks the most likely token (default 0). Upstream samples from
+    // the plain softmax there instead.
+    float temperature;
+    // 0 or less turns top-k off (default 0).
+    int32_t top_k;
+    // 1 or more turns top-p off (default 1).
+    float top_p;
+    // Seeds the sampler and the random choices of ORIGIN and RANDOM (default
+    // 0). As in upstream, LLAMA_DEFAULT_SEED gives the sampler a random one.
+    uint32_t seed;
+    // Classifier-free guidance, off at 0 (default). Above 0, a step decodes the
+    // canvas twice, the second time with the prompt masked.
+    float cfg_scale;
+    // Bound on n_vocab * max_length * 4 bytes of logits, doubled with guidance
+    // (default 1 GiB).
+    int64_t max_output_bytes;
+};
+
+struct llama_dart_diffusion_progress {
+    // Set to sizeof(struct llama_dart_diffusion_progress) before each step.
+    uint32_t struct_size;
+    int32_t state;
+    // Steps of total_steps that are behind the session. DONE reports
+    // total_steps, also when the canvas filled up earlier.
+    int32_t step;
+    int32_t total_steps;
+    // Positions of the canvas that hold the mask token.
+    int32_t masked_remaining;
+    // Canvas length, which read_tokens writes.
+    int32_t n_tokens;
+};
+
+// Returns the version of the session contract.
+LLAMADART_API uint32_t llama_dart_diffusion_api_version(void);
+
+LLAMADART_API struct llama_dart_diffusion_params
+llama_dart_diffusion_params_default(void);
+
+// Reads what the model of the context can do, without creating a session. The
+// fields of info are set only for OK.
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_get_info(
+    const struct llama_context * ctx,
+    struct llama_dart_diffusion_info * out_info);
+
+// Creates a session over a canvas that starts with the n_input tokens and holds
+// mask tokens up to params->max_length. A mask token among the input tokens is
+// filled by the timestep schedule and left by the block schedule. Returns NULL
+// with *out_status set when it cannot: INVALID_ARGUMENT for a token outside the
+// vocabulary, a max_length that is not above n_input or is above
+// info.max_length, a context with causal attention, or other params that
+// upstream would assert on or cannot run; UNSUPPORTED as get_info;
+// MEMORY_LIMIT. Upstream asserts the two divisibility conditions of the block
+// schedule; here they are INVALID_ARGUMENT.
+LLAMADART_API struct llama_dart_diffusion * llama_dart_diffusion_init(
+    struct llama_context * ctx,
+    const llama_token * tokens,
+    int32_t n_input,
+    const struct llama_dart_diffusion_params * params,
+    enum llama_dart_diffusion_status * out_status);
+
+// One denoising step: one decode of the canvas, two with guidance, and the
+// sampling. It is a single call in flight for exit teardown, which waits up to
+// 5 s by default. OK with the state in progress; CANCELLED after a cancel;
+// UPSTREAM_ERROR when a decode fails, which fails the session. Once the state
+// is DONE or FAILED a step returns INVALID_STATE, and CANCELLED for a
+// cancelled session.
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_step(
+    struct llama_dart_diffusion * session,
+    struct llama_dart_diffusion_progress * out_progress);
+
+// Copies the canvas, prompt included, and sets *out_count to its length. out
+// may be NULL to query the length; otherwise capacity, in tokens, must hold all
+// of it. It works in every state.
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_read_tokens(
+    struct llama_dart_diffusion * session,
+    llama_token * out,
+    size_t capacity,
+    size_t * out_count);
+
+// May be called from any thread. The next step returns CANCELLED. To stop a
+// decode that is running, also raise the context's abort callback: a decode
+// it aborts reports CANCELLED after a cancel and UPSTREAM_ERROR otherwise.
+LLAMADART_API void llama_dart_diffusion_cancel(struct llama_dart_diffusion * session);
+
+// Attaches a caller-owned cancel byte. Any thread may set *flag to nonzero; a
+// step reads it on entry and when a decode is aborted, and then behaves as
+// after cancel, even if *flag returns to zero. The session drops the flag when
+// it ends or is freed; *flag must stay readable until then. INVALID_STATE once
+// the session has ended.
+LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_set_cancel_flag(
+    struct llama_dart_diffusion * session,
+    const int8_t * flag);
+
+// Returns a session-owned diagnostic string, valid until the next call on the
+// session.
+LLAMADART_API const char * llama_dart_diffusion_last_error(
+    const struct llama_dart_diffusion * session);
+
+LLAMADART_API void llama_dart_diffusion_free(struct llama_dart_diffusion * session);
+
 #ifdef __cplusplus
 }
 #endif
