@@ -109,6 +109,7 @@ static llama_dart_tts_status llama_dart_tts_barrier(llama_dart_tts *tts,
                           llama_dart_error.message);
     } catch (...) {
       tts->state = LLAMA_DART_TTS_STATE_FAILED;
+      tts->cancel_flag = nullptr;
     }
   }
   return status;

@@ -1433,8 +1433,10 @@ LLAMADART_API void llama_dart_tts_cancel(struct llama_dart_tts * tts);
 
 // Attaches a caller-owned cancel byte in IDLE or while a task is active. Any
 // thread may set *flag to nonzero. A flag attached in IDLE carries into the
-// next start, which can return CANCELLED before or during reference input
-// setup. Start and step latch a nonzero byte even if it later returns to zero.
+// next start, which can return CANCELLED before reference input setup. A
+// Qwen3-TTS CPU reference encode can stop at a chunk boundary with the MTMD
+// eval callback installed. Other models finish the encode before returning
+// CANCELLED. Start and step latch a nonzero byte even if it later returns to zero.
 // The task drops the flag when it reaches a terminal state, is reset, or is
 // freed. Keep *flag readable until then. Returns INVALID_STATE in a terminal
 // state. A rejected request that leaves the task in IDLE keeps the flag.
@@ -1445,8 +1447,8 @@ LLAMADART_API enum llama_dart_tts_status llama_dart_tts_set_cancel_flag(
 // ggml_backend_sched_eval_callback for mtmd_context_params.cb_eval;
 // cb_eval_user_data is unused. During a TTS step on the calling thread, it
 // splits mtmd graph computes into chunks and stops each split at a boundary
-// on cancel. CPU chunks get finer after the first boundary. During reference
-// input setup it chunks CPU computations. Otherwise it requests no tensors.
+// on cancel. CPU chunks get finer after the first boundary. During Qwen3-TTS
+// reference input setup it chunks CPU computations. Otherwise it requests no tensors.
 LLAMADART_API bool llama_dart_tts_eval_callback(
     struct ggml_tensor * tensor,
     bool ask,

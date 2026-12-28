@@ -128,6 +128,13 @@ struct llama_dart_tts_model_traits {
   bool multilingual = false;      // Chatterbox Multilingual's position tables
 };
 
+// Qwen3 reference setup reads fixed-size outputs and does not use them as
+// host-side indices before the wrapper can discard a cancelled start.
+static inline bool llama_dart_tts_can_interrupt_reference(
+    llama_dart_tts_model_type type) {
+  return type == LLAMA_DART_TTS_MODEL_TYPE_QWEN3;
+}
+
 static inline uint32_t
 llama_dart_tts_model_capabilities(llama_dart_tts_model_type type,
                                   const llama_dart_tts_model_traits &traits) {

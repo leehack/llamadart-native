@@ -1728,6 +1728,66 @@ void check_gpu_sessions_refused(gpu_asr_session &asr, llama_dart_tts *tts) {
          gpu_exit_refused());
 }
 
+void start_exit_reference_probes(llama_context *context) {
+  struct reference_probe {
+    llama_dart_tts *active = nullptr;
+    llama_dart_tts *idle = nullptr;
+    std::thread worker;
+    bool interruptible = false;
+  };
+  static reference_probe probes[2];
+  static std::atomic<int> entered{0};
+  static const int8_t flag = 0;
+  assert(atexit([] {
+    for (auto &probe : probes) {
+      probe.worker.join();
+      auto request = llama_dart_tts_request_default();
+      assert(llama_dart_tts_start(probe.idle, &request) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
+      assert(gpu_exit_refused());
+      assert(!llama_dart_test_tts_has_cancel_flag(probe.idle));
+      assert(llama_dart_tts_set_cancel_flag(probe.idle, &flag) == LLAMA_DART_TTS_STATUS_INVALID_STATE);
+    }
+  }) == 0);
+  track_gpu_test_object();
+  start_gpu_exit_observer();
+  probes[0].interruptible = true;
+  for (auto &probe : probes) {
+    const auto type = probe.interruptible ? LLAMA_DART_TTS_MODEL_TYPE_QWEN3
+                                          : LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX;
+    probe.active = llama_dart_test_tts_create_streamed_dummy(context);
+    probe.idle = llama_dart_test_tts_create_streamed_dummy(context);
+    assert(llama_dart_tts_reset(probe.idle) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_test_tts_setup_reference(probe.idle, type,
+        [](void *) { return int32_t{0}; }, nullptr) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_set_cancel_flag(probe.idle, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_set_cancel_flag(probe.active, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    probe.worker = std::thread([&probe, type] {
+      const auto status = llama_dart_test_tts_setup_reference(probe.active, type, [](void *data) {
+        const auto &running = *static_cast<reference_probe *>(data);
+        ggml_tensor weights{};
+        weights.ne[0] = 3000;
+        ggml_tensor node{};
+        node.flags = GGML_TENSOR_FLAG_COMPUTE;
+        node.op = GGML_OP_MUL_MAT;
+        node.ne[0] = 1000000;
+        node.ne[1] = node.ne[2] = node.ne[3] = 1;
+        node.src[0] = &weights;
+        node.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 1);
+        assert(node.buffer != nullptr);
+        assert(llama_dart_tts_eval_callback(&node, true, nullptr) == running.interruptible);
+        entered.fetch_add(1);
+        while (!gpu_test_exit_observed.load()) sleep_ms(1);
+        assert(llama_dart_tts_eval_callback(&node, false, nullptr) == !running.interruptible);
+        ggml_backend_buffer_free(node.buffer);
+        return int32_t{0};
+      }, &probe);
+      assert(status == LLAMA_DART_TTS_STATUS_CANCELLED);
+      assert(!llama_dart_test_tts_has_cancel_flag(probe.active));
+    });
+  }
+  while (entered.load() != 2) sleep_ms(1);
+}
+
 int test_exit_gpu(const std::string &scenario, const char *path, const char *module) {
   return check_gpu_exit([&] {
     llama_dart_set_log_level(3);
@@ -1735,6 +1795,12 @@ int test_exit_gpu(const std::string &scenario, const char *path, const char *mod
     gpu_test_module = module;
     const bool contexts = path != nullptr;
     if (contexts) gpu_models = new gpu_test_models(path);
+
+    if (scenario == "exit-gpu-tts-reference") {
+      register_test_gpu();
+      start_exit_reference_probes(gpu_models->gpu.context);
+      return;
+    }
 
     if (scenario == "exit-gpu-refuses-new-work") {
       assert(atexit([] {

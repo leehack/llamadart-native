@@ -4431,6 +4431,34 @@ static void llama_dart_tts_free_object(void *object) {
   delete tts;
 }
 
+extern "C++" {
+template <typename SetInput>
+static llama_dart_tts_status llama_dart_tts_setup_input(
+    llama_dart_tts *tts, bool has_reference, llama_dart_exit_work_call &call,
+    SetInput &&set_input) {
+  if (llama_dart_tts_cancelled(tts)) {
+    return llama_dart_tts_mark_cancelled(tts);
+  }
+  call.uses_device(tts);
+  const int32_t input_status = [&] {
+    if (has_reference && llama_dart_tts_can_interrupt_reference(tts->model_type)) {
+      // Reference setup did not previously split accelerator graphs.
+      llama_dart_tts_eval_scope eval_scope(tts, true);
+      return set_input();
+    }
+    return set_input();
+  }();
+  if (llama_dart_tts_cancelled(tts)) {
+    return llama_dart_tts_mark_cancelled(tts);
+  }
+  if (input_status != 0) {
+    return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
+                               "TTS input setup failed");
+  }
+  return LLAMA_DART_TTS_STATUS_OK;
+}
+}
+
 static enum llama_dart_tts_status llama_dart_tts_start_impl(
     struct llama_dart_tts *tts,
     const struct llama_dart_tts_request *request, const char *voice,
@@ -4621,24 +4649,12 @@ static enum llama_dart_tts_status llama_dart_tts_start_impl(
   input.top_p = request->top_p;
   input.seed = seed;
   input.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
-  if (llama_dart_tts_cancelled(tts)) {
-    return llama_dart_tts_mark_cancelled(tts);
-  }
-  call.uses_device(tts);
-  const int32_t input_status = [&] {
-    if (tts->speaker != nullptr) {
-      // Reference setup did not previously split accelerator graphs.
-      llama_dart_tts_eval_scope eval_scope(tts, true);
-      return mtmd_helper_gen_audio_set_input(tts->generator, &input);
-    }
-    return mtmd_helper_gen_audio_set_input(tts->generator, &input);
-  }();
-  if (llama_dart_tts_cancelled(tts)) {
-    return llama_dart_tts_mark_cancelled(tts);
-  }
-  if (input_status != 0) {
-    return llama_dart_tts_fail(tts, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR,
-                               "TTS input setup failed");
+  const auto input_status = llama_dart_tts_setup_input(
+      tts, tts->speaker != nullptr, call, [&] {
+        return mtmd_helper_gen_audio_set_input(tts->generator, &input);
+      });
+  if (input_status != LLAMA_DART_TTS_STATUS_OK) {
+    return input_status;
   }
   if (llama_dart_tts_primes_code_predictor(tts->model_type) &&
       !llama_dart_tts_prime_code_predictor(tts, seed)) {
@@ -5084,6 +5100,20 @@ llama_dart_tts_last_error(const struct llama_dart_tts *tts) {
 }
 
 #if defined(LLAMADART_TESTING)
+extern "C" llama_dart_tts_status llama_dart_test_tts_setup_reference(
+    llama_dart_tts *tts, llama_dart_tts_model_type type,
+    int32_t (*encode)(void *), void *data) {
+  return llama_dart_tts_barrier<llama_dart_exit_work_call>(tts, [&] {
+    llama_dart_exit_work_call call;
+    tts->model_type = type;
+    return llama_dart_tts_setup_input(tts, true, call, [&] { return encode(data); });
+  });
+}
+
+extern "C" bool llama_dart_test_tts_has_cancel_flag(const llama_dart_tts *tts) {
+  return tts->cancel_flag != nullptr;
+}
+
 extern "C" void llama_dart_test_tts_finish_streamed_output(
     int32_t flush_status, bool cancel_during_flush, int32_t *out_status,
     int32_t *out_state, int32_t *out_info_status, int32_t *out_read_status) {

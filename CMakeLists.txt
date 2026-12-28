@@ -1310,7 +1310,7 @@ if (LLAMADART_BUILD_TESTS)
                         PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
                 endforeach()
                 foreach(scenario exit-gpu-refuses-new-work exit-gpu-device-uses
-                        exit-gpu-sessions-refused)
+                        exit-gpu-sessions-refused exit-gpu-tts-reference)
                     add_test(NAME llamadart_exit_teardown_${scenario}
                         COMMAND llamadart_exit_teardown_test ${scenario}
                             "${exit_teardown_vocabulary_model}")

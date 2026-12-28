@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 static const char *const speech_text = "Hello from Llama Dart. How are you today?";
@@ -109,7 +111,7 @@ static bool sequence_empty(llama_context *context, llama_seq_id sequence) {
     return llama_memory_seq_pos_max(llama_get_memory(context), sequence) < 0;
 }
 
-static context_ptr make_context(llama_model *model, uint32_t n_seq_max) {
+static context_ptr make_context(llama_model *model, uint32_t n_seq_max, int threads = 4) {
     llama_context_params params = llama_context_default_params();
     params.n_ctx = 8192;
     params.n_batch = 512;
@@ -118,9 +120,83 @@ static context_ptr make_context(llama_model *model, uint32_t n_seq_max) {
     // As upstream llama-tts does for Chatterbox Multilingual's paired sequence.
     params.kv_unified = true;
     params.embeddings = true;
-    params.n_threads = 4;
-    params.n_threads_batch = 4;
+    params.n_threads = threads;
+    params.n_threads_batch = threads;
     return context_ptr(llama_init_from_model(model, params), llama_free);
+}
+
+struct reference_cancel_probe {
+    llama_dart_tts *tts = nullptr;
+    std::atomic<int8_t> flag{0};
+    std::atomic<bool> fired{false};
+    std::atomic<bool> entered{false};
+    bool split = false;
+    bool at_node = false;
+    bool use_flag = false;
+    int nodes = 0;
+
+    void cancel() {
+        if (use_flag) {
+            flag.store(1);
+        } else {
+            llama_dart_tts_cancel(tts);
+        }
+        fired.store(entered.load());
+    }
+};
+
+static bool reference_cancel_eval(ggml_tensor *node, bool ask, void *data) {
+    auto &probe = *static_cast<reference_cancel_probe *>(data);
+    if (ask && probe.tts != nullptr) {
+        probe.entered.store(true);
+    }
+    if (ask && probe.at_node && ++probe.nodes == 5079) {
+        std::printf("reference eval node 5079: %s\n", ggml_get_name(node));
+        probe.cancel();
+    }
+    const bool answer = llama_dart_tts_eval_callback(node, ask, nullptr);
+    probe.split |= answer == ask;
+    return answer;
+}
+
+static bool check_reference_cancellation(reference_cancel_probe &probe,
+                                         const llama_dart_tts_request &request) {
+    for (bool flag_route : {true, false}) {
+        probe.use_flag = flag_route;
+        for (int offset_ms : {0, 685, 688, 691, 694, 697, 700, 703, 706}) {
+            probe.at_node = offset_ms == 0;
+            probe.nodes = 0;
+            probe.flag.store(0);
+            probe.fired.store(false);
+            probe.entered.store(false);
+            probe.split = false;
+            if (llama_dart_tts_reset(probe.tts) != LLAMA_DART_TTS_STATUS_OK ||
+                (flag_route && llama_dart_tts_set_cancel_flag(
+                    probe.tts, reinterpret_cast<const int8_t *>(&probe.flag)) !=
+                        LLAMA_DART_TTS_STATUS_OK)) {
+                return fail("failed to prepare reference cancellation");
+            }
+            std::thread timer;
+            if (!probe.at_node) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(offset_ms);
+                timer = std::thread([&probe, deadline] {
+                    std::this_thread::sleep_until(deadline);
+                    probe.cancel();
+                });
+            }
+            const auto status = llama_dart_tts_start(probe.tts, &request);
+            if (timer.joinable()) {
+                timer.join();
+            }
+            if (!probe.fired.load() || probe.split || status != LLAMA_DART_TTS_STATUS_CANCELLED) {
+                std::fprintf(stderr, "reference probe flag=%d offset=%d returned %d (in encode=%d, split=%d)\n",
+                             flag_route, offset_ms, status, probe.fired.load(), probe.split);
+                return false;
+            }
+        }
+    }
+    std::puts("PASS Chatterbox Turbo reference cancellation at eval node 5079 and eight timed offsets (both routes)");
+    return true;
 }
 
 struct synthesis {
@@ -241,19 +317,25 @@ static bool cancel_in_generation(llama_dart_tts *tts, const llama_dart_tts_reque
 int main(int argc, char **argv) {
     bool use_gpu = false;
     const char *speaker_path = nullptr;
+    bool reference_cancel = false;
     std::vector<const char *> positional;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0) {
             use_gpu = true;
         } else if (std::strcmp(argv[i], "--speaker") == 0 && i + 1 < argc) {
             speaker_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--reference-cancel") == 0) {
+            reference_cancel = true;
         } else {
             positional.push_back(argv[i]);
         }
     }
     if (positional.size() != 3) {
-        std::fprintf(stderr, "usage: %s MODEL MMPROJ OUTPUT_PREFIX [--speaker WAV] [--gpu]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s MODEL MMPROJ OUTPUT_PREFIX [--speaker WAV] [--gpu] [--reference-cancel]\n", argv[0]);
         return 2;
+    }
+    if (reference_cancel && (use_gpu || speaker_path == nullptr)) {
+        return die("the reference cancellation probe requires a CPU run with --speaker WAV");
     }
     const std::string output_prefix = positional[2];
     std::vector<unsigned char> speaker_wav;
@@ -274,13 +356,19 @@ int main(int argc, char **argv) {
     if (model == nullptr) {
         return die("failed to load model");
     }
-    context_ptr context = make_context(model.get(), 4);
+    context_ptr context = make_context(model.get(), 4, reference_cancel ? 2 : 4);
     if (context == nullptr) {
         return die("failed to create context");
     }
     mtmd_context_params mtmd_params = mtmd_context_params_default();
+    reference_cancel_probe reference_probe;
     mtmd_params.use_gpu = use_gpu;
     mtmd_params.cb_eval = llama_dart_tts_eval_callback;
+    if (reference_cancel) {
+        mtmd_params.n_threads = 2;
+        mtmd_params.cb_eval = reference_cancel_eval;
+        mtmd_params.cb_eval_user_data = &reference_probe;
+    }
     std::unique_ptr<mtmd_context, decltype(&mtmd_free)> mtmd(
         mtmd_init_from_file(positional[1], model.get(), mtmd_params), mtmd_free);
     if (mtmd == nullptr) {
@@ -372,6 +460,15 @@ int main(int argc, char **argv) {
     request.text_length = std::strlen(speech_text);
     request.language = takes_language ? "en" : nullptr;
     request.seed = 1;
+    if (reference_cancel) {
+        if (!chatterbox || takes_language || !takes_speaker) {
+            return die("the reference cancellation probe requires Chatterbox Turbo");
+        }
+        request.speaker_audio = speaker_wav.data();
+        request.speaker_audio_length = speaker_wav.size();
+        reference_probe.tts = tts.get();
+        return check_reference_cancellation(reference_probe, request) ? 0 : 1;
+    }
 
     const unsigned char junk[] = {0};
     llama_dart_tts_request with_speaker = request;

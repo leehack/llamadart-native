@@ -548,9 +548,10 @@ terminal state or is reset.
 Attach a caller-owned cancel byte with `llama_dart_tts_set_cancel_flag` before
 starting or while the task is active. Attaching it in `IDLE` lets the byte
 cancel reference-voice setup. Install `llama_dart_tts_eval_callback` as the mtmd
-context's `cb_eval` to stop CPU reference encodes and audio decoding at chunk
-boundaries. Qwen3-TTS decodes audio in 72-frame windows, when a step fills a
-window or ends speech. CPU chunks are finer after the first boundary.
+context's `cb_eval` to stop Qwen3-TTS CPU reference encodes and audio decoding
+at chunk boundaries. Other models finish an in-flight reference encode before
+returning `CANCELLED`. Qwen3-TTS decodes audio in 72-frame windows, when a step
+fills a window or ends speech. CPU chunks are finer after the first boundary.
 
 A prompt step returns `CANCELLED` when it observes the task flag. To shorten
 the wait during CPU prompt decoding, the caller can install
