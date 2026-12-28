@@ -487,11 +487,12 @@ void test_min_p_only() {
   comparison({0, 1.0f, 0.05f, 3}, allowed).check(input, {256, 768, wide});
 
   // A sorted array takes upstream's other min-p path, which keeps every token
-  // once grammar masks the first one.
+  // once grammar masks the first one. Greedy, because dist
+  // asserts on the non-finite weights that leaves.
   input = ranked();
   allowed.assign(wide, true);
   allowed[0] = false;
-  comparison sorted(min_p, allowed);
+  comparison sorted({0, 1.0f, 0.05f, 1, true}, allowed);
   sorted.check(input, {wide}, true);
   assert(sorted.fast_list.size() == wide);
 }
