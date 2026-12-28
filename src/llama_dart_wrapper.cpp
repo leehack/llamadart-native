@@ -7531,7 +7531,7 @@ static void llama_dart_diffusion_transfer(llama_dart_diffusion *session,
   const int32_t remaining = static_cast<int32_t>(masked.size());
   const auto position_logits = [&](int32_t position) {
     const int32_t row =
-        session->shift_logits && position > 0 ? position - 1 : position;
+        llama_dart_diffusion_logits_row(session->shift_logits, position);
     return logits + static_cast<size_t>(row) * session->n_vocab;
   };
   const int32_t transfer_count =

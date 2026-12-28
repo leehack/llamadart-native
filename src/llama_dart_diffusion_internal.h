@@ -42,6 +42,13 @@ static inline int32_t llama_dart_diffusion_timestep_transfer(
   return (int32_t)(remaining_masked * p_transfer);
 }
 
+// The row of the canvas logits that predicts a position. Position 0 has no
+// earlier one, so it reads its own row when the logits are shifted.
+static inline int32_t llama_dart_diffusion_logits_row(bool shift_logits,
+                                                      int32_t position) {
+  return shift_logits && position > 0 ? position - 1 : position;
+}
+
 // The share of a block's masked positions that the block's step fills.
 static inline int32_t llama_dart_diffusion_block_transfer(int32_t step,
                                                           int32_t steps,

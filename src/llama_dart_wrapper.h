@@ -2136,6 +2136,9 @@ enum llama_dart_diffusion_status {
 enum llama_dart_diffusion_algorithm {
     LLAMA_DART_DIFFUSION_ALGORITHM_ORIGIN = 0,
     LLAMA_DART_DIFFUSION_ALGORITHM_ENTROPY_BASED = 1,
+    // Compares the first two candidates. They are the two most likely tokens
+    // only when top_k or a top_p below 1 sorts them; otherwise, as upstream,
+    // they are token ids 0 and 1.
     LLAMA_DART_DIFFUSION_ALGORITHM_MARGIN_BASED = 2,
     LLAMA_DART_DIFFUSION_ALGORITHM_RANDOM = 3,
     LLAMA_DART_DIFFUSION_ALGORITHM_CONFIDENCE_BASED = 4,
@@ -2169,8 +2172,11 @@ struct llama_dart_diffusion_info {
     // 1 when the logits of a position are read one position earlier: the model's
     // diffusion.shift_logits, or 1 when it has none.
     int32_t shift_logits;
-    // Longest canvas the context takes: the smallest of n_ctx, n_batch and
-    // n_ubatch. max_output_bytes can lower it further.
+    // The smallest of n_ctx, n_batch and n_ubatch, which bounds the canvas.
+    // max_output_bytes can lower it further. Every position has an output, so
+    // create the context with llama_context_params.n_outputs_max 0 or at least
+    // the canvas length: a lower value is not visible here and aborts the
+    // process in the first step.
     int32_t max_length;
 };
 
@@ -2272,7 +2278,9 @@ LLAMADART_API enum llama_dart_diffusion_status llama_dart_diffusion_read_tokens(
 
 // May be called from any thread. The next step returns CANCELLED. To stop a
 // decode that is running, also raise the context's abort callback: a decode
-// it aborts reports CANCELLED after a cancel and UPSTREAM_ERROR otherwise.
+// it aborts reports CANCELLED after a cancel and UPSTREAM_ERROR otherwise. A
+// backend may finish the running decode first, as Metal can: that step returns
+// OK and the next one CANCELLED.
 LLAMADART_API void llama_dart_diffusion_cancel(struct llama_dart_diffusion * session);
 
 // Attaches a caller-owned cancel byte. Any thread may set *flag to nonzero; a

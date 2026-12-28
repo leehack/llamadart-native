@@ -26,8 +26,13 @@ tokens.
 5. `free`, before the context.
 
 The context needs `n_ctx`, `n_batch` and `n_ubatch` of at least `max_length`.
-The default `n_ubatch` is 512. Causal attention must be off, which is the
-default of these architectures, and the context must compute logits.
+The default `n_ubatch` is 512. Leave `n_outputs_max` at 0 or at least
+`max_length`: a lower value aborts the first step. Causal attention must be off,
+which is the default of these architectures, and the context must compute
+logits.
+
+`MARGIN_BASED` needs `top_k` or a `top_p` below 1 to compare the two most
+likely tokens. Without them it compares token ids 0 and 1, as upstream.
 
 ## Differences from upstream
 
@@ -46,11 +51,24 @@ default. It holds that call through both decodes, the sampling and
 `llama_synchronize`, also when it throws. `cancel` and the cancel byte take
 effect at the next step. To stop a running decode, install an abort callback on
 the context, for example `llama_dart_cancel_flag_abort_callback` with the same
-byte, and restore it before the context is reused.
+byte, and restore it before the context is reused. A backend may finish the
+running decode first, as Metal can: that step returns OK and the next one
+CANCELLED.
 
 A step costs one decode (two with `cfg_scale > 0`) plus, per masked position,
-work in proportion to the vocabulary. Step time on a 7-8B model has not been
-measured against the exit wait.
+work in proportion to the vocabulary. Step times of LLaDA-MoE Q2_K, taken on an
+overloaded machine:
+
+| Setup | Step time |
+| --- | --- |
+| Metal, 128 tokens | 55-100 ms |
+| Metal, 512 tokens | about 190 ms |
+| Metal, 832 tokens, guidance | 0.5-0.9 s |
+| CPU, 128 tokens, 4 threads | about 1.3 s |
+| CPU, 512 or 1024 tokens, guidance, 8 threads | 22-33 s |
+
+Long CPU canvases can therefore outlast the 5 s exit wait. Two exits during such
+a step were clean on that machine.
 
 ## Verification
 
@@ -58,4 +76,5 @@ measured against the exit wait.
 write. It covers parity with upstream across the five algorithms, both
 schedules, logit shift on and off, and guidance on and off, plus refusals,
 cancel, decode failure and exit teardown. Synthetic weights say nothing about
-output quality, and no real model has been run through this API yet.
+output quality. With LLaDA-MoE Q2_K, five same-seed runs without guidance gave
+the text of upstream's CLI; output quality is unmeasured.

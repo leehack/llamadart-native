@@ -134,6 +134,13 @@ std::vector<llama_token> run(llama_context *ctx,
   return output;
 }
 
+void test_logits_row() {
+  assert(llama_dart_diffusion_logits_row(true, 0) == 0);
+  assert(llama_dart_diffusion_logits_row(true, 3) == 2);
+  assert(llama_dart_diffusion_logits_row(false, 0) == 0);
+  assert(llama_dart_diffusion_logits_row(false, 3) == 3);
+}
+
 void test_info() {
   model_context llada("llada");
   llama_dart_diffusion_info info{};
@@ -607,6 +614,7 @@ int main(int argc, char **argv) {
 #if defined(LLAMADART_TEST_CPU_BACKEND)
   assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
 #endif
+  test_logits_row();
   test_info();
   test_refusals();
   test_parity();
