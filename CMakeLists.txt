@@ -1161,6 +1161,24 @@ if (LLAMADART_BUILD_TESTS)
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
     endif()
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(llamadart_gpu_device_query_test tests/gpu_device_query_test.cpp)
+        target_compile_features(llamadart_gpu_device_query_test PRIVATE cxx_std_17)
+        target_compile_options(llamadart_gpu_device_query_test PRIVATE -UNDEBUG)
+        target_compile_definitions(llamadart_gpu_device_query_test PRIVATE LLAMADART_TESTING=1)
+        target_include_directories(llamadart_gpu_device_query_test PRIVATE
+            src third_party/llama.cpp/ggml/src)
+        target_link_libraries(llamadart_gpu_device_query_test PRIVATE
+            llamadart_lib Threads::Threads)
+        llamadart_add_backend_test(llamadart_gpu_device_query_registry
+            llamadart_gpu_device_query_test registry)
+        set_tests_properties(llamadart_gpu_device_query_registry PROPERTIES TIMEOUT 30)
+        if (APPLE AND TARGET ggml-metal)
+            foreach(scenario metal exit-metal)
+                llamadart_add_backend_test(llamadart_gpu_device_query_${scenario}
+                    llamadart_gpu_device_query_test ${scenario})
+                set_tests_properties(llamadart_gpu_device_query_${scenario} PROPERTIES TIMEOUT 60)
+            endforeach()
+        endif()
         llamadart_add_backend_test(llamadart_exit_teardown_graph
             llamadart_exit_teardown_test graph)
         set(exit_teardown_synthetic_model
@@ -1263,6 +1281,9 @@ if (LLAMADART_BUILD_TESTS)
             include(CheckCXXSymbolExists)
             check_cxx_symbol_exists(__GLIBC__ "features.h" LLAMADART_TEST_GLIBC)
             if (LLAMADART_TEST_GLIBC)
+                add_test(NAME llamadart_gpu_device_query_exit-linux
+                    COMMAND llamadart_gpu_device_query_test exit-linux)
+                set_tests_properties(llamadart_gpu_device_query_exit-linux PROPERTIES TIMEOUT 10)
                 add_library(llamadart_exit_test_module MODULE tests/exit_test_module.c)
                 target_link_libraries(llamadart_exit_teardown_test PRIVATE ${CMAKE_DL_LIBS})
                 foreach(scenario exit-gpu-registers-after-create exit-gpu-wait-is-bounded

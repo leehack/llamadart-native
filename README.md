@@ -204,8 +204,8 @@ Assets are suffixed with platform/arch, for example:
 - `tools/build_identity.py`: stamps the string `llama_dart_build_identity()`
   returns on every build ([`docs/build_identity.md`](docs/build_identity.md)).
 - `tools/validate_exports.py`: verifies required wrapper C exports, including
-  exit-teardown, guarded mixed-batch processing, speculative-decoding and TTS
-  symbols, in release artifacts.
+  exit teardown, guarded GPU queries and mixed-batch processing,
+  speculative decoding and TTS, in release artifacts.
 - `tools/validate_windows_bundle.py`: checks a Windows bundle's import closure
   and its app-local Visual C++ runtime.
 - `tools/package_linux_artifact.py`: preserves Linux ELF version files and
@@ -495,6 +495,15 @@ differs slightly.
 model that the exit teardown tests write; its `mtmd-encode` scenarios run when
 `LLAMADART_EXIT_TEARDOWN_TEST_MODEL` and `LLAMADART_EXIT_TEARDOWN_TEST_MMPROJ`
 name a real model and projector.
+
+## Guarded GPU Device Queries
+
+`llama_dart_gpu_device_count` and `llama_dart_gpu_device_get_info` query
+discrete and integrated GPUs registered with ggml. The details call copies
+the device name, description, type and current memory into the caller's
+buffer. The queries need no model or context. See
+[the v1.2.0-4 contract](docs/v120_4_wrapper_rebuild.md#guarded-gpu-device-queries)
+for backend loading and shutdown behavior.
 
 ## Vulkan Device Facts
 

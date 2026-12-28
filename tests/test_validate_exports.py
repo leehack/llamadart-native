@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 144)
-        self.assertEqual(len(required), 144)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 146)
+        self.assertEqual(len(required), 146)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -97,7 +97,15 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 144 required export(s)', diagnostics)
+        self.assertIn('Validated 146 required export(s)', diagnostics)
+
+    def test_gpu_device_query_exports_are_required(self):
+        required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
+        for symbol in ('llama_dart_gpu_device_count', 'llama_dart_gpu_device_get_info'):
+            with self.subTest(symbol=symbol):
+                result, diagnostics = self.validate_synthetic_exports(required - {symbol})
+                self.assertEqual(result, 1)
+                self.assertIn(symbol, diagnostics)
 
     def test_every_openvino_owner_export_is_required(self):
         for name in ("api_version", "probe", "open"):

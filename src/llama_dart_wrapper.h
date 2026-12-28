@@ -1314,6 +1314,54 @@ LLAMADART_API bool llama_dart_ggml_backend_dev_get_props(
     ggml_backend_dev_t device,
     struct ggml_backend_dev_props * props);
 
+enum llama_dart_gpu_status {
+    LLAMA_DART_GPU_OK = 0,
+    LLAMA_DART_GPU_NO_BACKEND = -1,
+    LLAMA_DART_GPU_NO_DEVICE = -2,
+    LLAMA_DART_GPU_INVALID_ARGUMENT = -3,
+    LLAMA_DART_GPU_EXITING = -4,
+    LLAMA_DART_GPU_EXCEPTION = -5,
+};
+
+// ggml's classification. A backend that reports GPU for unified memory
+// hardware, as Metal does, maps to DISCRETE.
+enum llama_dart_gpu_device_type {
+    LLAMA_DART_GPU_DEVICE_DISCRETE = 1,
+    LLAMA_DART_GPU_DEVICE_INTEGRATED = 2,
+};
+
+typedef struct llama_dart_gpu_device_info {
+    uint32_t struct_size;
+    int32_t type; // enum llama_dart_gpu_device_type
+    uint64_t free_bytes;
+    uint64_t total_bytes;
+    char name[64];
+    char description[256];
+} llama_dart_gpu_device_info;
+
+// Counts discrete and integrated GPUs in ggml registry order. Returns a
+// positive count or a negative llama_dart_gpu_status. A zero-device backend
+// registration means NO_DEVICE, except RPC (requires endpoints) and zDNN
+// (IBM NNPA accelerator). Without a matching registration returns NO_BACKEND.
+// For example, Vulkan can fail initialization and leave no registration.
+//
+// Neither query needs a model or context. The first registry access can
+// initialize statically linked backends. The queries load no backend modules.
+// Serialize queries with backend registration, loading and unloading.
+// During Apple teardown, a racing call can park like other guarded calls.
+// After EXCEPTION, llama_dart_last_error() describes the caught error.
+LLAMADART_API int32_t llama_dart_gpu_device_count(void);
+
+// Copies the current details of the GPU at the zero-based filtered index.
+// Set out->struct_size to the writable size (at least sizeof(*out)); bytes
+// beyond this version's fields are reserved for the caller. The two strings
+// contain NUL-terminated UTF-8 prefixes. Free memory uses the same correction
+// as llama_dart_ggml_backend_dev_memory. A backend that cannot read its device
+// can report an empty string or zero total memory; treat both as unknown. On
+// any status other than OK the output is unchanged. If there are GPUs, an out-of-range index is invalid.
+LLAMADART_API int32_t llama_dart_gpu_device_get_info(
+    int32_t index, struct llama_dart_gpu_device_info * out);
+
 LLAMADART_API ggml_backend_buffer_t llama_dart_ggml_backend_alloc_ctx_tensors(
     struct ggml_context * ctx,
     ggml_backend_t backend);

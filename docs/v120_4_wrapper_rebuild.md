@@ -1,20 +1,22 @@
-# v1.2.0-4 Linux GPU exit wait
+# v1.2.0-4 GPU exit wait and device queries
 
 [llamadart-native#375](https://github.com/leehack/llamadart-native/issues/375)
 tracks a crash when C `exit()` runs an NVIDIA driver's teardown while
 llama.cpp still uses that driver. The rebuild keeps llama.cpp `v1.2.0`
-(`7b923e60af99239b876f33c192b736623ab573cf`) and its existing export list.
+(`7b923e60af99239b876f33c192b736623ab573cf`) and adds two wrapper exports
+for [llamadart-native#376](https://github.com/leehack/llamadart-native/issues/376).
 
 ## Linux host contract
 
 The wrapper arms after discovering a GPU device and entering a guarded
-creator or tracking an object. C exit then waits for guarded work on other
-threads, including a GPU batch and frees. From then on it refuses new
-guarded GPU work with last error `the process is exiting`, also after the
-wait. A speech session refused this way keeps its device resources, because
-releasing them would use the driver again. Model progress and supported
-evaluation cancellation callbacks can stop their work sooner. A GPU batch
-that cannot cancel runs to completion within the wait.
+creator or device query, or tracking an object. C exit then waits for guarded
+work on other threads, including a GPU batch and frees. From then on it
+refuses new guarded GPU work, also after the wait. The device query reports
+`LLAMA_DART_GPU_EXITING`, and the other guarded calls report the last error
+`the process is exiting`. A speech session refused this way keeps its device
+resources, because releasing them would use the driver again. Model progress
+and supported evaluation cancellation callbacks can stop their work sooner. A
+GPU batch that cannot cancel runs to completion within the wait.
 
 The handler waits for a quiet interval of 250 ms after the last waited call
 ends, including any guard that enters during this interval. The maximum
@@ -30,16 +32,15 @@ waited for or cancelled. A native host's enclosing begin/end scope still
 counts toward the wait. A default device list with zero offloaded layers
 can use driver-owned host memory for weights, the CPU scheduler and outputs.
 
-The wrapper registers again after tracked device-object creation and
-during the first 16 guarded evaluations per context, projector, scheduler,
-speech session and speculative session. Sessions count input, generation
-and output graphs apart, because they can reach the later ones after many
-evaluations of the first. Speech input counts only the steps that can reach
-a new encoder graph, because most steps just buffer audio. It also registers after guarded work if a
-library has been loaded or at least 10 seconds have passed since the last
-registration. This puts the wrapper ahead of driver handlers already
-registered at those points, without registering on every steady-state
-decode.
+The wrapper registers again after tracked device-object creation and during
+the first 16 guarded evaluations per context, projector, scheduler, speech
+session and speculative session. Sessions count input, generation and output
+graphs apart, because they can reach the later ones after many evaluations of
+the first. Speech input counts only the steps that can reach a new encoder
+graph, because most steps just buffer audio. It also registers after guarded
+work if a library has been loaded or at least 10 seconds have passed since
+the last registration. This puts the wrapper ahead of driver handlers already
+registered at those points, without registering on every steady-state decode.
 
 Hosts still stop and join their workers, shut down Dart isolates or Flutter,
 and await finalizers before calling C exit. The wait covers guarded work
@@ -51,7 +52,24 @@ opened during shutdown remain outside the guarantee. A direct C exit with
 live Dart isolates can independently abort the Dart VM.
 
 Linux without an admitted GPU, Android, Apple, and Windows keep their existing
-exit behavior. Explicit teardown still has its own object-freeing contract.
+exit behavior for previously exported calls. Explicit teardown still has its
+own object-freeing contract.
+
+## Guarded GPU device queries
+
+`llama_dart_gpu_device_count` counts discrete and integrated GPUs in ggml
+registry order. `llama_dart_gpu_device_get_info` copies the indexed GPU's
+name and description as bounded UTF-8 strings, its type and memory into a
+caller-sized struct. A zero-device GPU registration is reported separately
+from an absent GPU registration.
+
+The queries do not load backend modules. A first registry read can initialize
+statically linked backends such as Metal. On Linux, the existing exit admission
+probe reads cached Vulkan and CUDA types before arming. The query reads and
+copies device details while counted by the exit guard. Vulkan memory reads
+query the physical device without creating a logical device. On Apple the
+guard also holds teardown during the first registry read, with no model or
+context tracked. That wait ends at the configured limit, 5 s by default.
 
 ## Verification
 
@@ -63,8 +81,9 @@ speech and draft sessions.
 
 Hardware runs used one NVIDIA L4 with driver 580.196.07 on x86-64 Ubuntu,
 Qwen text generation, and C `exit()` while another thread was inside
-llama.cpp. The fixed build is `d7552faa`. The later commits change only
-speech input tracking and this document.
+llama.cpp. The fixed build is `d7552faa`. The later commits add the device
+queries, which were not run on this hardware, and change speech input
+tracking and this document.
 
 | Case | Before | Fixed |
 | --- | --- | --- |
