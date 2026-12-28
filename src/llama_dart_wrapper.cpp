@@ -3268,6 +3268,7 @@ LLAMADART_API struct llama_sampler *llama_dart_sampler_init_grammar_top_k(
 
 static constexpr size_t grammar_probe_first = 256;
 static constexpr size_t grammar_probe_second = 1024;
+static constexpr size_t grammar_latch_probe = 64;
 
 struct llama_dart_grammar_top_k_p {
   llama_sampler *grammar;
@@ -3275,9 +3276,14 @@ struct llama_dart_grammar_top_k_p {
   float top_p;
   float min_p;
   size_t min_keep;
+  // Set for a lazy grammar until a probe sees it reject a token. It only
+  // chooses the cheaper of two exact paths.
+  bool awaiting_trigger;
+  bool lazy;
   std::array<const llama_token_data *, grammar_probe_second + 1> ranked;
   std::array<llama_token_data, grammar_probe_second> probed;
   std::array<llama_token_data, grammar_probe_second> valid;
+  std::array<const llama_token_data *, grammar_probe_second> valid_source;
 };
 
 static bool grammar_higher_rank(const llama_token_data *a,
@@ -3409,6 +3415,36 @@ static bool grammar_certify_min_p(const llama_dart_grammar_top_k_p &context,
          grammar_unique_prefix(context.valid.data(), count, kept);
 }
 
+// Upstream's min-p keeps the survivors of an unsorted array in its order, and
+// which tokens survive does not depend on ties.
+static bool
+grammar_certify_min_p_unsorted(llama_dart_grammar_top_k_p &context,
+                               llama_token_data_array &candidates,
+                               size_t count, float cutoff) {
+  if (count == 0) {
+    return false;
+  }
+  const float threshold = context.valid[0].logit + logf(context.min_p);
+  if (!(cutoff < threshold)) {
+    return false;
+  }
+  size_t kept = 0;
+  while (kept < count && context.valid[kept].logit >= threshold) {
+    ++kept;
+  }
+  if (kept < context.min_keep) {
+    return false;
+  }
+  auto *const source = context.valid_source.data();
+  std::sort(source, source + kept);
+  // Forward in place: the i-th source is at or after data + i.
+  for (size_t i = 0; i < kept; ++i) {
+    candidates.data[i] = *source[i];
+  }
+  candidates.size = kept;
+  return true;
+}
+
 static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
                                  llama_token_data_array &candidates,
                                  size_t start, size_t end) {
@@ -3423,6 +3459,7 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
   size_t count = 0;
   for (size_t i = 0; i < end; ++i) {
     if (std::isfinite(context.probed[i].logit)) {
+      context.valid_source[count] = context.ranked[i];
       context.valid[count++] = context.probed[i];
     }
   }
@@ -3434,6 +3471,9 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
 
   if (candidates.sorted || (context.k != 0 && count >= context.k)) {
     return false;
+  }
+  if (context.k == 0 && context.top_p >= 1.0f) {
+    return grammar_certify_min_p_unsorted(context, candidates, count, cutoff);
   }
   size_t tail = candidates.size - end;
   // Tied probed tokens cannot be placed ahead of their unseen peers. Count
@@ -3459,17 +3499,20 @@ static bool grammar_probe_prefix(llama_dart_grammar_top_k_p &context,
 
 static bool grammar_progressive_probe(llama_dart_grammar_top_k_p &context,
                                       llama_token_data_array &candidates) {
-  // Above 128, upstream top-k changes to its bucket sort. Keep the full
-  // grammar path for those K values.
+  // Without a filter the output is every legal token, and min-p alone takes
+  // another path for a sorted array.
   if (candidates.size <= 1 ||
       candidates.size >
           static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
-      candidates.selected != -1 || context.k > 128 ||
-      (context.k == 0 && context.top_p >= 1.0f)) {
+      candidates.selected != -1 || context.k >= grammar_probe_second ||
+      (context.k == 0 && context.top_p >= 1.0f &&
+       (context.min_p == 0.0f || candidates.sorted))) {
     return false;
   }
   const auto infinity = std::numeric_limits<float>::infinity();
-  // Top-p without top-k can bucket logits using int(6.4*x + 64).
+  // Top-p without top-k, and top-k above 128, can bucket logits using
+  // int(6.4*x + 64). Their result matches the certified prefix because every
+  // certificate needs strictly ordered logits.
   constexpr float max_bucket_logit =
       static_cast<float>(std::numeric_limits<int32_t>::max()) / 8.0f;
   const bool single = context.k == 1 && context.top_p >= 1.0f &&
@@ -3479,7 +3522,8 @@ static bool grammar_progressive_probe(llama_dart_grammar_top_k_p &context,
   for (size_t i = 0; i < candidates.size; ++i) {
     const auto *candidate = candidates.data + i;
     if (!(candidate->logit < infinity) ||
-        (context.k == 0 && candidate->logit > max_bucket_logit) ||
+        ((context.k == 0 || context.k > 128) &&
+         candidate->logit > max_bucket_logit) ||
         (candidates.sorted && i != 0 &&
          candidate[-1].logit < candidate->logit)) {
       return false;
@@ -3511,15 +3555,39 @@ static bool grammar_progressive_probe(llama_dart_grammar_top_k_p &context,
                                grammar_probe_second));
 }
 
+// A lazy grammar masks nothing before its trigger, where every certificate
+// would cost a probe on top of a full apply that returns at once.
+static bool grammar_still_awaiting(const llama_dart_grammar_top_k_p &context,
+                                   const llama_token_data_array &candidates) {
+  std::array<llama_token_data, grammar_latch_probe> head;
+  size_t count = 0;
+  const size_t end = std::min(candidates.size, grammar_probe_first);
+  for (size_t i = 0; i < end && count < head.size(); ++i) {
+    if (std::isfinite(candidates.data[i].logit)) {
+      head[count++] = candidates.data[i];
+    }
+  }
+  llama_token_data_array probe{head.data(), count, -1, false};
+  llama_sampler_apply(context.grammar, &probe);
+  return std::all_of(head.begin(), head.begin() + count,
+                     [](const llama_token_data &token) {
+                       return std::isfinite(token.logit);
+                     });
+}
+
 static llama_sampler *llama_dart_grammar_top_k_p_wrap(llama_sampler *grammar,
                                                       size_t k, float top_p,
                                                       float min_p,
-                                                      size_t min_keep);
+                                                      size_t min_keep,
+                                                      bool lazy,
+                                                      bool awaiting_trigger);
 
 static llama_sampler_i llama_dart_grammar_top_k_p_interface = [] {
   llama_sampler_i callbacks{};
-  callbacks.name = [](const llama_sampler *) {
-    return "llamadart-grammar-top-k-p";
+  callbacks.name = [](const llama_sampler *sampler) {
+    return static_cast<const llama_dart_grammar_top_k_p *>(sampler->ctx)->lazy
+               ? "llamadart-grammar-lazy-top-k-p"
+               : "llamadart-grammar-top-k-p";
   };
   callbacks.accept = [](llama_sampler *sampler, llama_token token) {
     auto *context = static_cast<llama_dart_grammar_top_k_p *>(sampler->ctx);
@@ -3527,13 +3595,18 @@ static llama_sampler_i llama_dart_grammar_top_k_p_interface = [] {
   };
   callbacks.apply = [](llama_sampler *sampler, llama_token_data_array *data) {
     auto &context = *static_cast<llama_dart_grammar_top_k_p *>(sampler->ctx);
-    if (!grammar_progressive_probe(context, *data)) {
+    if (context.awaiting_trigger) {
+      context.awaiting_trigger = grammar_still_awaiting(context, *data);
+    }
+    if (context.awaiting_trigger ||
+        !grammar_progressive_probe(context, *data)) {
       llama_sampler_apply(context.grammar, data);
     }
   };
   callbacks.reset = [](llama_sampler *sampler) {
     auto *context = static_cast<llama_dart_grammar_top_k_p *>(sampler->ctx);
     llama_sampler_reset(context->grammar);
+    context->awaiting_trigger = context->lazy;
   };
   callbacks.clone = [](const llama_sampler *sampler) -> llama_sampler * {
     const auto &context =
@@ -3543,9 +3616,9 @@ static llama_sampler_i llama_dart_grammar_top_k_p_interface = [] {
     if (!grammar) {
       return nullptr;
     }
-    auto *result =
-        llama_dart_grammar_top_k_p_wrap(grammar.get(), context.k, context.top_p,
-                                        context.min_p, context.min_keep);
+    auto *result = llama_dart_grammar_top_k_p_wrap(
+        grammar.get(), context.k, context.top_p, context.min_p,
+        context.min_keep, context.lazy, context.awaiting_trigger);
     if (result != nullptr) {
       grammar.release();
     }
@@ -3570,10 +3643,13 @@ extern "C" void llama_dart_test_set_grammar_top_k_p_init_hook(void (*hook)()) {
 static llama_sampler *llama_dart_grammar_top_k_p_wrap(llama_sampler *grammar,
                                                       size_t k, float top_p,
                                                       float min_p,
-                                                      size_t min_keep) {
+                                                      size_t min_keep,
+                                                      bool lazy,
+                                                      bool awaiting_trigger) {
   auto context =
       std::make_unique<llama_dart_grammar_top_k_p>(llama_dart_grammar_top_k_p{
-          grammar, k, top_p, min_p, min_keep, {}, {}, {}});
+          grammar, k, top_p, min_p, min_keep, awaiting_trigger, lazy, {}, {},
+          {}, {}});
 #if defined(LLAMADART_TESTING)
   if (g_test_grammar_top_k_p_init_hook != nullptr) {
     g_test_grammar_top_k_p_init_hook();
@@ -3587,20 +3663,36 @@ static llama_sampler *llama_dart_grammar_top_k_p_wrap(llama_sampler *grammar,
   return result;
 }
 
-LLAMADART_API struct llama_sampler *
-llama_dart_sampler_init_grammar_top_k_p(struct llama_sampler *grammar,
-                                        int32_t top_k, float top_p, float min_p,
-                                        size_t min_keep) {
+static llama_sampler *
+llama_dart_grammar_top_k_p_init(llama_sampler *grammar, int32_t top_k,
+                                float top_p, float min_p, size_t min_keep,
+                                bool lazy) {
   return llama_dart_barrier<llama_sampler *>(nullptr, [=] {
     llama_dart_exit_call call;
     if (grammar == nullptr || top_k < 0 || !(top_p > 0.0f && top_p <= 1.0f) ||
         !(min_p >= 0.0f && min_p <= 1.0f) || min_keep == 0) {
       throw std::invalid_argument(
-          "Strict grammar and valid top-k, top-p, min-p and min-keep required");
+          "Grammar and valid top-k, top-p, min-p and min-keep required");
     }
     return llama_dart_grammar_top_k_p_wrap(grammar, static_cast<size_t>(top_k),
-                                           top_p, min_p, min_keep);
+                                           top_p, min_p, min_keep, lazy, lazy);
   });
+}
+
+LLAMADART_API struct llama_sampler *
+llama_dart_sampler_init_grammar_top_k_p(struct llama_sampler *grammar,
+                                        int32_t top_k, float top_p, float min_p,
+                                        size_t min_keep) {
+  return llama_dart_grammar_top_k_p_init(grammar, top_k, top_p, min_p,
+                                         min_keep, false);
+}
+
+LLAMADART_API struct llama_sampler *
+llama_dart_sampler_init_grammar_lazy_top_k_p(struct llama_sampler *grammar,
+                                             int32_t top_k, float top_p,
+                                             float min_p, size_t min_keep) {
+  return llama_dart_grammar_top_k_p_init(grammar, top_k, top_p, min_p,
+                                         min_keep, true);
 }
 
 LLAMADART_API struct llama_sampler *llama_dart_sampler_init_dry(

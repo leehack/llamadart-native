@@ -110,14 +110,42 @@ The top-p bound accounts for float softmax accumulation in both input
 orders, omitted tokens tied at the probe cutoff, and rounding of each
 normalized prefix weight. For an already sorted array, certification
 requires the ordered top-k prefix the upstream sampler would retain.
-With top-k disabled, min-p alone keeps the full scan because the unsorted
-min-p path preserves original token order. K above 128, top-p logits
-outside the bucket sort range, adverse rounding modes, insufficient
-legal candidates and ambiguous cutoffs also keep the full scan. An
-ambiguous top-p cutoff takes the full scan even with min-p enabled.
+With top-k and top-p disabled, min-p alone certifies when the threshold is
+above the probe cutoff. It emits the survivors in their original order with
+`sorted` unset, as the unsorted min-p path does, so tied logits do not matter.
+An already sorted array keeps the full scan there.
+
+K up to 1023 certifies for strictly ordered logits, where the bucket sort that
+upstream top-k uses above 128 gives the same prefix. K of 1024 or more, logits
+outside the bucket sort range (top-p alone, or K above 128), adverse rounding
+modes, insufficient legal candidates and ambiguous cutoffs keep the full scan.
+An ambiguous top-p cutoff takes the full scan even with min-p enabled.
+
+A selector that reads only the filtered array, such as XTC, dynamic
+temperature or adaptive-p, sees the same input either way.
+
+## Lazy grammar
+
+`llama_dart_sampler_init_grammar_lazy_top_k_p` is an optional export with the
+same arguments, for a grammar that waits for a trigger. The certificates hold
+for any mask that judges each token on its own, including the empty mask of an
+untriggered grammar, and accepted tokens are forwarded, so triggering is
+unchanged. While it waits, an apply runs the grammar on up to 64 leading finite
+candidates and, when none is rejected, on the full array, which returns at
+once. The first rejection latches the progressive probe on until reset. A state
+that accepts all 64 only delays the latch: both paths give the raw chain's
+output in either grammar state. A binding that finds no such export keeps the
+raw lazy grammar.
+
+## Strict grammar under a reasoning budget
+
+The wrapper can be the grammar of `llama_dart_sampler_init_reasoning_budget`
+(and `_multi`). After a successful init the composite owns the wrapper, and
+through it the grammar, and frees both. After a failed init the caller still
+owns the wrapper and frees it.
 
 The legacy constructor and its behavior are unchanged. The native export
-gate now requires 123 symbols, including both constructors.
+gate requires every constructor.
 
 ## Validation
 
@@ -132,6 +160,11 @@ and seeded samples with a separate grammar-first chain. It also compares
 greedy selection with a one-candidate probe ahead of top-k 64, including a
 tie that takes the full mask. A generated vocabulary variant covers JSON
 escapes, split UTF-8 and EOG through the real grammar.
+
+`llamadart_grammar_top_k_p_test` compares the same against the raw chain for
+the progressive constructor, including the `sorted` flag and two applies with
+an accept between them, and covers the reasoning budget composite over the
+wrapper.
 
 `llamadart_grammar_top_k_p_test` checks both probe stages, fallback
 boundaries, ordered shortlist and seeded selection against full-mask
