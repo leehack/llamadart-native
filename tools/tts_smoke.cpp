@@ -2,6 +2,7 @@
 #include "smoke_backend.h"
 #include "tts_stream_smoke_check.h"
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 
@@ -16,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,7 +35,23 @@ static std::vector<steady_clock::time_point> chunk_ends;
 static int task_breaks = 0;
 static std::atomic<int8_t> *lower_after_break = nullptr;
 
+struct reference_probe {
+    std::atomic<int8_t> *flag;
+    bool throw_on_eval = false;
+    bool entered = false;
+};
+
 static bool recording_eval_callback(struct ggml_tensor *tensor, bool ask, void *user_data) {
+    auto *probe = static_cast<reference_probe *>(user_data);
+    if (probe != nullptr && ask && !probe->entered) {
+        probe->entered = true;
+        if (probe->throw_on_eval) {
+            throw std::runtime_error("reference encode probe");
+        }
+        if (probe->flag != nullptr) {
+            probe->flag->store(1);
+        }
+    }
     const bool answer = llama_dart_tts_eval_callback(tensor, ask, user_data);
     if (!ask) {
         chunk_ends.push_back(steady_clock::now());
@@ -212,10 +230,183 @@ static bool same_pcm(const std::vector<float> &a, const std::vector<float> &b) {
            std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
+struct prompt_probe {
+    std::atomic<int8_t> flag{0};
+    bool raise = false;
+    bool throw_on_eval = false;
+    std::atomic<int> callback_calls{0};
+    std::atomic<int> callback_aborts{0};
+
+    int8_t *byte() { return reinterpret_cast<int8_t *>(&flag); }
+};
+
+static bool raise_during_prompt(ggml_tensor *, bool ask, void *data) {
+    auto *probe = static_cast<prompt_probe *>(data);
+    if (ask && probe->throw_on_eval) {
+        probe->throw_on_eval = false;
+        throw std::runtime_error("prompt decode probe");
+    }
+    if (ask && probe->raise) {
+        probe->flag.store(1);
+        probe->raise = false;
+    }
+    return !ask;
+}
+
+static bool caller_abort_callback(void *data) {
+    auto *probe = static_cast<prompt_probe *>(data);
+    ++probe->callback_calls;
+    if (llama_dart_cancel_flag_abort_callback(probe->byte())) {
+        ++probe->callback_aborts;
+        return true;
+    }
+    return false;
+}
+
+static bool eval_scope_is_clear() {
+    ggml_tensor weight{};
+    weight.ne[0] = 3000;
+    ggml_tensor node{};
+    node.flags = GGML_TENSOR_FLAG_COMPUTE;
+    node.op = GGML_OP_MUL_MAT;
+    node.ne[0] = 1'000'000;
+    node.ne[1] = node.ne[2] = node.ne[3] = 1;
+    node.src[0] = &weight;
+    node.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 1);
+    const bool clear = node.buffer != nullptr &&
+                       !llama_dart_tts_eval_callback(&node, true, nullptr);
+    ggml_backend_buffer_free(node.buffer);
+    return clear;
+}
+
+static bool check_prompt_cancel(llama_dart_tts *tts, llama_context *ctx,
+                                llama_dart_tts_request &request,
+                                const llama_dart_tts_info &info,
+                                const std::vector<float> &expected_pcm,
+                                prompt_probe &probe) {
+    for (bool attach_flag : {true, false}) {
+        for (bool callback : {false, true}) {
+            llama_set_abort_callback(ctx, callback ? caller_abort_callback : nullptr,
+                                     callback ? &probe : nullptr);
+            if (llama_dart_tts_reset(tts) != LLAMA_DART_TTS_STATUS_OK ||
+                llama_dart_tts_start(tts, &request) != LLAMA_DART_TTS_STATUS_OK ||
+                (attach_flag && llama_dart_tts_set_cancel_flag(tts, probe.byte()) !=
+                                    LLAMA_DART_TTS_STATUS_OK)) {
+                std::fprintf(stderr, "failed to prepare prompt cancellation probe\n");
+                return false;
+            }
+            const auto expected = attach_flag ? LLAMA_DART_TTS_STATUS_CANCELLED
+                : callback ? LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR : LLAMA_DART_TTS_STATUS_OK;
+            probe.raise = true;
+            const int aborts_before = probe.callback_aborts.load();
+            llama_dart_tts_progress progress{};
+            progress.struct_size = sizeof(progress);
+            const auto status = llama_dart_tts_step(tts, &progress);
+            const auto expected_state = attach_flag ? LLAMA_DART_TTS_STATE_CANCELLED
+                : callback ? LLAMA_DART_TTS_STATE_FAILED : LLAMA_DART_TTS_STATE_GENERATING;
+            if (status != expected || progress.state != expected_state || !eval_scope_is_clear() ||
+                (probe.callback_aborts.load() > aborts_before) != callback ||
+                probe.flag.load() != 1) {
+                std::fprintf(stderr, "prompt flag=%d callback=%d returned status=%d state=%d\n",
+                             attach_flag, callback, status, progress.state);
+                return false;
+            }
+
+            probe.flag.store(0);
+            const int calls_before = probe.callback_calls.load();
+            std::vector<float> pcm;
+            double rms = 0.0;
+            if (llama_dart_tts_reset(tts) != LLAMA_DART_TTS_STATUS_OK ||
+                !synthesize(tts, &request, info, &pcm, &progress, &rms) ||
+                !same_pcm(pcm, expected_pcm) ||
+                ((probe.callback_calls.load() > calls_before) != callback)) {
+                std::fprintf(stderr, "prompt cancellation changed callback or reset PCM\n");
+                return false;
+            }
+        }
+    }
+    if (llama_dart_tts_start(tts, &request) != LLAMA_DART_TTS_STATUS_OK) {
+        return false;
+    }
+    probe.throw_on_eval = true;
+    llama_dart_tts_progress progress{};
+    progress.struct_size = sizeof(progress);
+    const auto status = llama_dart_tts_step(tts, &progress);
+    const char *error = llama_dart_last_error();
+    if (status != LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR ||
+        error == nullptr || std::strcmp(error, "prompt decode probe") != 0 ||
+        !eval_scope_is_clear()) {
+        std::fprintf(stderr, "prompt decode exception was not contained\n");
+        return false;
+    }
+    const int calls_before = probe.callback_calls.load();
+    std::vector<float> pcm;
+    double rms = 0.0;
+    if (llama_dart_tts_reset(tts) != LLAMA_DART_TTS_STATUS_OK ||
+        !synthesize(tts, &request, info, &pcm, &progress, &rms) ||
+        !same_pcm(pcm, expected_pcm) || probe.callback_calls.load() == calls_before) {
+        std::fprintf(stderr, "prompt decode exception changed callback or reset PCM\n");
+        return false;
+    }
+    llama_set_abort_callback(ctx, nullptr, nullptr);
+    return llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_OK;
+}
+
+static bool check_reference_cancel(llama_dart_tts *tts,
+                                    const llama_dart_tts_request &request,
+                                    reference_probe &probe) {
+    std::atomic<int8_t> flag{0};
+    const auto *byte = reinterpret_cast<const int8_t *>(&flag);
+    auto try_start = [&](const llama_dart_tts_request &req, llama_dart_tts_status expected) {
+        if (llama_dart_tts_reset(tts) != LLAMA_DART_TTS_STATUS_OK ||
+            llama_dart_tts_set_cancel_flag(tts, byte) != LLAMA_DART_TTS_STATUS_OK) {
+            return false;
+        }
+        probe.entered = false;
+        task_breaks = 0;
+        const auto actual = llama_dart_tts_start(tts, &req);
+        if (actual != expected || !eval_scope_is_clear()) {
+            std::fprintf(stderr, "reference start returned %d, expected %d, or leaked eval scope\n",
+                         actual, expected);
+            return false;
+        }
+        return true;
+    };
+
+    flag.store(1);
+    if (!try_start(request, LLAMA_DART_TTS_STATUS_CANCELLED) || probe.entered) {
+        std::fprintf(stderr, "a pre-raised flag did not prevent reference encoding\n");
+        return false;
+    }
+    flag.store(0);
+    probe.flag = &flag;
+    if (!try_start(request, LLAMA_DART_TTS_STATUS_CANCELLED) || !probe.entered || task_breaks == 0) {
+        std::fprintf(stderr, "reference encoding did not break on the attached flag\n");
+        return false;
+    }
+    flag.store(0);
+    probe.flag = nullptr;
+    probe.throw_on_eval = true;
+    if (!try_start(request, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR) || !probe.entered) {
+        std::fprintf(stderr, "reference encode exception was not contained\n");
+        return false;
+    }
+    probe.throw_on_eval = false;
+    auto invalid = request;
+    invalid.language = "unknown_language_for_smoke";
+    if (!try_start(invalid, LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR) ||
+        !try_start(request, LLAMA_DART_TTS_STATUS_OK) || !probe.entered) {
+        std::fprintf(stderr, "reference start did not recover from failure\n");
+        return false;
+    }
+    return llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_OK;
+}
+
 static bool cancel_during_long_step(llama_dart_tts *tts,
                                     llama_dart_tts_request *request,
                                     std::atomic<int8_t> *flag,
                                     bool lower_flag_after_break,
+                                    int target_frame,
                                     double cancel_after_ms,
                                     double return_within_ms,
                                     double *cancel_to_return_ms,
@@ -250,7 +441,7 @@ static bool cancel_during_long_step(llama_dart_tts *tts,
     std::thread canceller([&] {
         while (!done.load()) {
             const int step = running_step.load();
-            if (step >= 0 && running_after_frames.load() > 0 &&
+            if (step >= 0 && running_after_frames.load() == target_frame &&
                 since_origin() - running_since.load() >= cancel_after_ms * 1000.0) {
                 cancelled_at.store(since_origin());
                 cancelled_step.store(step);
@@ -295,8 +486,8 @@ static bool cancel_during_long_step(llama_dart_tts *tts,
         return false;
     }
     if (cancelled_step.load() < 0) {
-        std::fprintf(stderr, "no step after a frame ran %.1f ms, so the in-step cancel never fired\n",
-                     cancel_after_ms);
+        std::fprintf(stderr, "step after frame %d did not run %.1f ms, so the in-step cancel never fired\n",
+                     target_frame, cancel_after_ms);
         return false;
     }
     if (succeeded_after_a_break) {
@@ -357,6 +548,11 @@ int main(int argc, char **argv) {
     context_params.n_ubatch = 512;
     context_params.n_seq_max = 2;
     context_params.embeddings = true;
+    prompt_probe prompt;
+    if (!use_gpu) {
+        context_params.cb_eval = raise_during_prompt;
+        context_params.cb_eval_user_data = &prompt;
+    }
     std::unique_ptr<llama_context, decltype(&llama_free)> context(
         llama_init_from_model(model.get(), context_params), llama_free);
     if (context == nullptr) {
@@ -368,6 +564,8 @@ int main(int argc, char **argv) {
     std::unique_ptr<mtmd_context, decltype(&mtmd_free)> plain_mtmd(
         mtmd_init_from_file(argv[2], model.get(), mtmd_params), mtmd_free);
     mtmd_params.cb_eval = recording_eval_callback;
+    reference_probe reference{};
+    mtmd_params.cb_eval_user_data = &reference;
     std::unique_ptr<mtmd_context, decltype(&mtmd_free)> mtmd(
         mtmd_init_from_file(argv[2], model.get(), mtmd_params), mtmd_free);
     if (plain_mtmd == nullptr || mtmd == nullptr) {
@@ -454,6 +652,11 @@ int main(int argc, char **argv) {
     if (!synthesize(plain_tts.get(), &request, info, &plain_pcm, &plain_progress, &plain_rms)) {
         return 1;
     }
+    if (!use_gpu &&
+        ((!speaker.empty() && !check_reference_cancel(tts.get(), request, reference)) ||
+         !check_prompt_cancel(tts.get(), context.get(), request, info, plain_pcm, prompt))) {
+        return 1;
+    }
 
     std::vector<float> first_pcm;
     llama_dart_tts_progress first_progress{};
@@ -474,15 +677,17 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    if (first_trace.back().longest_chunk_ms > decode_ms / 4) {
-        std::fprintf(stderr, "a %.1f ms chunk of the %.1f ms final audio decode exceeds a quarter\n",
-                     first_trace.back().longest_chunk_ms, decode_ms);
+    const int chunk_divisor = use_gpu ? 4 : 12;
+    if (first_trace.back().longest_chunk_ms > decode_ms / chunk_divisor) {
+        std::fprintf(stderr, "a %.1f ms chunk of the %.1f ms final audio decode exceeds 1/%d\n",
+                     first_trace.back().longest_chunk_ms, decode_ms, chunk_divisor);
         return 1;
     }
 
     double final_cancel_ms = 0.0;
     int final_cancel_frames = 0;
-    if (!cancel_during_long_step(tts.get(), &request, nullptr, false, decode_ms / 4,
+    if (!cancel_during_long_step(tts.get(), &request, nullptr, false,
+                                 first_progress.frames_generated, decode_ms / 4,
                                  decode_ms / 3, &final_cancel_ms, &final_cancel_frames)) {
         return 1;
     }
@@ -494,7 +699,8 @@ int main(int argc, char **argv) {
     int lowered_final_frames = 0;
     std::atomic<int8_t> lowered_final_flag{0};
     const bool lowered_final_ok = cancel_during_long_step(
-        tts.get(), &request, &lowered_final_flag, true, decode_ms / 4, decode_ms / 3,
+        tts.get(), &request, &lowered_final_flag, true, first_progress.frames_generated,
+        decode_ms / 4, decode_ms / 3,
         &lowered_final_ms, &lowered_final_frames);
     if (!lowered_final_ok) {
         std::fprintf(stderr, "end-of-speech probe with the flag lowered after the break failed\n");
@@ -503,7 +709,8 @@ int main(int argc, char **argv) {
     int lowered_window_frames = 0;
     std::atomic<int8_t> lowered_window_flag{0};
     bool lowered_window_ok = cancel_during_long_step(
-        tts.get(), &long_request, &lowered_window_flag, true, decode_ms / 4, decode_ms / 3,
+        tts.get(), &long_request, &lowered_window_flag, true, qwen3_window_frames - 1,
+        decode_ms / 4, decode_ms / 3,
         &lowered_window_ms, &lowered_window_frames);
     if (lowered_window_ok && lowered_window_frames != qwen3_window_frames - 1) {
         std::fprintf(stderr,
@@ -520,7 +727,8 @@ int main(int argc, char **argv) {
 
     double window_cancel_ms = 0.0;
     int window_cancel_frames = 0;
-    if (!cancel_during_long_step(tts.get(), &long_request, &cancel_flag, false, decode_ms / 4,
+    if (!cancel_during_long_step(tts.get(), &long_request, &cancel_flag, false,
+                                 qwen3_window_frames - 1, decode_ms / 4,
                                  decode_ms / 3, &window_cancel_ms, &window_cancel_frames)) {
         return 1;
     }

@@ -27,6 +27,11 @@ struct llama_dart_tts_test_projector {
 
 extern "C" {
 
+LLAMADART_API llama_dart_tts_status llama_dart_test_tts_setup_reference(
+    llama_dart_tts *tts, llama_dart_tts_model_type type,
+    int32_t (*encode)(void *), void *data);
+LLAMADART_API bool llama_dart_test_tts_has_cancel_flag(const llama_dart_tts *tts);
+
 // The calling thread borrows the projector facts until cleared with nullptr.
 LLAMADART_API mtmd_context *llama_dart_test_tts_set_projector(
     llama_dart_tts_test_projector *projector);

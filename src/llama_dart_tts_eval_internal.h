@@ -1,11 +1,14 @@
 #pragma once
 
-#include "ggml.h"
+#include "ggml-backend.h"
 
 #include <atomic>
 #include <cstdint>
 
 static constexpr double llama_dart_tts_eval_budget = 2.5e9;
+static constexpr double llama_dart_tts_eval_cpu_first_budget = 1.8e9;
+static constexpr double llama_dart_tts_eval_cpu_budget = 5.0e8;
+static constexpr double llama_dart_tts_eval_cpu_non_matmul_weight = 32.0;
 
 static inline bool llama_dart_tts_cancel_observed(std::atomic<bool> *latched,
                                                   const int8_t *flag) {
@@ -49,16 +52,30 @@ static inline double llama_dart_tts_eval_node_work(const ggml_tensor *node) {
   }
 }
 
-// Budget boundaries fall only after a MUL_MAT node. A boundary splits any
-// fusion that spans it, which can change the output; the CPU and Metal
-// backends fuse nothing that continues past a MUL_MAT.
+static inline bool llama_dart_tts_eval_is_cpu_tensor(const ggml_tensor *node) {
+  if (node->buffer == nullptr) {
+    return false;
+  }
+  const auto buft = ggml_backend_buffer_get_type(node->buffer);
+  if (buft == nullptr) {
+    return false;
+  }
+  // Metal shared buffers are host-accessible as well. The plain CPU buffer
+  // type has no device in ggml.
+  const auto device = ggml_backend_buft_get_device(buft);
+  return device == nullptr ||
+         ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU;
+}
+
+// The code predictor runs first and feeds sampled indices to get_rows, so a
+// cancel waits until the first budget boundary. A break stops only the
+// current scheduler split; later splits still run.
 //
-// A break stops only the current scheduler split; later splits still run.
-// The code predictor runs first in a step and feeds its sampled indices to
-// get_rows, so no break happens before the step's first budget boundary.
+// Keep accelerator boundaries on MUL_MAT. After the first boundary on CPU,
+// weight bandwidth-heavy ops too, but keep RMS_NORM with its fused MUL.
 static inline bool llama_dart_tts_eval_answer(
     llama_dart_tts_eval_chunker *chunker, const ggml_tensor *node, bool ask,
-    bool cancelled) {
+    bool cancelled, bool on_cpu = false) {
   if (!ask) {
     return !cancelled;
   }
@@ -68,11 +85,19 @@ static inline bool llama_dart_tts_eval_answer(
   if (cancelled && chunker->past_first_boundary) {
     return true;
   }
-  chunker->work += llama_dart_tts_eval_node_work(node);
-  if (chunker->work >= chunker->budget) {
+  const bool fine_cpu_chunks = on_cpu && chunker->past_first_boundary;
+  const double budget = fine_cpu_chunks ? llama_dart_tts_eval_cpu_budget
+      : on_cpu ? llama_dart_tts_eval_cpu_first_budget : chunker->budget;
+  const bool matmul = node->op == GGML_OP_MUL_MAT;
+  const double work = llama_dart_tts_eval_node_work(node);
+  chunker->work += fine_cpu_chunks && !matmul
+      ? work * llama_dart_tts_eval_cpu_non_matmul_weight : work;
+  if (chunker->work >= budget) {
     chunker->boundary_due = true;
   }
-  if (!chunker->boundary_due || node->op != GGML_OP_MUL_MAT) {
+  const bool boundary_op = fine_cpu_chunks
+      ? work > 0.0 && node->op != GGML_OP_RMS_NORM : matmul;
+  if (!chunker->boundary_due || !boundary_op) {
     return false;
   }
   chunker->work = 0.0;

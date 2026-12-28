@@ -651,7 +651,7 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_features(llamadart_tts_eval_test PRIVATE cxx_std_17)
     target_include_directories(llamadart_tts_eval_test PRIVATE
         src third_party/llama.cpp/ggml/src)
-    target_link_libraries(llamadart_tts_eval_test PRIVATE ggml)
+    target_link_libraries(llamadart_tts_eval_test PRIVATE ggml Threads::Threads)
     set_target_properties(llamadart_tts_eval_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     llamadart_add_backend_test(llamadart_tts_eval_test llamadart_tts_eval_test)
@@ -1310,7 +1310,7 @@ if (LLAMADART_BUILD_TESTS)
                         PROPERTIES FIXTURES_REQUIRED llamadart_exit_teardown_model TIMEOUT 60)
                 endforeach()
                 foreach(scenario exit-gpu-refuses-new-work exit-gpu-device-uses
-                        exit-gpu-sessions-refused)
+                        exit-gpu-sessions-refused exit-gpu-tts-reference)
                     add_test(NAME llamadart_exit_teardown_${scenario}
                         COMMAND llamadart_exit_teardown_test ${scenario}
                             "${exit_teardown_vocabulary_model}")

@@ -153,11 +153,13 @@ void test_tts_barrier() {
   // A process that is exiting keeps the task's device resources.
   task.state = LLAMA_DART_TTS_STATE_GENERATING;
   task.cancel_flag = &flag;
+  task.owns_sequence = true;
   assert(llama_dart_tts_barrier<refused_release>(&task, []() -> llama_dart_tts_status {
            throw std::runtime_error("the process is exiting");
          }) == LLAMA_DART_TTS_STATUS_UPSTREAM_ERROR);
   assert(task.state == LLAMA_DART_TTS_STATE_FAILED);
-  assert(task.cancel_flag == &flag);
+  assert(task.cancel_flag == nullptr && task.owns_sequence);
+  task.owns_sequence = false;
 
   // A status that the call returns itself leaves the task as the call left
   // it.

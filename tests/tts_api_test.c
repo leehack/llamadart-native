@@ -3,11 +3,85 @@
 #endif
 
 #include "llama_dart_wrapper.h"
+#include "ggml-backend.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+LLAMADART_API struct llama_dart_tts *llama_dart_test_tts_create_streamed_dummy(
+    struct llama_context *llama);
+LLAMADART_API enum llama_dart_tts_status llama_dart_test_tts_setup_reference(
+    struct llama_dart_tts *tts, enum llama_dart_tts_model_type type,
+    int32_t (*encode)(void *), void *data);
+LLAMADART_API bool llama_dart_test_tts_has_cancel_flag(const struct llama_dart_tts *tts);
+
+static void test_cancel_flag_attachment(void) {
+    struct llama_dart_tts *tts = llama_dart_test_tts_create_streamed_dummy(NULL);
+    assert(tts != NULL);
+    const int8_t flag = 0;
+    assert(llama_dart_tts_set_cancel_flag(tts, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    assert(llama_dart_tts_reset(tts) == LLAMA_DART_TTS_STATUS_OK);
+    assert(!llama_dart_test_tts_has_cancel_flag(tts));
+    assert(llama_dart_tts_set_cancel_flag(tts, &flag) == LLAMA_DART_TTS_STATUS_OK);
+    llama_dart_tts_free(tts);
+}
+
+struct reference_probe {
+    struct llama_dart_tts *tts;
+    bool entered;
+    bool interruptible;
+};
+
+static int32_t fake_reference_encode(void *data) {
+    struct reference_probe *probe = data;
+    probe->entered = true;
+    struct ggml_tensor weights = {0};
+    weights.ne[0] = 3000;
+    struct ggml_tensor matmul = {0};
+    matmul.flags = GGML_TENSOR_FLAG_COMPUTE;
+    matmul.op = GGML_OP_MUL_MAT;
+    matmul.ne[0] = 1000000;
+    matmul.ne[1] = matmul.ne[2] = matmul.ne[3] = 1;
+    matmul.src[0] = &weights;
+    assert(!llama_dart_tts_eval_callback(&matmul, true, NULL));
+    matmul.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 1);
+    assert(matmul.buffer != NULL);
+    assert(llama_dart_tts_eval_callback(&matmul, true, NULL) == probe->interruptible);
+    llama_dart_tts_cancel(probe->tts);
+    assert(llama_dart_tts_eval_callback(&matmul, false, NULL) == !probe->interruptible);
+    ggml_backend_buffer_free(matmul.buffer);
+    return 1;
+}
+
+static void test_reference_cancellation(void) {
+    const enum llama_dart_tts_model_type types[] = {
+        LLAMA_DART_TTS_MODEL_TYPE_QWEN3, LLAMA_DART_TTS_MODEL_TYPE_CHATTERBOX,
+        LLAMA_DART_TTS_MODEL_TYPE_UNKNOWN,
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        struct reference_probe probe = {llama_dart_test_tts_create_streamed_dummy(NULL),
+                                        false, types[i] == LLAMA_DART_TTS_MODEL_TYPE_QWEN3};
+        assert(probe.tts != NULL);
+        const int8_t raised = 1;
+        const int8_t clear = 0;
+        assert(llama_dart_tts_reset(probe.tts) == LLAMA_DART_TTS_STATUS_OK);
+        assert(llama_dart_tts_set_cancel_flag(probe.tts, &raised) == LLAMA_DART_TTS_STATUS_OK);
+        assert(llama_dart_test_tts_setup_reference(probe.tts, types[i], fake_reference_encode, &probe) ==
+               LLAMA_DART_TTS_STATUS_CANCELLED);
+        assert(!probe.entered);
+        assert(!llama_dart_test_tts_has_cancel_flag(probe.tts));
+        assert(llama_dart_tts_set_cancel_flag(probe.tts, &clear) == LLAMA_DART_TTS_STATUS_INVALID_STATE);
+        assert(llama_dart_tts_reset(probe.tts) == LLAMA_DART_TTS_STATUS_OK);
+        assert(llama_dart_tts_set_cancel_flag(probe.tts, &clear) == LLAMA_DART_TTS_STATUS_OK);
+        assert(llama_dart_test_tts_setup_reference(probe.tts, types[i], fake_reference_encode, &probe) ==
+               LLAMA_DART_TTS_STATUS_CANCELLED);
+        assert(probe.entered);
+        assert(!llama_dart_test_tts_has_cancel_flag(probe.tts));
+        llama_dart_tts_free(probe.tts);
+    }
+}
 
 static void test_context_probe_invalid_arguments(uint32_t accepted_types) {
     // MSVC's default C mode lacks max_align_t. Neither handle may be dereferenced.
@@ -98,6 +172,8 @@ int main(void) {
     assert(llama_dart_tts_eval_callback(&node, false, NULL));
 
     llama_dart_tts_free(NULL);
+    test_cancel_flag_attachment();
+    test_reference_cancellation();
 
     const uint32_t qwen3 = 1u << LLAMA_DART_TTS_MODEL_TYPE_QWEN3;
     const uint32_t lfm3 = 1u << LLAMA_DART_TTS_MODEL_TYPE_LFM3_AUDIO;
