@@ -4,13 +4,16 @@
 
 #include "llama_dart_asr_stream_internal.h"
 #include "llama_dart_asr_test_hooks.h"
+#include "llama_dart_diffusion_internal.h"
 #include "llama_dart_exit_test_hooks.h"
 #include "llama_dart_reasoning_budget_test_hooks.h"
+#include "llama_dart_session_lifetime_internal.h"
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_tts_test_hooks.h"
 #include "llama_dart_vocab_test_hooks.h"
 #include "llama_dart_wrapper.h"
 
+#include "diffusion_fixture.h"
 #include "grammar_top_k_fixture.h"
 #include "ggml-backend-impl.h"
 #include "gguf.h"
@@ -2443,6 +2446,80 @@ int test_model_asr_step_exception_teardown(const char *path) {
     sleep_ms(1);
   }
   assert(llama_memory_seq_pos_max(llama_get_memory(ctx), 0) == rows - 1);
+  std::_Exit(EXIT_SUCCESS);
+}
+
+llama_dart_diffusion *start_diffusion(llama_context *ctx) {
+  auto params = llama_dart_diffusion_params_default();
+  params.max_length = 64;
+  params.steps = 4;
+  params.schedule = LLAMA_DART_DIFFUSION_SCHEDULE_TIMESTEP_BASED;
+  const llama_token prompt[] = {20, 21, 22, 23};
+  auto *session = llama_dart_diffusion_init(ctx, prompt, 4, &params, nullptr);
+  assert(session != nullptr);
+  return session;
+}
+
+// Teardown frees a session before the context it runs on, and leaves one alone
+// whose context it does not track.
+int test_model_diffusion_session(const char *path, bool tracked) {
+  model_options options;
+  options.cpu_only = true;
+  options.tracked = tracked;
+  const auto fixture = load_model(path, options);
+  auto *session = start_diffusion(fixture.context);
+  llama_dart_diffusion_progress progress{};
+  progress.struct_size = sizeof(progress);
+  assert(llama_dart_diffusion_step(session, &progress) ==
+         LLAMA_DART_DIFFUSION_STATUS_OK);
+  assert(llama_dart_exit_tracked_count() == (tracked ? 3 : 1));
+  llama_dart_exit_teardown();
+  assert(llama_dart_exit_tracked_count() == (tracked ? 0 : 1));
+  assert(llama_dart_internal::live_session_count() == (tracked ? 0u : 1u));
+  return 0;
+}
+
+int test_model_diffusion_step_wait(const char *path) {
+  model_options options;
+  options.cpu_only = true;
+  const auto fixture = load_model(path, options);
+  auto *session = start_diffusion(fixture.context);
+  llama_dart_exit_set_wait_ms(20000);
+
+  struct step_state {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> finished{false};
+  } state;
+  std::thread([session, &state] {
+    llama_dart_diffusion_test_hooks hooks;
+    hooks.data = &state;
+    hooks.after_decode = [](void *data) {
+      auto &state = *static_cast<step_state *>(data);
+      assert(llama_dart_test_exit_in_flight_calls() == 1);
+      state.entered.store(true);
+      while (!llama_dart_test_exit_teardown_started()) {
+        sleep_ms(1);
+      }
+      // Outlast the settle period so it cannot hide a missing call guard.
+      sleep_ms(400);
+      state.finished.store(true);
+    };
+    llama_dart_test_diffusion_set_hooks(&hooks);
+    llama_dart_diffusion_progress progress{};
+    progress.struct_size = sizeof(progress);
+    llama_dart_diffusion_step(session, &progress);
+    fprintf(stderr, "the step returned after teardown\n");
+    std::_Exit(EXIT_FAILURE);
+  }).detach();
+  while (!state.entered.load()) {
+    sleep_ms(1);
+  }
+
+  llama_dart_exit_teardown();
+  assert(state.finished.load());
+  assert(llama_dart_exit_tracked_count() == 0);
+  assert(llama_dart_internal::live_session_count() == 0);
+  // The worker must stay parked when its guarded step ends during teardown.
   std::_Exit(EXIT_SUCCESS);
 }
 
@@ -6136,6 +6213,17 @@ int main(int argc, char **argv) {
     }
     if (scenario == "make-vocabulary-model") {
       return make_model(first, false, true);
+    }
+    if (scenario == "make-diffusion-model") {
+      return write_diffusion_model(first, "llada") ? 0 : 1;
+    }
+    if (scenario == "model-diffusion-session" ||
+        scenario == "model-diffusion-session-untracked") {
+      return test_model_diffusion_session(first,
+                                          scenario == "model-diffusion-session");
+    }
+    if (scenario == "model-diffusion-step-wait") {
+      return test_model_diffusion_step_wait(first);
     }
     if (scenario == "model-asr-mrope-refusal") {
       return test_model_asr_mrope_refusal(first);

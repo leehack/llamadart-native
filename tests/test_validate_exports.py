@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 147)
-        self.assertEqual(len(required), 147)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 157)
+        self.assertEqual(len(required), 157)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -97,7 +97,7 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 147 required export(s)', diagnostics)
+        self.assertIn('Validated 157 required export(s)', diagnostics)
 
     def test_gpu_device_query_exports_are_required(self):
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
@@ -205,6 +205,19 @@ class ValidateExportsTests(unittest.TestCase):
                if symbol.startswith('llama_dart_asr_stream_')]
         self.assertEqual(len(asr), 14)
         for symbol in asr:
+            with self.subTest(symbol=symbol):
+                result, diagnostics = self.validate_synthetic_exports(
+                    other for other in validate_exports.DEFAULT_REQUIRED_SYMBOLS
+                    if other != symbol)
+                self.assertEqual(result, 1, diagnostics)
+                self.assertIn('Missing exports', diagnostics)
+                self.assertIn(symbol, diagnostics)
+
+    def test_every_diffusion_export_is_required(self):
+        diffusion = [symbol for symbol in validate_exports.DEFAULT_REQUIRED_SYMBOLS
+                     if symbol.startswith('llama_dart_diffusion_')]
+        self.assertEqual(len(diffusion), 10)
+        for symbol in diffusion:
             with self.subTest(symbol=symbol):
                 result, diagnostics = self.validate_synthetic_exports(
                     other for other in validate_exports.DEFAULT_REQUIRED_SYMBOLS
