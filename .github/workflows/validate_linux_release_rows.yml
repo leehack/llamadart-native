@@ -20,7 +20,12 @@ on:
       - tools/validate_openvino_sidecar.py
       - tools/mutate_embedded_identity.py
       - src/llama_dart_openvino*
-      - src/llama_dart_wrapper.h
+      - patches/llama.cpp/**
+      - tests/*vulkan_device_lost*
+      - tests/tiny_llama_fixture.h
+      - src/llama_dart_barrier_internal.h
+      - src/llama_dart_speculative*
+      - src/llama_dart_wrapper.*
       - tests/*openvino*
       - third_party/OpenCL-Headers
       - third_party/OpenCL-ICD-Loader
@@ -310,6 +315,9 @@ jobs:
           ggml.ggml_backend_free.restype = None
           ggml.ggml_backend_free(backend)
           PY
+      - name: Free objects of a lost Vulkan device
+        if: ${{ matrix.arch == 'x64' && matrix.backend == 'vulkan' }}
+        run: python3 tests/test_vulkan_device_lost.py --bundle "$RUNNER_TEMP/llamadart-clean-x64"
       - name: Audit and select the Linux arm64 CPU variants
         if: ${{ matrix.arch == 'arm64' && matrix.include_core }}
         env:

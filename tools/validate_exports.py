@@ -20,6 +20,7 @@ DEFAULT_REQUIRED_SYMBOLS = [
     "llama_dart_file_sha256",
     "llama_dart_last_error",
     "llama_dart_clear_last_error",
+    "llama_dart_gpu_device_lost",
     "llama_dart_vulkan_get_device_count",
     "llama_dart_vulkan_get_device_info",
     "llama_dart_owner_api_version",

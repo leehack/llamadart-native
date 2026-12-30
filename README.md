@@ -457,6 +457,11 @@ every upstream function that `llamadart` calls. A failed `GGML_ASSERT` still
 aborts. `src/llama_dart_wrapper.h` lists the functions without a barrier and
 what a caller may do with the objects of a call that failed.
 
+After a Vulkan device loss, a decode returns `LLAMA_DART_STATUS_EXCEPTION`, the
+process can still free every object and keep using the CPU, and
+`llama_dart_gpu_device_lost` returns `true` until the process ends. See the
+[v1.2.0-7 wrapper notes](docs/v120_7_wrapper_rebuild.md).
+
 `llamadart_exit_teardown_test` covers it with the `barrier-free`,
 `barrier-free-idle`, `barrier-grammar`, `barrier-dry-wait`, `barrier-dry-wait-late` and, on macOS, `model-barrier` and
 `model-sample-accept` scenarios. The grammar ones use a model with a

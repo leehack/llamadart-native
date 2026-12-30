@@ -1,0 +1,20 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -642,7 +642,15 @@ struct moe_cache_reader {
+             for (slot & s : st.slots) {
+                 if (s.event) {
+                     if (s.busy) {
+-                        ggml_backend_event_synchronize(s.event);
++                        try {
++                            ggml_backend_event_synchronize(s.event);
++                        } catch (const std::exception & err) {
++                            // a destructor must not throw, and a lost device reads nothing more from the slot
++                            if (std::strstr(err.what(), "ErrorDeviceLost") == nullptr) {
++                                throw;
++                            }
++                            LLAMA_LOG_ERROR("llamadart: freeing the MoE cache reader of a lost device: %s\n", err.what());
++                        }
+                     }
+                     ggml_backend_event_free(s.event);
+                 }

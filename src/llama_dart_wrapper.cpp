@@ -573,6 +573,11 @@ private:
 static void llama_dart_native_log_callback(ggml_log_level level,
                                            const char *text, void *user_data) {
   (void)user_data;
+  // llama.cpp catches and only logs a loss while it loads a model or creates a
+  // context.
+  if (level == GGML_LOG_LEVEL_ERROR) {
+    llama_dart_note_gpu_device_lost(text);
+  }
   const int configured_level = g_dart_log_level.load(std::memory_order_relaxed);
   // Explicitly suppress all native logs for `none`.
   if (configured_level <= 0) {
@@ -706,6 +711,11 @@ static void llama_dart_reset_speculative_target_outputs(
     const std::vector<uint32_t> &target_output_layer_ids) {
   if (target_context == nullptr) {
     return;
+  }
+  if (!target_output_layer_ids.empty()) {
+    // Otherwise each layer below reallocates the device rows of the others,
+    // which a lost device cannot do.
+    llama_set_embeddings_layer_inp_dev(target_context, false);
   }
   for (const uint32_t layer_id : target_output_layer_ids) {
     llama_set_embeddings_layer_inp(target_context, layer_id, false);
@@ -2343,6 +2353,10 @@ LLAMADART_API const char *llama_dart_last_error(void) {
 
 LLAMADART_API void llama_dart_clear_last_error(void) {
   llama_dart_error.set = false;
+}
+
+LLAMADART_API bool llama_dart_gpu_device_lost(void) {
+  return llama_dart_gpu_device_lost_flag.load(std::memory_order_relaxed);
 }
 
 LLAMADART_API bool llama_dart_exit_track(void *object, void (*free_fn)(void *),

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -54,6 +55,28 @@ static inline size_t llama_dart_utf8_sequence_length(const unsigned char *text) 
   return length;
 }
 
+#if defined(_MSC_VER)
+#define LLAMA_DART_NOINLINE __declspec(noinline)
+#else
+#define LLAMA_DART_NOINLINE __attribute__((noinline))
+#endif
+
+// Set for the rest of the process: ggml keeps the lost device until it ends.
+inline std::atomic<bool> llama_dart_gpu_device_lost_flag{false};
+
+// Takes an exception message or an error log line of llama.cpp or ggml-vulkan.
+static LLAMA_DART_NOINLINE void
+llama_dart_note_gpu_device_lost(const char *text) noexcept {
+  if (text == nullptr) {
+    return;
+  }
+  const char *call = strstr(text, "vk::");
+  if ((call != nullptr && strstr(call, ": ErrorDeviceLost") != nullptr) ||
+      strstr(text, "ggml_vulkan: device lost on ") != nullptr) {
+    llama_dart_gpu_device_lost_flag.store(true, std::memory_order_relaxed);
+  }
+}
+
 // Records message as valid UTF-8, so that a caller can decode it: a message
 // from llama.cpp may hold part of a character, as the piece of a token does.
 // Each byte that starts no well-formed sequence becomes U+FFFD, and a message
@@ -80,12 +103,6 @@ static inline void llama_dart_error_record(const char *message) noexcept {
   error.set = true;
 }
 
-#if defined(_MSC_VER)
-#define LLAMA_DART_NOINLINE __declspec(noinline)
-#else
-#define LLAMA_DART_NOINLINE __attribute__((noinline))
-#endif
-
 // Records the exception that is being handled. A barrier's own catch block
 // catches everything and calls this, which names the type in a function that
 // nothing is inlined into. With clang-cl for Windows ARM64, a typed catch in
@@ -110,6 +127,9 @@ static Result llama_dart_catch(Result failure, Call &&call) noexcept {
   } catch (...) {
     llama_dart_error_record_current();
   }
+  // Not in the catch blocks above: with clang-cl for Windows ARM64, one more
+  // call there made every caught exception end the process.
+  llama_dart_note_gpu_device_lost(llama_dart_error.message);
   return failure;
 }
 
