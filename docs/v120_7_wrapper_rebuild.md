@@ -29,8 +29,9 @@ at any level.
 | New Vulkan contexts | Fail until the process restarts |
 | New CPU-only models and contexts | Work |
 
-Creating an MTP draft session while the device is lost returns `NULL` with the
-loss as last error; `v1.2.0-6` ended the process there too.
+A loss during the rollback probe of a new MTP draft session returns `NULL` with
+the loss as last error; `v1.2.0-6` ended the process there. A loss while its
+draft context is created returns `NULL` without one, like any other context.
 
 Not covered: several Vulkan GPUs in tensor split mode, where ggml aborts on
 its own worker threads.
