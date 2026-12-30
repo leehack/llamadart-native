@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <utility>
 #include <vector>
@@ -25,28 +26,21 @@ inline bool llama_dart_mtp_target_is_empty(llama_context *context) {
   return true;
 }
 
+#if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
+inline void llama_dart_mtp_clear_probe(llama_context *target,
+                                       llama_context *draft) {
+  llama_synchronize(target);
+  llama_synchronize(draft);
+  llama_memory_clear(llama_get_memory(draft), true);
+  llama_memory_clear(llama_get_memory(target), true);
+}
+
 // A shared-KV MTP draft reads the target's cache, so both probe decodes must
 // finish before either cache is rolled back or cleared.
 inline std::pair<common_context_seq_rm_type, common_context_seq_rm_type>
-llama_dart_mtp_probe_rollback(llama_context *target, llama_context *draft) {
-#if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
-  const auto target_memory = llama_get_memory(target);
-  const auto draft_memory = llama_get_memory(draft);
+llama_dart_mtp_decode_and_rollback(llama_context *target,
+                                   llama_context *draft) {
   const auto no = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
-  if (!target_memory || !draft_memory) {
-    return {no, no};
-  }
-  struct cleanup {
-    llama_context *target;
-    llama_context *draft;
-    ~cleanup() {
-      llama_synchronize(target);
-      llama_synchronize(draft);
-      llama_memory_clear(llama_get_memory(draft), true);
-      llama_memory_clear(llama_get_memory(target), true);
-    }
-  } clear_on_exit{target, draft};
-
   const auto decode = [](llama_context *context) {
     const llama_tokens tokens = {0, 0};
     common_batch batch = common_batch_get_one(context, tokens);
@@ -77,6 +71,35 @@ llama_dart_mtp_probe_rollback(llama_context *target, llama_context *draft) {
   const auto draft_type = rollback(draft);
   const auto target_type = rollback(target);
   return {target_type, draft_type};
+}
+#endif
+
+inline std::pair<common_context_seq_rm_type, common_context_seq_rm_type>
+llama_dart_mtp_probe_rollback(llama_context *target, llama_context *draft) {
+#if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
+  const auto no = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
+  if (!llama_get_memory(target) || !llama_get_memory(draft)) {
+    return {no, no};
+  }
+  std::pair<common_context_seq_rm_type, common_context_seq_rm_type> result;
+  std::exception_ptr failure;
+  try {
+    result = llama_dart_mtp_decode_and_rollback(target, draft);
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  // Clearing throws as well once the GPU is lost. The probe's own error wins.
+  try {
+    llama_dart_mtp_clear_probe(target, draft);
+  } catch (...) {
+    if (!failure) {
+      failure = std::current_exception();
+    }
+  }
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+  return result;
 #else
   return {common_context_can_seq_rm(target), common_context_can_seq_rm(draft)};
 #endif

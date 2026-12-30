@@ -23,7 +23,9 @@ on:
       - patches/llama.cpp/**
       - tests/*vulkan_device_lost*
       - tests/tiny_llama_fixture.h
-      - src/llama_dart_wrapper.h
+      - src/llama_dart_barrier_internal.h
+      - src/llama_dart_speculative*
+      - src/llama_dart_wrapper.*
       - tests/*openvino*
       - third_party/OpenCL-Headers
       - third_party/OpenCL-ICD-Loader

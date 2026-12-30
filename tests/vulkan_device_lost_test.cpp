@@ -303,18 +303,27 @@ int main(int argc, char **argv) {
       }
       llama_dart_speculative *spec = nullptr;
       llama_model *draft_model = nullptr;
-      if (mode == "mtp" || mode == "dflash") {
-        draft_model = load(mode == "mtp" ? mtp_path : dflash_path, gpu, mode == "mtp");
+      const bool mtp = mode == "mtp" || mode == "mtp-init";
+      if (mtp || mode == "dflash") {
+        draft_model = load(mtp ? mtp_path : dflash_path, gpu, mtp);
         llama_dart_speculative_params draft_params{};
-        draft_params.type_names = mode == "mtp" ? "draft-mtp" : "draft-dflash";
+        draft_params.type_names = mtp ? "draft-mtp" : "draft-dflash";
         draft_params.draft_token_max = 4;
+        if (mode == "mtp-init") {
+          arm(fault);
+        }
         spec = llama_dart_speculative_init(model, draft_model, ctx, context_params(), &draft_params);
-        assert(spec);
-        assert(llama_dart_speculative_get_draft_context(spec));
+        if (mode != "mtp-init") {
+          assert(spec);
+          assert(llama_dart_speculative_get_draft_context(spec));
+        }
       }
       if (!fault) {
         check_healthy_decode(ctx);
         assert_latch(false);
+      } else if (mode == "mtp-init") {
+        assert(spec == nullptr);
+        assert_loss_status(LLAMA_DART_STATUS_EXCEPTION);
       } else if (mode == "raw-free") {
         assert(decode(ctx, true) == 0);
         arm(fault);
@@ -339,6 +348,8 @@ int main(int argc, char **argv) {
           llama_dart_clear_last_error();
           llama_dart_speculative_free(spec);
           assert_no_error();
+        }
+        if (draft_model) {
           free_tracked(draft_model);
         }
         free_tracked(ctx);

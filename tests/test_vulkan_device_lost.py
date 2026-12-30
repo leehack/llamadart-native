@@ -24,6 +24,7 @@ CASES = [
     ("projector", "fence:1"),
     ("mtp", None),
     ("mtp", "fence:1"),
+    ("mtp-init", "submit:3"),
     ("moe", None),
     ("moe", "submit:1"),
     ("moe", "fence:1"),

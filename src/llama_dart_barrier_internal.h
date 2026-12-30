@@ -55,11 +55,17 @@ static inline size_t llama_dart_utf8_sequence_length(const unsigned char *text) 
   return length;
 }
 
+#if defined(_MSC_VER)
+#define LLAMA_DART_NOINLINE __declspec(noinline)
+#else
+#define LLAMA_DART_NOINLINE __attribute__((noinline))
+#endif
+
 // Set for the rest of the process: ggml keeps the lost device until it ends.
 inline std::atomic<bool> llama_dart_gpu_device_lost_flag{false};
 
 // Takes an exception message or an error log line of llama.cpp or ggml-vulkan.
-static inline void
+static LLAMA_DART_NOINLINE void
 llama_dart_note_gpu_device_lost(const char *text) noexcept {
   if (text == nullptr) {
     return;
@@ -76,7 +82,6 @@ llama_dart_note_gpu_device_lost(const char *text) noexcept {
 // Each byte that starts no well-formed sequence becomes U+FFFD, and a message
 // that does not fit is cut between characters.
 static inline void llama_dart_error_record(const char *message) noexcept {
-  llama_dart_note_gpu_device_lost(message);
   llama_dart_error_state &error = llama_dart_error;
   const auto *source = reinterpret_cast<const unsigned char *>(
       message != nullptr ? message : "unknown C++ exception");
@@ -97,12 +102,6 @@ static inline void llama_dart_error_record(const char *message) noexcept {
   error.message[used] = '\0';
   error.set = true;
 }
-
-#if defined(_MSC_VER)
-#define LLAMA_DART_NOINLINE __declspec(noinline)
-#else
-#define LLAMA_DART_NOINLINE __attribute__((noinline))
-#endif
 
 // Records the exception that is being handled. A barrier's own catch block
 // catches everything and calls this, which names the type in a function that
@@ -128,6 +127,9 @@ static Result llama_dart_catch(Result failure, Call &&call) noexcept {
   } catch (...) {
     llama_dart_error_record_current();
   }
+  // Not in the catch blocks above: with clang-cl for Windows ARM64, one more
+  // call there made every caught exception end the process.
+  llama_dart_note_gpu_device_lost(llama_dart_error.message);
   return failure;
 }
 

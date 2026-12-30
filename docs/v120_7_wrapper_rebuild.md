@@ -15,8 +15,9 @@ unchanged.
   since the process started. A consumer resolves it optionally.
 
 A model load or context creation that fails because of the loss returns `NULL`
-without a last error, since llama.cpp catches the exception itself. The new
-export tells such a failure apart once `llama_dart_set_log_level` was called,
+without a last error, and a projector evaluation returns mtmd's own error
+status, since upstream catches the exception itself. The new export tells such
+a failure apart once `llama_dart_set_log_level` was called,
 at any level.
 
 ## After a loss
@@ -27,6 +28,9 @@ at any level.
 | Contexts, models, projectors, speculative drafts, backends | Can be freed |
 | New Vulkan contexts | Fail until the process restarts |
 | New CPU-only models and contexts | Work |
+
+Creating an MTP draft session while the device is lost returns `NULL` with the
+loss as last error; `v1.2.0-6` ended the process there too.
 
 Not covered: several Vulkan GPUs in tensor split mode, where ggml aborts on
 its own worker threads.

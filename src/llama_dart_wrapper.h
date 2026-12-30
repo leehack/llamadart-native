@@ -347,13 +347,14 @@ LLAMADART_API const char * llama_dart_last_error(void);
 LLAMADART_API void llama_dart_clear_last_error(void);
 
 // Whether a Vulkan device was lost since the process started, for example to a
-// Windows GPU timeout. Evaluation then returns LLAMA_DART_STATUS_EXCEPTION, but
-// a model load or context creation returns NULL without a last error, because
-// llama.cpp catches the exception itself. Those two are seen here only through
-// the log callback that llama_dart_set_log_level installs, at any level. It
-// never becomes false again: new Vulkan work fails until the process restarts,
-// while existing objects can be freed and the CPU can still be used. Safe to
-// call from any thread.
+// Windows GPU timeout. A decode then returns LLAMA_DART_STATUS_EXCEPTION. A
+// projector evaluation returns mtmd's own error status, and a model load or
+// context creation returns NULL, all without a last error, because upstream
+// catches the exception itself. Those are seen here only through the log
+// callback that llama_dart_set_log_level installs, at any level. It never
+// becomes false again: new Vulkan work fails until the process restarts, while
+// existing objects can be freed and the CPU can still be used. Safe to call
+// from any thread.
 LLAMADART_API bool llama_dart_gpu_device_lost(void);
 
 // Build identity
