@@ -228,7 +228,23 @@ void test_evaluate() {
 
 } // namespace
 
+void test_gpu_device_lost() {
+  assert(!llama_dart_gpu_device_lost_flag);
+  llama_dart_note_gpu_device_lost(nullptr);
+  llama_dart_error_record("ErrorDeviceLost");
+  llama_dart_error_record("vk::Queue::submit: ErrorOutOfDeviceMemory");
+  assert(!llama_dart_gpu_device_lost_flag);
+
+  for (const char *text : {"vk::Queue::submit: ErrorDeviceLost",
+                           "ggml_vulkan: device lost on Vulkan0\n"}) {
+    llama_dart_gpu_device_lost_flag = false;
+    llama_dart_error_record(text);
+    assert(llama_dart_gpu_device_lost_flag);
+  }
+}
+
 int main() {
+  test_gpu_device_lost();
   test_message_encoding();
   test_barrier();
   test_evaluate();

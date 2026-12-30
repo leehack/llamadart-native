@@ -269,7 +269,8 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 //
 // The functions without a barrier are llama_dart_build_identity,
 // the llama_dart_file_sha256 functions, llama_dart_last_error,
-// llama_dart_clear_last_error, llama_dart_set_log_level, the llama_dart_exit_
+// llama_dart_clear_last_error, llama_dart_gpu_device_lost,
+// llama_dart_set_log_level, the llama_dart_exit_
 // functions other than llama_dart_exit_track and llama_dart_exit_free, the
 // draft context getter and llama_dart_speculative_need_embd_nextn,
 // llama_dart_tts_eval_callback, llama_dart_mtmd_eval_callback,
@@ -344,6 +345,16 @@ LLAMADART_API const char * llama_dart_last_error(void);
 
 // Clears the calling thread's last error.
 LLAMADART_API void llama_dart_clear_last_error(void);
+
+// Whether a Vulkan device was lost since the process started, for example to a
+// Windows GPU timeout. Evaluation then returns LLAMA_DART_STATUS_EXCEPTION, but
+// a model load or context creation returns NULL without a last error, because
+// llama.cpp catches the exception itself. Those two are seen here only through
+// the log callback that llama_dart_set_log_level installs, at any level. It
+// never becomes false again: new Vulkan work fails until the process restarts,
+// while existing objects can be freed and the CPU can still be used. Safe to
+// call from any thread.
+LLAMADART_API bool llama_dart_gpu_device_lost(void);
 
 // Build identity
 //

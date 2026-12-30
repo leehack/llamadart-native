@@ -153,6 +153,16 @@ endif()
 add_subdirectory(third_party/llama.cpp)
 include(cmake/llama_cpp_patches.cmake)
 llamadart_apply_llama_cpp_patches()
+if (MSVC)
+    # Patches 0017 and 0018 catch what an extern "C" ggml call throws. As in
+    # llamadart_lib below, /EHsc would drop those catches.
+    foreach(source src/llama-context.cpp src/llama-moe-cache.cpp)
+        set_property(SOURCE
+            "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/${source}"
+            TARGET_DIRECTORY llama
+            APPEND PROPERTY COMPILE_OPTIONS /EHsc-)
+    endforeach()
+endif()
 include(cmake/kleidiai_windows.cmake)
 llamadart_configure_kleidiai_windows_assembly()
 
@@ -793,6 +803,31 @@ if (LLAMADART_BUILD_TESTS)
         src
     )
     add_test(NAME llamadart_barrier_test COMMAND llamadart_barrier_test)
+
+    # Not built against upstreams that patch 0017 does not fit.
+    if ("src/llama-moe-cache.cpp" IN_LIST LLAMADART_LLAMA_CPP_PATCHED_SOURCES)
+        add_executable(llamadart_context_device_lost_test tests/context_device_lost_test.cpp)
+        target_compile_features(llamadart_context_device_lost_test PRIVATE cxx_std_17)
+        target_link_libraries(llamadart_context_device_lost_test PRIVATE llamadart_lib llama ggml)
+        if (GGML_BACKEND_DL)
+            target_compile_definitions(llamadart_context_device_lost_test PRIVATE
+                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+            add_dependencies(llamadart_context_device_lost_test ggml-cpu)
+        endif()
+        target_include_directories(llamadart_context_device_lost_test PRIVATE
+            src
+            third_party/llama.cpp/ggml/src
+            third_party/llama.cpp/tools/mtmd
+        )
+        if (MSVC)
+            target_compile_options(llamadart_context_device_lost_test PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(llamadart_context_device_lost_test PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME llamadart_context_device_lost_test
+            COMMAND llamadart_context_device_lost_test
+                "${CMAKE_CURRENT_BINARY_DIR}/context_device_lost_test_model.gguf")
+    endif()
 
     add_executable(llamadart_vocab_eog_test tests/vocab_eog_test.cpp)
     target_compile_features(llamadart_vocab_eog_test PRIVATE cxx_std_17)

@@ -1,0 +1,364 @@
+#include "ggml-alloc.h"
+#include "llama_dart_wrapper.h"
+#include "mtmd.h"
+#include "tiny_llama_fixture.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <string>
+
+namespace {
+
+using tiny_llama_fixture::add_tensor;
+
+bool (*device_lost)();
+
+void assert_latch(bool expected) {
+  // The released baseline predates this export. It still exercises disposal.
+  if (device_lost) {
+    assert(device_lost() == expected);
+  } else {
+    assert(std::getenv("LLAMADART_TEST_BASELINE"));
+  }
+}
+
+void assert_injected() {
+  assert(std::getenv("LLAMADART_TEST_DEVICE_LOST_HIT"));
+}
+
+void arm(const char *fault) {
+  assert(setenv("LLAMADART_TEST_DEVICE_LOST", fault, 1) == 0);
+}
+
+void assert_no_error() {
+  const char *error = llama_dart_last_error();
+  if (error != nullptr) {
+    std::fprintf(stderr, "unexpected native error: %s\n", error);
+  }
+  assert(error == nullptr);
+}
+
+void assert_loss_status(int32_t status) {
+  const char *error = llama_dart_last_error();
+  std::fprintf(stderr, "status=%d, error=%s\n", status, error ? error : "(none)");
+  assert(status == LLAMA_DART_STATUS_EXCEPTION);
+  assert(error && std::strstr(error, "ErrorDeviceLost"));
+  assert_injected();
+  assert_latch(true);
+}
+
+llama_context_params context_params() {
+  auto params = llama_context_default_params();
+  params.n_ctx = 64;
+  params.n_batch = 16;
+  params.n_threads = params.n_threads_batch = 2;
+  return params;
+}
+
+llama_model *load(const std::string &path, ggml_backend_dev_t device,
+                  bool mtp = false, bool host_experts = false) {
+  auto params = llama_model_default_params();
+  params.load_mtp = mtp;
+  const llama_model_tensor_buft_override overrides[] = {
+      {"ffn_.*_exps", ggml_backend_cpu_buffer_type()}, {nullptr, nullptr}};
+  if (host_experts) {
+    params.tensor_buft_overrides = overrides;
+  }
+  params.n_gpu_layers = ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : 99;
+  ggml_backend_dev_t devices[] = {device, nullptr};
+  params.devices = devices;
+  auto *model = llama_dart_model_load_from_file(path.c_str(), params);
+  assert(model);
+  return model;
+}
+
+int32_t decode(llama_context *ctx, bool raw = false) {
+  llama_token token = 7;
+  const auto batch = llama_batch_get_one(&token, 1);
+  return raw ? llama_decode(ctx, batch) : llama_dart_decode(ctx, batch);
+}
+
+void check_healthy_decode(llama_context *ctx) {
+  assert(decode(ctx) == 0);
+  assert_no_error();
+  const auto *logits = llama_get_logits_ith(ctx, -1);
+  assert(logits);
+  for (int32_t i = 0; i < 256; ++i) {
+    assert(std::isfinite(logits[i]));
+  }
+  std::printf("logits[7]=%a\n", static_cast<double>(logits[7]));
+}
+
+void free_tracked(void *object) {
+  llama_dart_clear_last_error();
+  llama_dart_exit_free(object);
+  assert_no_error();
+}
+
+void make_projector(const std::string &path) {
+  auto *metadata = gguf_init_empty();
+  auto *weights = ggml_init({64 * 1024, nullptr, false});
+  gguf_set_val_str(metadata, "clip.projector_type", "mlp");
+  gguf_set_val_bool(metadata, "clip.has_vision_encoder", true);
+  gguf_set_val_u32(metadata, "clip.vision.embedding_length", 4);
+  gguf_set_val_u32(metadata, "clip.vision.attention.head_count", 1);
+  gguf_set_val_u32(metadata, "clip.vision.feed_forward_length", 4);
+  gguf_set_val_u32(metadata, "clip.vision.block_count", 0);
+  gguf_set_val_u32(metadata, "clip.vision.projection_dim", 128);
+  gguf_set_val_f32(metadata, "clip.vision.attention.layer_norm_epsilon", 1e-5f);
+  gguf_set_val_u32(metadata, "clip.vision.image_size", 2);
+  gguf_set_val_u32(metadata, "clip.vision.patch_size", 2);
+  const float mean[] = {0.5f, 0.5f, 0.5f};
+  gguf_set_arr_data(metadata, "clip.vision.image_mean", GGUF_TYPE_FLOAT32, mean, 3);
+  gguf_set_arr_data(metadata, "clip.vision.image_std", GGUF_TYPE_FLOAT32, mean, 3);
+  auto *patch = ggml_new_tensor_4d(weights, GGML_TYPE_F32, 2, 2, 3, 4);
+  ggml_set_name(patch, "v.patch_embd.weight");
+  std::memset(patch->data, 0, ggml_nbytes(patch));
+  gguf_add_tensor(metadata, patch);
+  add_tensor(metadata, weights, "v.position_embd.weight", 4, 1, false);
+  add_tensor(metadata, weights, "mm.0.weight", 4, 4, false);
+  add_tensor(metadata, weights, "mm.0.bias", 4, 0, false);
+  add_tensor(metadata, weights, "mm.2.weight", 4, 128, false);
+  add_tensor(metadata, weights, "mm.2.bias", 128, 0, false);
+  assert(gguf_write_to_file(metadata, path.c_str(), false));
+  gguf_free(metadata);
+  ggml_free(weights);
+}
+
+// The tiny decoder with its dense feed-forward layers replaced by experts.
+void make_moe_model(const std::string &path) {
+  constexpr int64_t width = 128;
+  constexpr int64_t inner = 256;
+  constexpr int64_t experts = 4;
+  auto *metadata = gguf_init_empty();
+  auto *weights = ggml_init({16u * 1024 * 1024, nullptr, false});
+  gguf_set_val_str(metadata, "general.architecture", "llama");
+  gguf_set_val_u32(metadata, "llama.context_length", 512);
+  gguf_set_val_u32(metadata, "llama.embedding_length", width);
+  gguf_set_val_u32(metadata, "llama.block_count", 2);
+  gguf_set_val_u32(metadata, "llama.feed_forward_length", inner);
+  gguf_set_val_u32(metadata, "llama.attention.head_count", 4);
+  gguf_set_val_u32(metadata, "llama.vocab_size", 256);
+  gguf_set_val_u32(metadata, "llama.expert_count", experts);
+  gguf_set_val_u32(metadata, "llama.expert_used_count", 2);
+  gguf_set_val_f32(metadata, "llama.attention.layer_norm_rms_epsilon", 1e-5f);
+  tiny_llama_fixture::add_model_vocabulary(metadata, 256);
+  const auto add = [&](const std::string &name, int64_t columns, int64_t rows) {
+    add_tensor(metadata, weights, name + ".weight", columns, rows, rows == 0);
+  };
+  const auto add_experts = [&](const std::string &name, int64_t columns, int64_t rows) {
+    auto *tensor = ggml_new_tensor_3d(weights, GGML_TYPE_F32, columns, rows, experts);
+    ggml_set_name(tensor, (name + ".weight").c_str());
+    auto *data = static_cast<float *>(tensor->data);
+    for (int64_t i = 0; i < ggml_nelements(tensor); ++i) {
+      data[i] = static_cast<float>(i % 17 - 8) * 0.005f;
+    }
+    gguf_add_tensor(metadata, tensor);
+  };
+  add("token_embd", width, 256);
+  for (const std::string prefix : {"blk.0.", "blk.1."}) {
+    for (const char *name : {"attn_q", "attn_k", "attn_v", "attn_output"}) {
+      add(prefix + name, width, width);
+    }
+    add(prefix + "attn_norm", width, 0);
+    add(prefix + "ffn_norm", width, 0);
+    add(prefix + "ffn_gate_inp", width, experts);
+    add_experts(prefix + "ffn_gate_exps", width, inner);
+    add_experts(prefix + "ffn_up_exps", width, inner);
+    add_experts(prefix + "ffn_down_exps", inner, width);
+  }
+  add("output_norm", width, 0);
+  add("output", width, 256);
+  assert(gguf_write_to_file(metadata, path.c_str(), false));
+  gguf_free(metadata);
+  ggml_free(weights);
+}
+
+void projector_free(llama_model *model, const std::string &path, const char *fault) {
+  auto params = mtmd_context_params_default();
+  params.use_gpu = true;
+  params.warmup = false;
+  params.n_threads = 2;
+  auto *projector = llama_dart_mtmd_init_from_file(path.c_str(), model, &params);
+  assert(projector);
+  unsigned char rgb[2 * 2 * 3] = {127};
+  auto *bitmap = mtmd_bitmap_init(2, 2, rgb);
+  auto *chunks = mtmd_input_chunks_init();
+  const char *marker = mtmd_default_marker();
+  const mtmd_input_text text{marker, std::strlen(marker), true, true};
+  const mtmd_bitmap *images[] = {bitmap};
+  assert(llama_dart_mtmd_tokenize(projector, chunks, &text, images, 1) == 0);
+  const mtmd_input_chunk *image = nullptr;
+  for (size_t i = 0; i < mtmd_input_chunks_size(chunks); ++i) {
+    const auto *chunk = mtmd_input_chunks_get(chunks, i);
+    if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+      image = chunk;
+      break;
+    }
+  }
+  assert(image);
+  if (fault) {
+    arm(fault);
+  }
+  const int32_t status = llama_dart_mtmd_encode_chunk(projector, image);
+  std::fprintf(stderr, "projector status=%d\n", status);
+  if (fault) {
+    assert(status != 0);
+    assert_injected();
+    assert_latch(true);
+  } else {
+    assert(status == 0);
+    assert_latch(false);
+  }
+  mtmd_input_chunks_free(chunks);
+  mtmd_bitmap_free(bitmap);
+  free_tracked(projector);
+}
+
+void direct_backend_free(ggml_backend_dev_t device, const char *fault) {
+  auto *backend = llama_dart_ggml_backend_dev_init(device, nullptr);
+  assert(backend);
+  assert(llama_dart_exit_track(backend, [](void *object) {
+    ggml_backend_free(static_cast<ggml_backend_t>(object));
+  }, LLAMA_DART_EXIT_STAGE_BACKEND));
+  auto *metadata = ggml_init({3 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
+  auto *input = ggml_new_tensor_1d(metadata, GGML_TYPE_F32, 32);
+  auto *output = ggml_add(metadata, input, input);
+  auto *graph = ggml_new_graph(metadata);
+  ggml_build_forward_expand(graph, output);
+  auto *buffer = llama_dart_ggml_backend_alloc_ctx_tensors(metadata, backend);
+  assert(buffer);
+  float values[32] = {1.0f};
+  assert(llama_dart_ggml_backend_tensor_set(input, values, 0, sizeof(values)));
+  assert(ggml_backend_graph_compute_async(backend, graph) == GGML_STATUS_SUCCESS);
+  arm(fault);
+  free_tracked(backend);
+  assert_injected();
+  assert_latch(true);
+  ggml_backend_buffer_free(buffer);
+  ggml_free(metadata);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  assert(argc == 3 || argc == 4);
+  const std::string mode = argv[1];
+  const std::string directory = argv[2];
+  const char *fault = argc == 4 ? argv[3] : nullptr;
+  const std::string model_path = directory + "/tiny.gguf";
+  const std::string mtp_path = directory + "/mtp.gguf";
+  const std::string dflash_path = directory + "/dflash.gguf";
+  const std::string moe_path = directory + "/moe.gguf";
+  const std::string projector_path = directory + "/projector.gguf";
+  if (mode == "fixtures") {
+    assert(tiny_llama_fixture::make_model(model_path.c_str(), false, true) == 0);
+    assert(tiny_llama_fixture::make_model(mtp_path.c_str(), false, true, true) == 0);
+    assert(tiny_llama_fixture::make_speculative_draft_model(dflash_path.c_str(), "draft-dflash") == 0);
+    make_moe_model(moe_path);
+    make_projector(projector_path);
+    return 0;
+  }
+
+  device_lost = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "llama_dart_gpu_device_lost"));
+  assert_latch(false);
+  llama_dart_set_log_level(0);
+  ggml_backend_load_all_from_path(std::getenv("LLAMADART_BIN_DIR"));
+  llama_backend_init();
+  auto *gpu = ggml_backend_dev_by_name("Vulkan0");
+  auto *cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  assert(gpu && cpu);
+  assert(std::strstr(ggml_backend_dev_description(gpu), "llvmpipe"));
+  if (mode == "backend") {
+    direct_backend_free(gpu, fault);
+  } else {
+    const bool moe = mode == "moe";
+    auto *model = load(moe ? moe_path : model_path, gpu, false, moe);
+    if (mode == "projector") {
+      projector_free(model, projector_path, fault);
+      free_tracked(model);
+    } else if (mode == "ctx-init") {
+      arm(fault);
+      assert(llama_dart_init_from_model(model, context_params()) == nullptr);
+      assert_no_error();
+      assert_injected();
+      assert_latch(true);
+      free_tracked(model);
+    } else {
+      auto params = context_params();
+      if (moe) {
+        assert(setenv("LLAMA_MOE_CACHE_DIRECT_IO", "1", 1) == 0);
+        params.moe_cache_size = 4 * 1024 * 1024;
+      }
+      auto *ctx = llama_dart_init_from_model(model, params);
+      assert(ctx);
+      if (moe) {
+        // Uploads experts from the direct I/O reader, which then waits for the
+        // device when it is freed.
+        assert(decode(ctx) == 0);
+      }
+      llama_dart_speculative *spec = nullptr;
+      llama_model *draft_model = nullptr;
+      if (mode == "mtp" || mode == "dflash") {
+        draft_model = load(mode == "mtp" ? mtp_path : dflash_path, gpu, mode == "mtp");
+        llama_dart_speculative_params draft_params{};
+        draft_params.type_names = mode == "mtp" ? "draft-mtp" : "draft-dflash";
+        draft_params.draft_token_max = 4;
+        spec = llama_dart_speculative_init(model, draft_model, ctx, context_params(), &draft_params);
+        assert(spec);
+        assert(llama_dart_speculative_get_draft_context(spec));
+      }
+      if (!fault) {
+        check_healthy_decode(ctx);
+        assert_latch(false);
+      } else if (mode == "raw-free") {
+        assert(decode(ctx, true) == 0);
+        arm(fault);
+      } else {
+        arm(fault);
+        assert_loss_status(decode(ctx));
+        if (mode == "decode") {
+          try {
+            (void)llama_get_logits_ith(ctx, -1);
+            assert(false && "result read must still report the device loss");
+          } catch (const std::exception &error) {
+            assert(std::strstr(error.what(), "ErrorDeviceLost"));
+          }
+        }
+      }
+      if (mode == "teardown") {
+        llama_dart_clear_last_error();
+        llama_dart_exit_teardown();
+        assert_no_error();
+      } else {
+        if (spec) {
+          llama_dart_clear_last_error();
+          llama_dart_speculative_free(spec);
+          assert_no_error();
+          free_tracked(draft_model);
+        }
+        free_tracked(ctx);
+        if (mode == "reload") {
+          assert(llama_dart_init_from_model(model, context_params()) == nullptr);
+          auto *cpu_model = load(model_path, cpu);
+          auto *cpu_ctx = llama_dart_init_from_model(cpu_model, context_params());
+          assert(cpu_ctx);
+          check_healthy_decode(cpu_ctx);
+          free_tracked(cpu_ctx);
+          free_tracked(cpu_model);
+        }
+        free_tracked(model);
+      }
+      if (fault) {
+        assert_injected();
+        assert_latch(true);
+      }
+    }
+  }
+  assert(llama_dart_exit_tracked_count() == 0);
+  std::fprintf(stderr, "%s: cleanup completed with no tracked objects\n", mode.c_str());
+}

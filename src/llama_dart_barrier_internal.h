@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -54,11 +55,28 @@ static inline size_t llama_dart_utf8_sequence_length(const unsigned char *text) 
   return length;
 }
 
+// Set for the rest of the process: ggml keeps the lost device until it ends.
+inline std::atomic<bool> llama_dart_gpu_device_lost_flag{false};
+
+// Takes an exception message or an error log line of llama.cpp or ggml-vulkan.
+static inline void
+llama_dart_note_gpu_device_lost(const char *text) noexcept {
+  if (text == nullptr) {
+    return;
+  }
+  const char *call = strstr(text, "vk::");
+  if ((call != nullptr && strstr(call, ": ErrorDeviceLost") != nullptr) ||
+      strstr(text, "ggml_vulkan: device lost on ") != nullptr) {
+    llama_dart_gpu_device_lost_flag.store(true, std::memory_order_relaxed);
+  }
+}
+
 // Records message as valid UTF-8, so that a caller can decode it: a message
 // from llama.cpp may hold part of a character, as the piece of a token does.
 // Each byte that starts no well-formed sequence becomes U+FFFD, and a message
 // that does not fit is cut between characters.
 static inline void llama_dart_error_record(const char *message) noexcept {
+  llama_dart_note_gpu_device_lost(message);
   llama_dart_error_state &error = llama_dart_error;
   const auto *source = reinterpret_cast<const unsigned char *>(
       message != nullptr ? message : "unknown C++ exception");

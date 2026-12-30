@@ -114,6 +114,36 @@
       "android_markers": [
         {"library": "libggml-cpu.so", "text": "llamadart Tensor G6 SME default off", "arch": "arm64", "android_only": true}
       ]
+    },
+    {
+      "file": "0016-vulkan-cleanup-device-lost.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/385",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L15709-L15720",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: freeing without waiting for a lost device"}
+      ]
+    },
+    {
+      "file": "0017-context-cleanup-device-lost.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/385",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/llama-context.cpp#L673-L675",
+      "android_markers": [
+        {"library": "libllama.so", "text": "llamadart: freeing context memory without waiting for a lost device"}
+      ],
+      "apple_markers": [
+        {"library": "libllamadart.dylib", "text": "llamadart: freeing context memory without waiting for a lost device"}
+      ]
+    },
+    {
+      "file": "0018-moe-cache-cleanup-device-lost.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/385",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/llama-moe-cache.cpp#L641-L648",
+      "android_markers": [
+        {"library": "libllama.so", "text": "llamadart: freeing the MoE cache reader of a lost device"}
+      ],
+      "apple_markers": [
+        {"library": "libllamadart.dylib", "text": "llamadart: freeing the MoE cache reader of a lost device"}
+      ]
     }
   ]
 }

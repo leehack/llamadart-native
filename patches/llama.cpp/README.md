@@ -155,6 +155,27 @@ Retire 0015 when upstream fixes the Q4_K single-SMCU contention and repack
 RSS, and a Tensor G6 A/B shows that automatic SME matches or exceeds the
 SME-off result. See [the rebuild qualification](../../docs/v120_2_wrapper_rebuild.md).
 
+## Cleanup after a Vulkan device loss
+
+Patches 0016 to 0018 fix
+[native #385](https://github.com/leehack/llamadart-native/issues/385). After a
+Windows GPU timeout or another device loss, a failed decode reports the error,
+but freeing the context then waited for the device again inside a destructor
+and ended the process. Upstream has no fix.
+
+| Patch | Catches a lost device while |
+| --- | --- |
+| 0016 | a Vulkan backend is freed |
+| 0017 | a context is freed, or drops the device rows of a speculative draft |
+| 0018 | the direct I/O reader of the MoE cache is freed |
+
+Only cleanup catches it. A decode, a synchronize and a result read still
+report the loss, and any other exception still leaves the destructor. Multiple
+Vulkan GPUs in tensor split mode are not covered: ggml's worker threads abort
+there. `tests/test_vulkan_device_lost.py` injects the loss on a software Vulkan
+device; `llamadart_context_device_lost_test` covers 0017 without one, MSVC
+included. Remove a patch when pinned upstream passes both without it.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

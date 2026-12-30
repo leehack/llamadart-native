@@ -1,0 +1,26 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15734,9 +15734,20 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+     // discard any unsubmitted command buffers
+     ctx->compute_ctx.reset();
+     // wait for any pending command buffers to finish
+-    ggml_vk_synchronize(ctx);
++    try {
++        ggml_vk_synchronize(ctx);
+ 
+-    ggml_vk_graph_cleanup(ctx);
++        ggml_vk_graph_cleanup(ctx);
++    } catch (const vk::DeviceLostError & e) {
++        // a lost device runs nothing more, and this runs in destructors, which must not throw
++        GGML_LOG_ERROR("ggml_vulkan: llamadart: freeing without waiting for a lost device: %s\n", e.what());
++        for (auto & semaphore : ctx->gc.tl_semaphores) {
++            ctx->device->device.destroySemaphore({ semaphore.s });
++        }
++        ctx->gc.tl_semaphores.clear();
++        ctx->tensor_ctxs.clear();
++        ctx->gc.contexts.clear();
++    }
+ 
+     ggml_vk_destroy_buffer(ctx->prealloc_x);
+     ggml_vk_destroy_buffer(ctx->prealloc_y);

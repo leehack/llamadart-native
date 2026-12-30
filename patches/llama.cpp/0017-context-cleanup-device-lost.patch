@@ -1,0 +1,53 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -701,9 +701,22 @@ llama_context::llama_context(
+     }
+ }
+ 
++// Waits for the devices before memory they use is freed. A lost Vulkan device
++// runs nothing more, and the callers include destructors, which must not throw.
++static void llamadart_synchronize_to_free(llama_context & ctx) {
++    try {
++        ctx.synchronize();
++    } catch (const std::exception & err) {
++        if (std::strstr(err.what(), "ErrorDeviceLost") == nullptr) {
++            throw;
++        }
++        LLAMA_LOG_ERROR("llamadart: freeing context memory without waiting for a lost device: %s\n", err.what());
++    }
++}
++
+ llama_context::~llama_context() {
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+-    synchronize();
++    llamadart_synchronize_to_free(*this);
+ 
+     // the MoE cache reads its counters from the devices
+     moe_cache.reset();
+@@ -1750,7 +1763,11 @@ ggml_backend_t llama_context::backend_from_dev(ggml_backend_dev_t dev) const {
+ }
+ 
+ void llama_context::layer_inp_dev_alloc() {
+-    synchronize();
++    if (cparams.embeddings_layer_inp_dev) {
++        synchronize();
++    } else {
++        llamadart_synchronize_to_free(*this);
++    }
+ 
+     layer_inp_dev     = nullptr;
+     layer_inp_dev_dev = nullptr;
+@@ -1806,7 +1823,11 @@ void llama_context::layer_inp_dev_alloc() {
+ }
+ 
+ bool llama_context::h_nextn_dev_alloc() {
+-    synchronize();
++    if (cparams.embeddings_nextn_dev) {
++        synchronize();
++    } else {
++        llamadart_synchronize_to_free(*this);
++    }
+ 
+     auto reset = [&]() {
+         h_nextn_dev     = nullptr;
