@@ -1,0 +1,97 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c556c7f4c..dc712831a 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3565,5 +3565,6 @@ public:
+             uint8_t * p, size_t len) : ptr(p), base_ptr(p), buf_size(len) {}
+ 
+-    ~llama_io_write_host() {
++    // Runs the queued reads. A device can fail here, so this is not done by the destructor.
++    void finish() {
+         if (winfos.empty()) {
+             return;
+@@ -3636,5 +3637,6 @@ public:
+     llama_io_read_host(const uint8_t * p, size_t len) : ptr(p), base_ptr(p), buf_size(len) {}
+ 
+-    ~llama_io_read_host() {
++    // Runs the queued writes. A device can fail here, so this is not done by the destructor.
++    void finish() {
+         if (rinfos.empty()) {
+             return;
+@@ -3761,5 +3763,6 @@ public:
+     }
+ 
+-    ~llama_io_write_device() {
++    // Runs the queued copies. A device can fail here, so this is not done by the destructor.
++    void finish() {
+         llama_memory_buffers mbufs_new;
+ 
+@@ -3894,5 +3897,6 @@ public:
+     }
+ 
+-    ~llama_io_read_device() {
++    // Runs the queued copies. A device can fail here, so this is not done by the destructor.
++    void finish() {
+         llama_memory_buffers mbufs_new;
+ 
+@@ -4086,6 +4090,11 @@ size_t llama_context::state_get_data(uint8_t * dst, size_t size) {
+     llama_io_write_host io(dst, size);
+     try {
+-        return state_write_data(io);
++        const size_t n_bytes = state_write_data(io);
++        io.finish();
++        return n_bytes;
+     } catch (const std::exception & err) {
++        if (std::strstr(err.what(), "ErrorDeviceLost") != nullptr) {
++            throw;
++        }
+         LLAMA_LOG_ERROR("%s: error saving state: %s\n", __func__, err.what());
+         return 0;
+@@ -4096,6 +4105,11 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
+     llama_io_read_host io(src, size);
+     try {
+-        return state_read_data(io);
++        const size_t n_bytes = state_read_data(io);
++        io.finish();
++        return n_bytes;
+     } catch (const std::exception & err) {
++        if (std::strstr(err.what(), "ErrorDeviceLost") != nullptr) {
++            throw;
++        }
+         LLAMA_LOG_ERROR("%s: error loading state: %s\n", __func__, err.what());
+         io.discard();
+@@ -4131,6 +4145,16 @@ size_t llama_context::state_seq_get_data(llama_seq_id seq_id, uint8_t * dst, siz
+         io->write(&seq_id, sizeof(seq_id));
+ 
+-        return state_seq_write_data(*io, seq_id, flags);
++        const size_t n_bytes = state_seq_write_data(*io, seq_id, flags);
++        if (flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) {
++            static_cast<llama_io_write_device &>(*io).finish();
++        } else {
++            static_cast<llama_io_write_host &>(*io).finish();
++        }
++        return n_bytes;
+     } catch (const std::exception & err) {
++        if (std::strstr(err.what(), "ErrorDeviceLost") != nullptr) {
++            LLAMA_LOG_ERROR("llamadart: sequence state not saved from a lost device: %s\n", err.what());
++            throw;
++        }
+         LLAMA_LOG_ERROR("%s: error saving state: %s\n", __func__, err.what());
+         return 0;
+@@ -4170,6 +4194,15 @@ size_t llama_context::state_seq_set_data(llama_seq_id seq_id, const uint8_t * sr
+         io->read(&seq_id_read, sizeof(seq_id_read));
+ 
+-        return state_seq_read_data(*io, seq_id, flags);
++        const size_t n_bytes = state_seq_read_data(*io, seq_id, flags);
++        if (flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) {
++            static_cast<llama_io_read_device &>(*io).finish();
++        } else {
++            static_cast<llama_io_read_host &>(*io).finish();
++        }
++        return n_bytes;
+     } catch (const std::exception & err) {
++        if (std::strstr(err.what(), "ErrorDeviceLost") != nullptr) {
++            throw;
++        }
+         LLAMA_LOG_ERROR("%s: error loading state: %s\n", __func__, err.what());
+         io->discard();

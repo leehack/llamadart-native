@@ -104,7 +104,8 @@ See `docs/diffusion_generation.md` for the diffusion language model session
 (`llama_dart_diffusion_*`) and `docs/v120_6_wrapper_rebuild.md` for its ABI
 delta.
 See `docs/v120_7_wrapper_rebuild.md` for carried patches 0016 to 0018 (cleanup
-after a Vulkan device loss) and `llama_dart_gpu_device_lost`.
+after a Vulkan device loss) and `llama_dart_gpu_device_lost`. Patch 0019 (state
+save and restore on a lost device) is described in `patches/llama.cpp/README.md`.
 See `docs/legacy_batch_retirement.md` for how `llama_dart_decode` and
 `llama_dart_encode` use the extended-batch API and the plan to drop upstream's
 deprecated one.

@@ -176,6 +176,25 @@ there. `tests/test_vulkan_device_lost.py` injects the loss on a software Vulkan
 device; `llamadart_context_device_lost_test` covers 0017 without one, MSVC
 included. Remove a patch when pinned upstream passes both without it.
 
+## Saving and restoring state on a lost Vulkan device
+
+Patch 0019 fixes [native #393](https://github.com/leehack/llamadart-native/issues/393).
+llama.cpp queues the copies of a state save or restore and runs them in the
+destructor of its reader or writer, so a device lost during such a copy ended
+the process. The patch runs them in a `finish()` call before the function
+returns, and lets a loss through its catch.
+
+| Call | On a loss |
+| --- | --- |
+| `llama_dart_state_seq_get_data_ext`, `llama_dart_state_seq_set_data_ext` | 0, with the loss as last error |
+| `llama_state_get_data`, `llama_state_set_data` | throw; there is no wrapper |
+| `llama_dart_state_save_file`, `llama_dart_state_load_file` | `false` without a last error, as before: upstream catches it |
+
+Other failures still return 0 without a last error, and saved bytes are
+unchanged. `tests/test_vulkan_device_lost.py` covers it with the `state-*`
+modes. Upstream has no fix. Remove the patch when pinned upstream passes them
+without it.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the
