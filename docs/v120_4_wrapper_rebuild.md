@@ -48,8 +48,24 @@ after arming, up to the deadline. It cannot cover a newer driver handler
 registered during the in-flight batch, a late driver registration before
 the wrapper's next registration, or work outside its guards and settle
 window. A free started after the wait returns and an unguarded raw C scope
-opened during shutdown remain outside the guarantee. A direct C exit with
-live Dart isolates can independently abort the Dart VM.
+opened during shutdown remain outside the guarantee.
+
+Calling C `exit()` from a Dart isolate via FFI can abort the VM while another
+isolate in the same group runs Dart code. In Dart 3.13.1, the thread-local
+`OSThreadPtr` destructor frees the calling isolate's `dart::Thread` while the
+isolate still references it. Another isolate's garbage collection can then
+visit freed handles and abort at `runtime/vm/handles_impl.h:39`. Thread-local
+destructors run before the exit handlers, so reordering handlers cannot help.
+The 250 ms settle interval gives garbage collection more time to hit the bug.
+Parking guarded calls still leaves isolates free to run Dart code and hangs
+hosts whose exit handlers join a parked worker.
+
+This shutdown limit was reproduced without llama.cpp on macOS arm64 with
+Dart 3.13.1 in JIT and AOT. The original Linux failure matches the Dart source
+and the macOS results. The standalone reproduction was run only on macOS,
+outside Flutter.
+[llamadart-native #384](https://github.com/leehack/llamadart-native/issues/384)
+[llamadart #977](https://github.com/leehack/llamadart/issues/977).
 
 Linux without an admitted GPU, Android, Apple, and Windows keep their existing
 exit behavior for previously exported calls. Explicit teardown still has its
