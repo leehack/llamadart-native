@@ -138,6 +138,9 @@ See its Linux host shutdown section for what C `exit()` does from
 `v0.6.0-2`, and why the llama.cpp libraries register no static destructors
 there.
 
+See [the decision wrapper ABI](docs/decision_wrapper_abi.md) for the scalar
+pool-span invariant to recheck on llama.cpp upgrades.
+
 - `.github/workflows/native_release.yml`
   - Exact native build + release workflow, used by manual dispatch and the
     automated stable dispatcher.

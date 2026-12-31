@@ -56,8 +56,8 @@ class ValidateExportsTests(unittest.TestCase):
         self.assertEqual(len(retiring), 15)
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertFalse(required & retiring)
-        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 158)
-        self.assertEqual(len(required), 158)
+        self.assertEqual(len(validate_exports.DEFAULT_REQUIRED_SYMBOLS), 164)
+        self.assertEqual(len(required), 164)
         self.assertIn('llama_dart_speculative_need_embd_nextn', required)
         self.assertEqual(len(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), 15)
         self.assertEqual(set(validate_exports.RETIRED_SPECULATIVE_SYMBOLS), retiring)
@@ -97,7 +97,22 @@ class ValidateExportsTests(unittest.TestCase):
         result, diagnostics = self.validate_synthetic_exports(
             validate_exports.DEFAULT_REQUIRED_SYMBOLS)
         self.assertEqual(result, 0, diagnostics)
-        self.assertIn('Validated 158 required export(s)', diagnostics)
+        self.assertIn('Validated 164 required export(s)', diagnostics)
+
+    def test_every_decision_export_is_required(self):
+        required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)
+        for symbol in (
+                'llama_dart_model_decision_label_count',
+                'llama_dart_model_decision_label',
+                'llama_dart_batch_ext_set_pool_span',
+                'llama_dart_batch_ext_set_pool_span_type',
+                'llama_dart_context_n_spans_max',
+                'llama_dart_get_pool_span_score'):
+            with self.subTest(symbol=symbol):
+                self.assertIn(symbol, required)
+                result, diagnostics = self.validate_synthetic_exports(required - {symbol})
+                self.assertEqual(result, 1, diagnostics)
+                self.assertIn(f'  - {symbol}\n', diagnostics)
 
     def test_gpu_device_query_exports_are_required(self):
         required = set(validate_exports.DEFAULT_REQUIRED_SYMBOLS)

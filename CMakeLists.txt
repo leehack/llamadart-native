@@ -317,6 +317,25 @@ int main() { return sizeof(decltype(&llama_process)) == 0; }")
 if (NOT LLAMADART_PROBE_LLAMA_PROCESS)
     message(FATAL_ERROR "llama.cpp must declare llama_process (extended-batch API)")
 endif()
+list(APPEND CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/src")
+unset(LLAMADART_PROBE_DECISION_API CACHE)
+llamadart_probe_declaration(LLAMADART_PROBE_DECISION_API
+    "#include <llama-ext.h>
+#include <type_traits>
+static_assert(std::is_enum_v<llama_pool_span_type>);
+static_assert(std::is_same_v<decltype(&llama_model_decision_label),
+    const char * (*)(const llama_model *, uint32_t)>);
+static_assert(std::is_same_v<decltype(&llama_batch_ext_set_pool_span),
+    bool (*)(llama_batch_ext *, int32_t, int32_t)>);
+static_assert(std::is_same_v<decltype(&llama_batch_ext_set_pool_span_type),
+    bool (*)(llama_batch_ext *, int32_t, llama_pool_span_type)>);
+static_assert(std::is_same_v<decltype(&llama_n_spans_max),
+    uint32_t (*)(const llama_context *)>);
+static_assert(std::is_same_v<decltype(&llama_get_embeddings_pool_span),
+    float * (*)(llama_context *, int32_t)>);")
+if (NOT LLAMADART_PROBE_DECISION_API)
+    message(FATAL_ERROR "llama.cpp decision label or pool-span declarations changed")
+endif()
 cmake_pop_check_state()
 
 if (MSVC AND NOT LLAMADART_MSVC_LLAMA_COMMON_IPO)
@@ -637,6 +656,28 @@ if (LLAMADART_BUILD_TESTS)
     target_include_directories(llamadart_diffusion_c_api_test PRIVATE src)
     add_test(NAME llamadart_diffusion_c_api_test COMMAND llamadart_diffusion_c_api_test)
 
+    add_executable(llamadart_decision_api_test tests/decision_api_test.cpp)
+    target_compile_features(llamadart_decision_api_test PRIVATE cxx_std_17)
+    target_link_libraries(llamadart_decision_api_test PRIVATE llamadart_lib)
+    target_include_directories(llamadart_decision_api_test PRIVATE
+        src third_party/llama.cpp/include third_party/llama.cpp/ggml/include
+        third_party/llama.cpp/src)
+    if (GGML_BACKEND_DL)
+        target_compile_definitions(llamadart_decision_api_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_decision_api_test ggml-cpu)
+    endif()
+    llamadart_add_backend_test(llamadart_decision_api_test
+        llamadart_decision_api_test "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(llamadart_decision_api_test PROPERTIES TIMEOUT 60)
+
+    add_executable(llamadart_decision_c_api_test tests/decision_c_api_test.c)
+    set_target_properties(llamadart_decision_c_api_test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    target_link_libraries(llamadart_decision_c_api_test PRIVATE llamadart_lib)
+    target_include_directories(llamadart_decision_c_api_test PRIVATE src)
+    add_test(NAME llamadart_decision_c_api_test COMMAND llamadart_decision_c_api_test)
+
     # Upstream's loop is compiled here only, as the parity reference.
     add_executable(llamadart_diffusion_api_test tests/diffusion_api_test.cpp
         third_party/llama.cpp/examples/diffusion/diffusion.cpp)
@@ -947,7 +988,9 @@ if (LLAMADART_BUILD_TESTS)
             default-wait default-timeout asr-step-wait
             idle-wait own-call blocked exit exit-in-flight
             free-in-flight free-timeout barrier-free barrier-free-idle
-            eog-after-teardown tts-context-info-after-teardown)
+            eog-after-teardown tts-context-info-after-teardown
+            decision-label-count-after-teardown decision-label-after-teardown
+            decision-span-limit-after-teardown decision-span-score-after-teardown)
         add_test(NAME llamadart_exit_teardown_${scenario}
             COMMAND llamadart_exit_teardown_test ${scenario})
     endforeach()
@@ -1678,6 +1721,7 @@ if (LLAMADART_BUILD_TESTS)
             llamadart_vulkan_device_info_test llamadart_barrier_test llamadart_image_token_limit_test
             llamadart_vocab_eog_test
             llamadart_diffusion_c_api_test llamadart_diffusion_api_test
+            llamadart_decision_api_test llamadart_decision_c_api_test
             llamadart_fit_api_test llamadart_auto_fa_kv_layout_test llamadart_device_memory_test llamadart_control_vector_test)
         if (MSVC)
             target_compile_options(${test_target} PRIVATE /UNDEBUG)

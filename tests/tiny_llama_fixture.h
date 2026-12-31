@@ -89,7 +89,8 @@ inline int make_model(
     const char *path, bool is_encoder, bool with_vocabulary = false,
     bool mtp_head = false, bool shared_mtp = false,
     std::initializer_list<vocabulary_piece_override> extra_pieces = {},
-    uint32_t vocab_size = 256, bool with_tts_template = false) {
+    uint32_t vocab_size = 256, bool with_tts_template = false,
+    std::vector<const char *> decision_labels = {}) {
   const uint32_t context_length = 512;
   const uint32_t embedding_length = shared_mtp && mtp_head ? 64 : 128;
   const uint32_t feed_forward_length = 256;
@@ -104,6 +105,10 @@ inline int make_model(
   };
   gguf_set_val_str(gguf, "general.architecture", arch.c_str());
   gguf_set_val_str(gguf, "general.name", "llamadart exit teardown test");
+  if (!decision_labels.empty()) {
+    gguf_set_arr_str(gguf, (arch + ".decision.labels").c_str(),
+                     decision_labels.data(), decision_labels.size());
+  }
   if (with_tts_template) {
     gguf_set_val_str(gguf, "tokenizer.chat_template.tts", "{{ messages }}");
   }
