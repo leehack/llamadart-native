@@ -34,7 +34,14 @@ CASES = [
 ]
 
 
-def run(bundle, case_filter, baseline):
+READ_CASES = [
+    (mode, fault)
+    for mode in ("delayed-sync", "read-logits", "read-token", "read-embedding", "read-score")
+    for fault in (None, "fence:1", "poll:1")
+]
+
+
+def run(bundle, upstream, case_filter, baseline):
     compiler = os.environ.get("CXX", "c++")
     driver = os.environ.get("VK_DRIVER_FILES") or str(
         next(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
@@ -52,8 +59,9 @@ def run(bundle, case_filter, baseline):
         )
         subprocess.run(
             [compiler, "-std=c++17", "-I", str(ROOT / "src"),
-             "-I", str(UPSTREAM / "include"), "-I", str(UPSTREAM / "ggml" / "include"),
-             "-I", str(UPSTREAM / "tools" / "mtmd"),
+             "-I", str(upstream / "include"), "-I", str(upstream / "ggml" / "include"),
+             "-I", str(upstream / "src"),
+             "-I", str(upstream / "tools" / "mtmd"),
              str(ROOT / "tests" / "vulkan_device_lost_test.cpp"),
              "-L", str(bundle), f"-Wl,-rpath-link,{bundle}",
              "-lllamadart", "-lmtmd", "-lllama", "-lggml", "-lggml-base",
@@ -82,7 +90,7 @@ def run(bundle, case_filter, baseline):
             env["LLAMADART_TEST_BASELINE"] = "1"
         subprocess.run([executable, "fixtures", work], env=env, check=True, timeout=60)
         failures = []
-        for mode, fault in CASES:
+        for mode, fault in CASES if baseline else CASES + READ_CASES:
             case = f"{mode}/{fault or 'healthy'}"
             if case_filter and case not in case_filter:
                 continue
@@ -99,7 +107,8 @@ def run(bundle, case_filter, baseline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--upstream", type=Path, default=UPSTREAM)
     parser.add_argument("--case", action="append")
     parser.add_argument("--baseline", action="store_true")
     args = parser.parse_args()
-    run(args.bundle.resolve(), args.case, args.baseline)
+    run(args.bundle.resolve(), args.upstream.resolve(), args.case, args.baseline)

@@ -2,10 +2,15 @@
 #error "Wrapper contract tests require active assertions in every configuration"
 #endif
 
+#if LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH
+#include "llama-model.h"
+#endif
+
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_wrapper.h"
 #include "log.h"
+#include "tiny_llama_fixture.h"
 
 #include <algorithm>
 #include <cassert>
@@ -29,6 +34,15 @@ struct has_moe_cache_field<T, std::void_t<decltype(T::moe_cache_size)>>
 static_assert(bool(LLAMADART_CONTEXT_HAS_MOE_CACHE) ==
               has_moe_cache_field<llama_context_params>::value);
 
+template <typename T, typename = void>
+struct has_moe_host_cache_field : std::false_type {};
+template <typename T>
+struct has_moe_host_cache_field<T, std::void_t<decltype(T::moe_cache_host_size)>>
+    : std::true_type {};
+
+static_assert(bool(LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE) ==
+              has_moe_host_cache_field<llama_context_params>::value);
+
 #if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
 template <typename T, typename = void>
 struct has_batch_state : std::false_type {};
@@ -48,11 +62,18 @@ static void test_draft_moe_cache() {
 #if LLAMADART_CONTEXT_HAS_MOE_CACHE
   target.moe_cache_size = 64 * 1024 * 1024;
 #endif
+#if LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE
+  target.moe_cache_host_size = 32 * 1024 * 1024;
+#endif
   auto draft = target;
   llama_dart_disable_draft_moe_cache(draft);
 #if LLAMADART_CONTEXT_HAS_MOE_CACHE
   assert(draft.moe_cache_size == 0);
   assert(target.moe_cache_size == 64 * 1024 * 1024);
+#endif
+#if LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE
+  assert(draft.moe_cache_host_size == 0);
+  assert(target.moe_cache_host_size == 32 * 1024 * 1024);
 #endif
   assert(draft.n_batch == 512 && draft.n_ubatch == 128);
   // The same operation also accepts the already-disabled/default case.
@@ -104,6 +125,75 @@ static void expect_draft_output_limits(
 
 static uint32_t type_bit(common_speculative_type type) {
   return 1u << static_cast<uint32_t>(type);
+}
+
+static void test_public_type_mask() {
+  const std::vector<common_speculative_type> expected = {
+      COMMON_SPECULATIVE_TYPE_NONE,
+      COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,
+      COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,
+      COMMON_SPECULATIVE_TYPE_DRAFT_MTP,
+      COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,
+      COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,
+#if LLAMADART_SPECULATIVE_HAS_DFLASH2
+      COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,
+      COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR,
+#endif
+      COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
+      COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,
+  };
+  for (size_t bit = 0; bit < expected.size(); ++bit) {
+    const std::vector<common_speculative_type> single{expected[bit]};
+    assert(llama_dart_speculative_types_from_mask(1u << bit) == single);
+    assert(llama_dart_speculative_types_from_names(
+               {common_speculative_type_to_str(expected[bit])}) == single);
+  }
+  const std::vector<common_speculative_type> none{COMMON_SPECULATIVE_TYPE_NONE};
+  assert(llama_dart_speculative_types_from_mask(0) == none);
+  assert(llama_dart_speculative_types_from_mask(1u << expected.size()) == none);
+  assert(llama_dart_speculative_types_from_mask(1u | (1u << 4)) == none);
+  const std::vector<common_speculative_type> mixed{
+      COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH, COMMON_SPECULATIVE_TYPE_NGRAM_CACHE};
+  assert(llama_dart_speculative_types_from_mask((1u << 4) | (1u << (expected.size() - 1))) == mixed);
+  for (const char *name : {"draft-dfly", "mtp", "unknown"}) {
+    try {
+      (void)llama_dart_speculative_types_from_names({"ngram-simple", name});
+      assert(false && "unsupported strategy accepted");
+    } catch (const std::invalid_argument &error) {
+      assert(std::strstr(error.what(), name));
+    }
+  }
+}
+
+static void test_mtp_zero_state_width() {
+#if LLAMADART_SPECULATIVE_HAS_BATCH_STATE
+#if defined(LLAMADART_TEST_CPU_BACKEND)
+  assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
+#endif
+  llama_backend_init();
+  const char *path = "speculative_api_test_zero_state.gguf";
+  assert(tiny_llama_fixture::make_model(path, false, true) == 0);
+  auto params = llama_model_default_params();
+  ggml_backend_dev_t devices[] = {nullptr};
+  params.devices = devices;
+  params.n_gpu_layers = 0;
+  auto *model = llama_dart_model_load_from_file(path, params);
+  assert(model);
+  const int32_t width = llama_model_n_embd_out(model);
+  assert(width > 0);
+  const auto equal = llama_dart_mtp_zero_state(model);
+  assert(equal == std::vector<float>(width, 0.0f));
+#if LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH
+  // Exercise unequal widths without loading a full hyper-connection model.
+  model->hparams.n_embd_nextn_impl = width * 2;
+  assert(llama_dart_mtp_zero_state(model) == std::vector<float>(width * 2, 0.0f));
+#endif
+  llama_dart_exit_free(model);
+  assert(std::remove(path) == 0);
+#endif
 }
 
 static void test_draft_context_type_mask() {
@@ -1164,6 +1254,8 @@ int main(int argc, char **argv) {
                              3, true, 4, 4);
 #endif
   test_draft_context_type_mask();
+  test_public_type_mask();
+  test_mtp_zero_state_width();
   test_draft_bias_rejects_invalid_input();
   test_draft_bias_merges_and_suppresses();
   test_draft_logit_sampler_strategies();

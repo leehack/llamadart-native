@@ -194,7 +194,7 @@ bool has_gpu(const char *path) {
   return request.report.n_devices > 0;
 }
 
-void test_cpu_only(const char *path) {
+void test_cpu_only(const char *path, uint32_t layers_skipped = 0) {
   ggml_backend_dev_t no_gpu[] = {nullptr};
   fit_request request;
   request.model.devices = no_gpu;
@@ -202,6 +202,7 @@ void test_cpu_only(const char *path) {
   assert(request.report.n_devices == 0);
   assert(request.report.n_layers == kBlocks);
   assert(request.report.n_ctx_train == kTrainedContext);
+  assert(request.report.n_layers_skipped == layers_skipped);
   assert(request.model.n_gpu_layers == llama_model_default_params().n_gpu_layers);
   assert(request.context.n_ctx == 2048);
   assert(std::string(request.report.host.name) == "Host");
@@ -869,6 +870,10 @@ int main(int argc, char **argv) {
   test_contract(path);
   test_unreadable_model();
   test_cpu_only(path);
+#if LLAMADART_FIT_HAS_NGL_SKIP
+  make_model(nextn_path, true);
+  test_cpu_only(nextn_path, 1);
+#endif
   const bool gpu = has_gpu(path);
   if (gpu) {
     test_everything_fits(path);
@@ -877,11 +882,12 @@ int main(int argc, char **argv) {
     test_context_fit(path);
     test_preset_layers(path);
 #if LLAMADART_FIT_HAS_NGL_SKIP
-    make_model(nextn_path, true);
     test_nextn_layers(nextn_path);
-    std::remove(nextn_path);
 #endif
   }
+#if LLAMADART_FIT_HAS_NGL_SKIP
+  std::remove(nextn_path);
+#endif
   test_failure_keeps_context(path, gpu);
   test_concurrent(path);
   test_fit_probe_log_scope(path);
