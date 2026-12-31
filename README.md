@@ -374,8 +374,11 @@ valid across `dlclose`.
 
 Before C exit, the host must stop and join workers and shut down its Dart
 isolates or Flutter engine. Await their exit and native finalizers; a kill
-request alone is insufficient. Direct C exit with live Dart isolates can
-abort the VM even without llama.cpp ([#977](https://github.com/leehack/llamadart/issues/977)).
+request alone is insufficient. Calling C `exit()` from a Dart isolate can
+abort the VM even without llama.cpp. In Dart 3.13.1 the VM frees the calling
+isolate's thread state before exit handlers run.
+[#977](https://github.com/leehack/llamadart/issues/977)
+[#384](https://github.com/leehack/llamadart-native/issues/384).
 See [Linux GPU exit](docs/v120_4_wrapper_rebuild.md) for the wait,
 coverage limits and hardware qualification.
 
