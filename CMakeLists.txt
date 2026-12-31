@@ -934,9 +934,10 @@ if (LLAMADART_BUILD_TESTS)
         third_party/llama.cpp/tools/mtmd
         src
     )
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if (GGML_BACKEND_DL)
         target_compile_definitions(llamadart_cancel_flag_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_cancel_flag_test ggml-cpu)
     endif()
     add_test(NAME llamadart_cancel_flag_flag
         COMMAND llamadart_cancel_flag_test flag)
@@ -1299,21 +1300,14 @@ if (LLAMADART_BUILD_TESTS)
     set(LLAMADART_EXIT_TEARDOWN_GPU_MODULE "" CACHE FILEPATH
         "Linux Vulkan or CUDA module for the hardware exit teardown tests")
     if (GGML_BACKEND_DL)
-        target_compile_definitions(llamadart_exit_teardown_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        add_dependencies(llamadart_exit_teardown_test ggml-cpu)
-    endif()
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_compile_definitions(llamadart_owner_api_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_owner_reentrancy_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_speculative_api_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_model_fd_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_threadpool_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        foreach(test_target IN ITEMS
+                llamadart_exit_teardown_test llamadart_owner_api_test
+                llamadart_owner_reentrancy_test llamadart_speculative_api_test
+                llamadart_model_fd_test llamadart_threadpool_test)
+            target_compile_definitions(${test_target} PRIVATE
+                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+            add_dependencies(${test_target} ggml-cpu)
+        endforeach()
     endif()
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(llamadart_gpu_device_query_test tests/gpu_device_query_test.cpp)

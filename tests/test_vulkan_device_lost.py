@@ -38,7 +38,7 @@ READ_CASES = [
     (mode, fault)
     for mode in ("delayed-sync", "read-logits", "read-token", "read-embedding", "read-score")
     for fault in (None, "fence:1", "poll:1")
-]
+] + [("read-buffer", None), ("read-buffer", "fence:1")]
 
 
 def run(bundle, upstream, case_filter, baseline):

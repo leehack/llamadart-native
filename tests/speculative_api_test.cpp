@@ -6,6 +6,7 @@
 #include "llama-model.h"
 #endif
 
+#include "gguf_file_test_support.h"
 #include "llama_dart_speculative_internal.h"
 #include "llama_dart_speculative_compat.h"
 #include "llama_dart_wrapper.h"
@@ -42,6 +43,15 @@ struct has_moe_host_cache_field<T, std::void_t<decltype(T::moe_cache_host_size)>
 
 static_assert(bool(LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE) ==
               has_moe_host_cache_field<llama_context_params>::value);
+
+template <typename T, typename = void>
+struct has_nextn_width : std::false_type {};
+template <typename T>
+struct has_nextn_width<T, std::void_t<decltype(
+    llama_model_n_embd_nextn(std::declval<const T *>()))>> : std::true_type {};
+
+static_assert(bool(LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH) ==
+              has_nextn_width<llama_model>::value);
 
 #if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
 template <typename T, typename = void>
@@ -174,13 +184,14 @@ static void test_mtp_zero_state_width() {
   assert(ggml_backend_load(LLAMADART_TEST_CPU_BACKEND) != nullptr);
 #endif
   llama_backend_init();
-  const char *path = "speculative_api_test_zero_state.gguf";
-  assert(tiny_llama_fixture::make_model(path, false, true) == 0);
+  const gguf_file_test::temp_directory temp("speculative-zero-state");
+  const auto path = (temp.path / "model.gguf").u8string();
+  assert(tiny_llama_fixture::make_model(path.c_str(), false, true) == 0);
   auto params = llama_model_default_params();
   ggml_backend_dev_t devices[] = {nullptr};
   params.devices = devices;
   params.n_gpu_layers = 0;
-  auto *model = llama_dart_model_load_from_file(path, params);
+  auto *model = llama_dart_model_load_from_file(path.c_str(), params);
   assert(model);
   const int32_t width = llama_model_n_embd_out(model);
   assert(width > 0);
@@ -192,7 +203,6 @@ static void test_mtp_zero_state_width() {
   assert(llama_dart_mtp_zero_state(model) == std::vector<float>(width * 2, 0.0f));
 #endif
   llama_dart_exit_free(model);
-  assert(std::remove(path) == 0);
 #endif
 }
 

@@ -270,10 +270,11 @@ void projector_free(llama_model *model, const std::string &path, const char *fau
 struct pending_gpu_work {
   ggml_context *metadata = ggml_init({3 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
   ggml_backend_buffer_t buffer;
+  ggml_tensor *output;
 
   explicit pending_gpu_work(ggml_backend_t backend) {
     auto *input = ggml_new_tensor_1d(metadata, GGML_TYPE_F32, 32);
-    auto *output = ggml_add(metadata, input, input);
+    output = ggml_add(metadata, input, input);
     auto *graph = ggml_new_graph(metadata);
     ggml_build_forward_expand(graph, output);
     buffer = llama_dart_ggml_backend_alloc_ctx_tensors(metadata, backend);
@@ -308,6 +309,38 @@ void check_loss_error() {
   assert_injected();
   assert_latch(true);
   assert(error && std::strstr(error, "ErrorDeviceLost"));
+}
+
+void buffer_read(ggml_backend_dev_t device, const char *fault) {
+  auto *backend = llama_dart_ggml_backend_dev_init(device, nullptr);
+  assert(backend);
+  assert(llama_dart_exit_track(backend, [](void *object) {
+    ggml_backend_free(static_cast<ggml_backend_t>(object));
+  }, LLAMA_DART_EXIT_STAGE_BACKEND));
+  {
+    pending_gpu_work work(backend);
+    ggml_backend_synchronize(backend);
+    assert(!std::getenv("LLAMADART_TEST_DEVICE_LOST_HIT"));
+    assert_latch(false);
+
+    float value = -1.0f;
+    if (fault) {
+      // A synchronous tensor read runs its own Vulkan submission and wait.
+      arm(fault);
+    }
+    const bool success = llama_dart_ggml_backend_tensor_get(work.output, &value, 0, sizeof(value));
+    std::fprintf(stderr, "buffer read success=%d, value=%a\n",
+                 success, static_cast<double>(value));
+    if (fault) {
+      check_loss_error();
+      assert(!success && value == -1.0f);
+    } else {
+      assert(success && value == 2.0f);
+      assert_no_error();
+      assert_latch(false);
+    }
+  }
+  free_tracked(backend);
 }
 
 void decision_batch(llama_context *ctx, int32_t start, llama_token first) {
@@ -470,6 +503,8 @@ int main(int argc, char **argv) {
   assert(std::strstr(ggml_backend_dev_description(gpu), "llvmpipe"));
   if (mode == "backend") {
     direct_backend_free(gpu, fault);
+  } else if (mode == "read-buffer") {
+    buffer_read(gpu, fault);
   } else if (mode == "delayed-sync" || mode.rfind("read-", 0) == 0) {
     auto *model = load(mode == "read-score" ? decision_path : model_path, gpu);
     auto params = context_params();
