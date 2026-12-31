@@ -2992,6 +2992,81 @@ llama_dart_batch_ext_init(struct llama_context *ctx) {
   });
 }
 
+static_assert(static_cast<int>(LLAMA_DART_POOL_SPAN_TYPE_DEFAULT) ==
+              static_cast<int>(LLAMA_POOL_SPAN_TYPE_DEFAULT));
+static_assert(static_cast<int>(LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL) ==
+              static_cast<int>(LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL));
+static_assert(static_cast<int>(LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE) ==
+              static_cast<int>(LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE));
+static_assert(static_cast<int>(LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE) ==
+              static_cast<int>(LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE));
+static_assert(static_cast<int>(LLAMA_DART_POOL_SPAN_TYPE_DECISION_OPTION) ==
+              static_cast<int>(LLAMA_POOL_SPAN_TYPE_DECISION_OPTION));
+
+LLAMADART_API bool llama_dart_batch_ext_set_pool_span(
+    struct llama_batch_ext *batch, int32_t idx, int32_t span) {
+  return llama_dart_barrier(false, [=] {
+    return batch != nullptr && llama_batch_ext_set_pool_span(batch, idx, span);
+  });
+}
+
+#if defined(LLAMADART_TESTING)
+static void (*g_test_pool_span_type_hook)() = nullptr;
+
+extern "C" LLAMADART_API void llama_dart_test_set_pool_span_type_hook(
+    void (*hook)()) {
+  g_test_pool_span_type_hook = hook;
+}
+#endif
+
+LLAMADART_API bool llama_dart_batch_ext_set_pool_span_type(
+    struct llama_batch_ext *batch, int32_t span, int32_t type) {
+  return llama_dart_barrier(false, [=] {
+    if (batch == nullptr || type < LLAMA_DART_POOL_SPAN_TYPE_DEFAULT ||
+        type > LLAMA_DART_POOL_SPAN_TYPE_DECISION_OPTION) {
+      return false;
+    }
+#if defined(LLAMADART_TESTING)
+    if (g_test_pool_span_type_hook != nullptr) {
+      g_test_pool_span_type_hook();
+    }
+#endif
+    return llama_batch_ext_set_pool_span_type(
+        batch, span, static_cast<llama_pool_span_type>(type));
+  });
+}
+
+LLAMADART_API uint32_t llama_dart_context_n_spans_max(
+    const struct llama_context *ctx) {
+  return llama_dart_barrier<uint32_t>(0, [ctx] {
+    llama_dart_exit_call call;
+    return ctx == nullptr ? uint32_t{0} : llama_n_spans_max(ctx);
+  });
+}
+
+LLAMADART_API int32_t llama_dart_get_pool_span_score(
+    struct llama_context *ctx, int32_t span, float *out_score) {
+  return llama_dart_barrier<int32_t>(LLAMA_DART_STATUS_EXCEPTION, [=] {
+    llama_dart_exit_work_call call;
+    if (ctx == nullptr || out_score == nullptr || span < 0) {
+      return LLAMA_DART_POOL_SPAN_SCORE_STATUS_INVALID_ARGUMENT;
+    }
+    // At this llama.cpp pin, NONE pooling leaves only scalar decision-head
+    // span rows. Model width alone need not describe the stored row.
+    if (llama_model_n_embd_out(llama_get_model(ctx)) != 1 ||
+        llama_pooling_type(ctx) != LLAMA_POOLING_TYPE_NONE) {
+      return LLAMA_DART_POOL_SPAN_SCORE_STATUS_UNSUPPORTED;
+    }
+    const float *score =
+        span == 0 ? nullptr : llama_get_embeddings_pool_span(ctx, span);
+    if (score == nullptr) {
+      return LLAMA_DART_POOL_SPAN_SCORE_STATUS_MISSING;
+    }
+    *out_score = *score;
+    return LLAMA_DART_POOL_SPAN_SCORE_STATUS_OK;
+  });
+}
+
 LLAMADART_API int32_t llama_dart_process(struct llama_context *ctx,
                                          int32_t type,
                                          struct llama_batch_ext *batch) {
@@ -3752,6 +3827,52 @@ LLAMADART_API int32_t llama_dart_model_get_eog_tokens(
           return llama_vocab_is_eog(vocab, token);
         },
         out_vocab_size, out_tokens, out_capacity);
+  });
+}
+
+LLAMADART_API int32_t llama_dart_model_decision_label_count(
+    const struct llama_model *model) {
+  return llama_dart_barrier<int32_t>(LLAMA_DART_STATUS_EXCEPTION, [model] {
+    llama_dart_exit_call call;
+    if (model == nullptr) {
+      return int32_t{-1};
+    }
+    int32_t count = 0;
+    while (llama_model_decision_label(model, static_cast<uint32_t>(count)) !=
+           nullptr) {
+      if (count == std::numeric_limits<int32_t>::max()) {
+        return int32_t{-1};
+      }
+      ++count;
+    }
+    return count;
+  });
+}
+
+LLAMADART_API int32_t llama_dart_model_decision_label(
+    const struct llama_model *model, uint32_t index, char *out_buf,
+    int32_t out_capacity) {
+  return llama_dart_barrier<int32_t>(LLAMA_DART_STATUS_EXCEPTION, [=] {
+    llama_dart_exit_call call;
+    if (model == nullptr || out_capacity < 0 ||
+        (out_buf == nullptr && out_capacity > 0)) {
+      return int32_t{-1};
+    }
+    const char *label = llama_model_decision_label(model, index);
+    if (label == nullptr) {
+      return int32_t{-1};
+    }
+    const size_t length = std::strlen(label);
+    if (length > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      return int32_t{-1};
+    }
+    if (out_capacity > 0) {
+      const size_t copied =
+          std::min(length, static_cast<size_t>(out_capacity - 1));
+      std::memcpy(out_buf, label, copied);
+      out_buf[copied] = '\0';
+    }
+    return static_cast<int32_t>(length);
   });
 }
 

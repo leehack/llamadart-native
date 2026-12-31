@@ -960,6 +960,50 @@ LLAMADART_API int32_t llama_dart_encode(
 LLAMADART_API struct llama_batch_ext * llama_dart_batch_ext_init(
     struct llama_context * ctx);
 
+enum llama_dart_pool_span_type {
+    LLAMA_DART_POOL_SPAN_TYPE_DEFAULT = 0,
+    LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL = 1,
+    LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE = 2,
+    LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE = 3,
+    LLAMA_DART_POOL_SPAN_TYPE_DECISION_OPTION = 4,
+};
+
+// Assigns a batch entry to a contiguous span in one sequence. Use 0 to
+// clear its span. Returns false for NULL, an invalid entry or a negative ID,
+// or after a caught exception. These setters use only the caller-owned batch.
+LLAMADART_API bool llama_dart_batch_ext_set_pool_span(
+    struct llama_batch_ext * batch, int32_t idx, int32_t span);
+
+// Assigns a decision role to a positive span ID. An option belongs to the
+// preceding question. Type is a llama_dart_pool_span_type value. Returns
+// false for NULL, an invalid ID or type, or after a caught exception.
+LLAMADART_API bool llama_dart_batch_ext_set_pool_span_type(
+    struct llama_batch_ext * batch, int32_t span, int32_t type);
+
+// Maximum number of distinct spans in one microbatch. IDs may be sparse.
+// This is a batch limit; it does not indicate that the model produces scores.
+// Returns 0 for NULL or after a caught exception. Blocks after teardown.
+LLAMADART_API uint32_t llama_dart_context_n_spans_max(
+    const struct llama_context * ctx);
+
+enum llama_dart_pool_span_score_status {
+    LLAMA_DART_POOL_SPAN_SCORE_STATUS_OK = 0,
+    LLAMA_DART_POOL_SPAN_SCORE_STATUS_INVALID_ARGUMENT = -1,
+    LLAMA_DART_POOL_SPAN_SCORE_STATUS_UNSUPPORTED = -2,
+    LLAMA_DART_POOL_SPAN_SCORE_STATUS_MISSING = -3,
+};
+
+// Synchronizes the context and copies one stored scalar decision score.
+// Requires output width 1 and LLAMA_POOLING_TYPE_NONE. At the pinned llama.cpp
+// revision, only scalar decision heads produce span rows with NONE pooling.
+// Vector span embeddings are outside this ABI. NULL ctx or out_score and
+// negative IDs are invalid; zero and absent positive IDs have no stored
+// output. Only OK writes to out_score. A caught exception returns
+// LLAMA_DART_STATUS_EXCEPTION. Keep ctx exclusive during this read. Blocks
+// after teardown.
+LLAMADART_API int32_t llama_dart_get_pool_span_score(
+    struct llama_context * ctx, int32_t span, float * out_score);
+
 // Matches upstream LLAMA_PROCESS_TYPE_DECODE. The signature takes int32_t so
 // that the exported ABI does not depend on upstream's enum.
 enum llama_dart_process_type {
@@ -1106,6 +1150,23 @@ LLAMADART_API int32_t llama_dart_model_get_eog_tokens(
     int32_t * out_vocab_size,
     llama_token * out_tokens,
     int32_t out_capacity);
+
+// Number of model decision labels, or 0 when the model has none. Returns
+// -1 for NULL or a count that cannot fit in int32_t. A caught exception
+// returns LLAMA_DART_STATUS_EXCEPTION. Blocks after teardown.
+LLAMADART_API int32_t llama_dart_model_decision_label_count(
+    const struct llama_model * model);
+
+// Returns the label's byte length excluding NUL. With positive capacity,
+// copies up to out_capacity - 1 bytes and always writes a terminating NUL.
+// Truncation is by byte and may cut a UTF-8 sequence. Use capacity 0 (out_buf
+// may be NULL) to query the length without writing. Returns -1 and writes
+// nothing for a NULL model, an absent index, a negative capacity, a NULL buffer
+// with positive capacity, or a length outside int32_t. A caught exception returns
+// LLAMA_DART_STATUS_EXCEPTION. Blocks after teardown.
+LLAMADART_API int32_t llama_dart_model_decision_label(
+    const struct llama_model * model, uint32_t index,
+    char * out_buf, int32_t out_capacity);
 
 // llama_memory_clear, which clears the backend's buffers when data is true.
 // Returns false after a caught exception and true otherwise.

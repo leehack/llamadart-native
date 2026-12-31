@@ -4798,6 +4798,23 @@ int test_model_eog_after_teardown() {
   std::_Exit(0);
 }
 
+int test_decision_after_teardown(void (*read)()) {
+  llama_dart_exit_teardown();
+  static std::atomic<bool> started{false};
+  static std::atomic<bool> returned{false};
+  std::thread([read] {
+    started = true;
+    read();
+    returned = true;
+  }).detach();
+  while (!started.load()) {
+    std::this_thread::yield();
+  }
+  sleep_ms(300);
+  assert(!returned.load());
+  std::_Exit(0);
+}
+
 int test_tts_context_info_after_teardown() {
   llama_dart_exit_teardown();
   static std::atomic<bool> started{false};
@@ -5793,6 +5810,27 @@ int main(int argc, char **argv) {
   }
   if (scenario == "eog-after-teardown") {
     return test_model_eog_after_teardown();
+  }
+  if (scenario == "decision-label-count-after-teardown") {
+    return test_decision_after_teardown([] {
+      llama_dart_model_decision_label_count(nullptr);
+    });
+  }
+  if (scenario == "decision-label-after-teardown") {
+    return test_decision_after_teardown([] {
+      llama_dart_model_decision_label(nullptr, 0, nullptr, 0);
+    });
+  }
+  if (scenario == "decision-span-limit-after-teardown") {
+    return test_decision_after_teardown([] {
+      llama_dart_context_n_spans_max(nullptr);
+    });
+  }
+  if (scenario == "decision-span-score-after-teardown") {
+    return test_decision_after_teardown([] {
+      float score = 0.0f;
+      llama_dart_get_pool_span_score(nullptr, 1, &score);
+    });
   }
   if (scenario == "tts-context-info-after-teardown") {
     return test_tts_context_info_after_teardown();
