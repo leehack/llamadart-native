@@ -292,9 +292,9 @@ LLAMADART_API void llama_dart_set_log_level(int level);
 //   _sample_and_accept_n): free it, or call llama_sampler_reset on it and
 //   start the generation over. The context it sampled from is unchanged.
 // - A llama context (llama_dart_decode, llama_dart_encode, llama_dart_process,
-//   llama_dart_synchronize, llama_dart_memory_clear, the state functions and
-//   the mtmd evaluation helpers): free it. Its memory and its outputs are in
-//   no defined state.
+//   llama_dart_synchronize, llama_dart_get_pool_span_score,
+//   llama_dart_memory_clear, the state functions and the mtmd evaluation
+//   helpers): free it. Its memory and its outputs are in no defined state.
 // - An mtmd context (llama_dart_mtmd_tokenize, llama_dart_mtmd_encode_chunk,
 //   llama_dart_mtmd_encode_chunk_cancellable and the evaluation helpers): free
 //   it.
@@ -998,9 +998,15 @@ enum llama_dart_pool_span_score_status {
 // revision, only scalar decision heads produce span rows with NONE pooling.
 // Vector span embeddings are outside this ABI. NULL ctx or out_score and
 // negative IDs are invalid; zero and absent positive IDs have no stored
-// output. Only OK writes to out_score. A caught exception returns
-// LLAMA_DART_STATUS_EXCEPTION. Keep ctx exclusive during this read. Blocks
-// after teardown.
+// output. Only OK writes to out_score. For valid batches, question spans
+// hold a placeholder 0.0. Untyped spans, a question without options, several
+// sequences in a Clef microbatch, or multiple questions on Decision 2 can
+// produce NaN with OK. Read only option spans and require a finite score.
+// Use the result only after a decode that returned 0. A validation rejection
+// (-1) can leave previous scores readable. A compute abort (2) in the
+// single-microbatch decision path leaves no stored rows (MISSING).
+// A caught exception returns LLAMA_DART_STATUS_EXCEPTION. Free the context
+// in that case. Keep ctx exclusive during this read. Blocks after teardown.
 LLAMADART_API int32_t llama_dart_get_pool_span_score(
     struct llama_context * ctx, int32_t span, float * out_score);
 

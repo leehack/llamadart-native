@@ -1137,6 +1137,10 @@ void assert_refused_work() {
   assert(llama_dart_decode(gpu_models->second.context, llama_batch_get_one(&token, 1)) ==
          LLAMA_DART_STATUS_EXCEPTION);
   assert(gpu_exit_refused());
+  float score = 7.0f;
+  assert(llama_dart_get_pool_span_score(gpu_models->second.context, 1, &score) ==
+         LLAMA_DART_STATUS_EXCEPTION);
+  assert(gpu_exit_refused() && score == 7.0f);
   assert(llama_dart_model_load_from_file(gpu_model_path,
                                         llama_model_default_params()) == nullptr);
   assert(gpu_exit_refused());
