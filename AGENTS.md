@@ -71,10 +71,12 @@ device gate of the `v1.1.0-2` rebuild.
 See `docs/v090_qualification.md` for the v0.9.0 candidate and consumer ABI
 delta, and `docs/v090_android_isa_qualification.md` for its source pair and
 ggml SVE256 repack paths.
+See `docs/v130_qualification.md` for the v1.3.0 ABI, carry audit, Vulkan loss
+reporting and pending device gates.
 See `docs/v120_qualification.md` for the v1.2.0 ABI, carry audit, runtime
 Shaderc and sidecar gates.
-See `docs/v120_1_wrapper_rebuild.md` for carried patch 0014 (auto flash-attention
-fallback KV layout recreation) and its state-compatibility impact.
+See `docs/v120_1_wrapper_rebuild.md` for patch 0014 (auto flash-attention fallback
+KV layout recreation), retired with v1.3.0, and its state-compatibility impact.
 See `docs/v111_qualification.md` for the v1.1.1 source, ABI, carry audit and sidecar gates.
 See `docs/v111_1_wrapper_rebuild.md` for the additive exports of the
 `v1.1.1-1` rebuild and their consumer ABI delta.

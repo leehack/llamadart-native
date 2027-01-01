@@ -116,30 +116,6 @@ Remove the guard only after the upstream
 [Adreno fix](https://github.com/ggml-org/llama.cpp/pull/30821) is pinned and the
 original quantized correctness controls pass on affected hardware.
 
-## Exception for native #362
-
-The maintainer approved a narrow carry-policy exception for patch 0014 only.
-It addresses a performance and KV-layout bug on the default
-`FlashAttention.auto` path, not a crash or wrong output: when
-`resolve_fused_ops()` disables auto flash attention, pinned `v1.2.0` keeps the
-non-transposed V cache layout and pays a full V transpose per layer and token
-(about 2x decode loss on Adreno A7X OpenCL per upstream).
-[Upstream #26460](https://github.com/ggml-org/llama.cpp/pull/26460)
-(`8f3abefc738d5bd2a69160ec861281716094ece5`) is only in nightly `b13516` and not
-in a stable release.
-
-Because `tools/llama_cpp_patches.py` patches only compiled sources (no
-headers), patch 0014 adapts #26460 inside `src/llama-context.cpp` alone using a
-trivially destructible `thread_local` pointer guard during the constructor's
-initial `sched_reserve()`. Pre-fix serialized states saved under affected
-`AUTO`-fallback contexts are incompatible with the corrected `v_trans = 1`
-layout, while `DISABLED`↔`AUTO` interoperability is restored. Details and
-evidence are in [v120_1_wrapper_rebuild.md](../../docs/v120_1_wrapper_rebuild.md).
-This exception does not extend eligibility to other patches.
-
-Patch 0014 retires automatically via `upstream_fix` once the pinned upstream
-contains `bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)`.
-
 ## Exception for native #333
 
 The maintainer approved (2026-12-20) a carry exception for the throughput and
@@ -166,7 +142,7 @@ and ended the process. Upstream has no fix.
 | Patch | Catches a lost device while |
 | --- | --- |
 | 0016 | a Vulkan backend is freed |
-| 0017 | a context is freed, or drops the device rows of a speculative draft |
+| 0017 | a context or an attached DFly2 draft is freed, or drops the device rows of a speculative draft |
 | 0018 | the direct I/O reader of the MoE cache is freed |
 
 Only cleanup catches it. A decode, a synchronize and a result read still
@@ -194,6 +170,24 @@ Other failures still return 0 without a last error, and saved bytes are
 unchanged. `tests/test_vulkan_device_lost.py` covers it with the `state-*`
 modes. Upstream has no fix. Remove the patch when pinned upstream passes them
 without it.
+
+## Reporting a Vulkan device loss to callers
+
+Since [llama.cpp #27183](https://github.com/ggml-org/llama.cpp/pull/27183)
+(`v1.3.0`), a lost Vulkan device sets a flag and the wait returns normally. A
+synchronize has no status, so the caller then read stale logits, embeddings or
+state as if they were good.
+
+Patches 0020 and 0021 throw `vk::DeviceLostError` again, as `v1.2.0` did, where
+the Vulkan backend returns to its caller without a status: synchronize, an
+event wait and a synchronous buffer copy. Synchronize first drops its pending
+commands, so cleanup cannot submit them again or read freed memory. A graph
+still returns its failed status, and the next synchronize reports the loss. On
+a device without async support the graph synchronizes itself and throws.
+`llama_dart_barrier` turns it into the last error, and 0016 to 0018 catch it
+during cleanup.
+`tests/test_vulkan_device_lost.py` covers them. Remove them when upstream
+reports a loss from synchronize and buffer reads.
 
 ## Files
 

@@ -121,6 +121,9 @@ class AndroidCpuIsaTest(unittest.TestCase):
         ), (
             "29e0d5655fc7a5d860d0675abe2e4a1c8cdc53e78494a9c6b645d03f8d66526e",
             "fd5b9ca98d07b81671eca377c258da74e72173f92f3cab0acdf6c17ab870bd9d",
+        ), (
+            "bef3908ecbbf24e2e5237caea84bf015db0106e9e2fd38f8282f97a084da3a1d",
+            "fd5b9ca98d07b81671eca377c258da74e72173f92f3cab0acdf6c17ab870bd9d",
         )})
         self.assertEqual(audit.SOURCE_PAIRS, expected)
         for ggml, kai in expected:
@@ -151,7 +154,8 @@ class AndroidCpuIsaTest(unittest.TestCase):
                            audit.V100_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080,
                            audit.V110_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080,
                            audit.V111_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080,
-                           audit.V120_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080}
+                           audit.V120_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080,
+                           audit.V130_SOURCE_PAIR: audit.DISPATCHED_FUNCTIONS_V080}
         for pair in audit.SOURCE_PAIRS:
             allowed = allowed_by_pair[pair]
             for artifact_ranges in (audit.DISPATCHED_FUNCTIONS, audit.DISPATCHED_FUNCTIONS_V070,

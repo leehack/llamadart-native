@@ -156,7 +156,7 @@ add_subdirectory(third_party/llama.cpp)
 include(cmake/llama_cpp_patches.cmake)
 llamadart_apply_llama_cpp_patches()
 if (MSVC)
-    # Patches 0017 and 0018 catch what an extern "C" ggml call throws. As in
+    # Patches 0017 to 0019 catch what an extern "C" ggml call throws. As in
     # llamadart_lib below, /EHsc would drop those catches.
     foreach(source src/llama-context.cpp src/llama-moe-cache.cpp)
         set_property(SOURCE
@@ -892,6 +892,7 @@ if (LLAMADART_BUILD_TESTS)
     endif()
     target_include_directories(llamadart_context_device_lost_test PRIVATE
         src
+        third_party/llama.cpp/src
         third_party/llama.cpp/ggml/src
         third_party/llama.cpp/tools/mtmd
     )

@@ -96,18 +96,6 @@
       ]
     },
     {
-      "file": "0014-auto-fa-recreate-kv-cache.patch",
-      "tracking": "https://github.com/leehack/llamadart-native/issues/362",
-      "upstream": "https://github.com/ggml-org/llama.cpp/pull/26460",
-      "upstream_fix": "bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)",
-      "android_markers": [
-        {"library": "libllama.so", "text": "flash attention disabled, recreating the memory with transposed V"}
-      ],
-      "apple_markers": [
-        {"library": "libllamadart.dylib", "text": "flash attention disabled, recreating the memory with transposed V"}
-      ]
-    },
-    {
       "file": "0015-android-tensor-g6-sme-default-off.patch",
       "tracking": "https://github.com/leehack/llamadart-native/issues/333",
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp#L352-L386",
@@ -154,6 +142,22 @@
       ],
       "apple_markers": [
         {"library": "libllamadart.dylib", "text": "llamadart: sequence state not saved from a lost device"}
+      ]
+    },
+    {
+      "file": "0020-vulkan-loss-reaches-callers.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/391",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/f1abd29bce8675f9c57a8d970e8a520b37f87b2a/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L18151-L18163",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: device lost while synchronizing"}
+      ]
+    },
+    {
+      "file": "0021-vulkan-copy-loss-reaches-callers.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/391",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/f1abd29bce8675f9c57a8d970e8a520b37f87b2a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp#L414-L433",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: device lost during a buffer copy"}
       ]
     }
   ]

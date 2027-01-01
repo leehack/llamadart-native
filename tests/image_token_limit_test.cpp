@@ -219,6 +219,7 @@ void test_budget_differential(const char *path) {
   add("minimax_m3/merge3", "minimax_m3", 14, 1764, u32(kSpatial, 3));
   add("inkling2v", "inkling2v", 14, 784, u32(kSpatial, 2));
   add("muse-glimmer", "muse-glimmer", 14, 784);
+  add("muse-glimmer-1.5", "muse-glimmer-1.5", 14, 784);
   add("youtuvl", "youtuvl", 16, 1024, [](gguf_context *g) {
     gguf_set_val_u32(g, "clip.vision.window_size", 8);
     const int32_t layers[2] = {0, 1};
@@ -328,6 +329,11 @@ void test_budget_completeness(const char *path) {
         gguf_set_val_str(g, "clip.vision.image_resize_algo", "bilinear");
         gguf_set_val_u32(g, "clip.vision.attention.head_count_kv", 2);
         gguf_set_val_u32(g, "clip.vision.preproc_max_tiles", 4);
+        if (name == "granite_docling_v2") {
+          const int32_t feature_layers[] = {0};
+          gguf_set_arr_data(g, "clip.vision.feature_layer", GGUF_TYPE_INT32,
+                            feature_layers, 1);
+        }
         if (with_pixels) {
           gguf_set_val_u32(g, kMin, 1024 * 111);
           gguf_set_val_u32(g, kMax, 1024 * 333);
@@ -453,6 +459,7 @@ void test_budget_fixed_expectations(const char *path) {
   expect("glm5v", 14, {}, {{0, 200, unsupported}});
   expect("sensenova_u1", 14, {}, {{0, 8, supported}, {0, 16, supported}});
   expect("muse-glimmer", 14, {}, {{8, 512, supported}});
+  expect("muse-glimmer-1.5", 14, {}, {{8, 512, supported}});
   for (const char *type :
        {"muse_glimmer", "gemma3", "mlp", "phi4", "gemma4a", "unknown"}) {
     expect(type, 14, {}, {{0, 512, unsupported}});

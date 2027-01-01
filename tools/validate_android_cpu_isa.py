@@ -22,7 +22,8 @@ import sys
 # Candidate audit evidence: docs/v070_android_isa_qualification.md,
 # docs/v080_android_isa_qualification.md, docs/v090_android_isa_qualification.md,
 # docs/v100_android_isa_qualification.md, docs/v110_android_isa_qualification.md
-# docs/v111_android_isa_qualification.md and docs/v120_qualification.md.
+# docs/v111_android_isa_qualification.md, docs/v120_qualification.md and
+# docs/v130_qualification.md.
 V070_SOURCE_PAIR = (
     "b571df853210d243a83b1ec34a6936f147916f0369d792f8bb0d17f37fc7894b",
     "deb324dbcf8c952ec149433ab58cbed0b2ab2374a557f0a4eea575b2da761377",
@@ -51,6 +52,10 @@ V120_SOURCE_PAIR = (
     "29e0d5655fc7a5d860d0675abe2e4a1c8cdc53e78494a9c6b645d03f8d66526e",
     "fd5b9ca98d07b81671eca377c258da74e72173f92f3cab0acdf6c17ab870bd9d",
 )
+V130_SOURCE_PAIR = (
+    "bef3908ecbbf24e2e5237caea84bf015db0106e9e2fd38f8282f97a084da3a1d",
+    "fd5b9ca98d07b81671eca377c258da74e72173f92f3cab0acdf6c17ab870bd9d",
+)
 SOURCE_PAIRS = frozenset({
     V070_SOURCE_PAIR,  # llama.cpp v0.7.0 / KleidiAI v1.31.0
     V080_SOURCE_PAIR,  # llama.cpp v0.8.0 8642541b255bfb5dc39cd351a178be09013a55d6 / KleidiAI v1.32.0
@@ -59,6 +64,7 @@ SOURCE_PAIRS = frozenset({
     V110_SOURCE_PAIR,  # llama.cpp v1.1.0 171527522610996f5f0acf12334e185156ca8f44 / KleidiAI v1.32.0
     V111_SOURCE_PAIR,  # llama.cpp v1.1.1 1579b02545274244eb159d204218d8dfab37baf0 / KleidiAI v1.32.0
     V120_SOURCE_PAIR,  # llama.cpp v1.2.0 7b923e60af99239b876f33c192b736623ab573cf / KleidiAI v1.32.0
+    V130_SOURCE_PAIR,  # llama.cpp v1.3.0 f1abd29bce8675f9c57a8d970e8a520b37f87b2a / KleidiAI v1.32.0
 })
 
 # Exact ELF STT_FUNC ranges; never allow by kai_* prefix or disassembly label.
@@ -98,7 +104,7 @@ kai_kernel_matmul_clamp_f32_qsi8d32p1x4_qai4c32p16vsx4s1s0sf16_1x16vs_sme2_dot
 
 # KleidiAI v1.32.0 adds a Q8_0 table entry reachable only with runtime SVE256,
 # SVE I8MM and DOTPROD. v0.9.0 keeps KleidiAI and its ggml callers unchanged, so
-# the reviewed v0.8.0 through v1.2.0 pairs grant these two kernels.
+# the reviewed v0.8.0 through v1.3.0 pairs grant these two kernels.
 DISPATCHED_FUNCTIONS_V080 = DISPATCHED_FUNCTIONS_V070 | frozenset("""
 kai_kernel_matmul_clamp_f32_qai8dxp1x8_qsi8cxp8x8_1x8_sve_dot
 kai_kernel_matmul_clamp_f32_qai8dxp4x8sf32_qsi8cxp4vsx8sf32bf32_16x4vs_sve_i8mm
@@ -112,6 +118,7 @@ PAIR_FUNCTIONS = {
     V110_SOURCE_PAIR: DISPATCHED_FUNCTIONS_V080,
     V111_SOURCE_PAIR: DISPATCHED_FUNCTIONS_V080,
     V120_SOURCE_PAIR: DISPATCHED_FUNCTIONS_V080,
+    V130_SOURCE_PAIR: DISPATCHED_FUNCTIONS_V080,
 }
 
 SCALABLE_REG = re.compile(r"\b(?:z\d+|p\d+|pn\d+|za\d*[hv]?|zt\d+)\b")

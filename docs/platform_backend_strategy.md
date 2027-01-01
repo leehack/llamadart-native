@@ -119,7 +119,8 @@ upstream shipped by the current llamadart core minor, the sole
   Vulkan-Headers gitlink while linking their existing target loaders.
   The Android module excludes integer-dot pipeline registration to protect
   Qualcomm Adreno from the corruption reported in native #244. See
-  [v1.2.0 qualification](v120_qualification.md#vulkan).
+  [v1.2.0 qualification](v120_qualification.md#vulkan) and
+  [v1.3.0 qualification](v130_qualification.md#vulkan).
 - Android OpenCL lanes require `CL/cl.h` and `libOpenCL.so` from one of:
   - env overrides (`OPENCL_INCLUDE_DIR`, `OPENCL_LIBRARY_ANDROID_<ABI>`)
   - `third_party/opencl-stubs/`

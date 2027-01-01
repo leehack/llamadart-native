@@ -12,7 +12,7 @@
 #error "ABI canaries require active assertions"
 #endif
 
-#define LLAMADART_ABI_SOURCE "7b923e60af99239b876f33c192b736623ab573cf"
+#define LLAMADART_ABI_SOURCE "f1abd29bce8675f9c57a8d970e8a520b37f87b2a"
 
 namespace {
 // Test/handoff admission harness. The consumer must gate its own first FFI
@@ -50,6 +50,7 @@ int main() {
   }
   assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=1579b02545274244eb159d204218d8dfab37baf0;", spy));
   assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=171527522610996f5f0acf12334e185156ca8f44;", spy));
+  assert(!admitted_defaults("llamadart-native-build/1;llama.cpp=7b923e60af99239b876f33c192b736623ab573cf;", spy));
   assert(calls == 0); // No by-value call made on any refused runtime.
   const auto check_defaults = [&] {
     ++calls;
@@ -61,6 +62,8 @@ int main() {
     assert(!context.samplers && context.n_samplers == 0);
     assert(context.type_k == GGML_TYPE_F16 && context.type_v == GGML_TYPE_F16);
     assert(context.moe_cache_cpu_share == 0.0f);
+    assert(context.type_act == GGML_TYPE_F32);
+    assert(context.moe_cache_host_size == 0 && context.kv_offload_dir == nullptr);
   };
   assert(admitted_defaults(llama_dart_build_identity(), check_defaults));
   assert(calls == 1);
@@ -104,7 +107,7 @@ int main() {
   static_assert(offsetof(mtmd_helper_cap, audio_stream) == 4);
   static_assert(offsetof(mtmd_helper_cap, audio_duplex) == 5);
   static_assert(offsetof(mtmd_helper_cap, text_gen) == 6);
-  static_assert(sizeof(llama_model_quantize_params) == 136);
+  static_assert(sizeof(llama_model_quantize_params) == 144);
   static_assert(sizeof(ggml_backend_dev_props) == 56);
   static_assert(sizeof(ggml_backend_dev_caps) == 6);
   static_assert(offsetof(ggml_backend_dev_caps, fast_async_host_input) == 5);
@@ -117,11 +120,15 @@ int main() {
   assert(!helper.video_params.no_pixel_aspect && !helper.audio_resample_sinc);
   int32_t (*volatile swa_layer_query)(const llama_model *) = llama_model_n_layer_swa;
   assert(swa_layer_query != nullptr);
-  static_assert(sizeof(llama_context_params) == 176);
-  static_assert(offsetof(llama_context_params, moe_cache_cpu_share) == 120);
-  static_assert(offsetof(llama_context_params, abort_callback) == 128);
-  static_assert(offsetof(llama_context_params, samplers) == 152);
-  static_assert(offsetof(llama_context_params, ctx_other) == 168);
+  static_assert(sizeof(llama_context_params) == 200);
+  static_assert(offsetof(llama_context_params, type_act) == 112);
+  static_assert(offsetof(llama_context_params, moe_cache_size) == 120);
+  static_assert(offsetof(llama_context_params, moe_cache_cpu_share) == 128);
+  static_assert(offsetof(llama_context_params, moe_cache_host_size) == 136);
+  static_assert(offsetof(llama_context_params, kv_offload_dir) == 144);
+  static_assert(offsetof(llama_context_params, abort_callback) == 152);
+  static_assert(offsetof(llama_context_params, samplers) == 176);
+  static_assert(offsetof(llama_context_params, ctx_other) == 192);
   // Taking the address resolves each deprecated export against the library.
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push

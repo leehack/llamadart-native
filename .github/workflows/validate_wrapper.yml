@@ -17,7 +17,7 @@ env:
   # Exactly one row: the pinned upstream shipped by the current llamadart core minor.
   # tools/ci_scope.py checks that the row matches the submodule pin.
   LLAMADART_UPSTREAMS: >-
-    {"v1.2.0": "7b923e60af99239b876f33c192b736623ab573cf"}
+    {"v1.3.0": "f1abd29bce8675f9c57a8d970e8a520b37f87b2a"}
 
 jobs:
   changes:

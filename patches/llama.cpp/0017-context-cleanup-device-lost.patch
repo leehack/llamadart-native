@@ -25,6 +25,15 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  
      // the MoE cache reads its counters from the devices
      moe_cache.reset();
+@@ -731,7 +744,7 @@ llama_context::~llama_context() {
+     GGML_ASSERT(ctx_children.empty());
+ 
+     if (dfly_inputs && --ctx_parent->n_dfly == 0) {
+-        ctx_parent->synchronize();
++        llamadart_synchronize_to_free(*ctx_parent);
+         ctx_parent->dfly_outputs.clear();
+         ctx_parent->cparams.dfly_layers.clear();
+         ctx_parent->sched_need_reserve = true;
 @@ -1750,7 +1763,11 @@ ggml_backend_t llama_context::backend_from_dev(ggml_backend_dev_t dev) const {
  }
  

@@ -29,7 +29,7 @@ and dependencies. Resizing can exceed the budget because of patch alignment
 and minimum image size. Consumers that enforce an image-token ceiling must
 check the produced chunks.
 
-## Defaults at llama.cpp v1.2.0 (7b923e60)
+## Defaults at llama.cpp v1.3.0 (f1abd29b)
 
 Pixel metadata is measured in pixels. The patch area is
 `(patch_size * n_merge)^2` pixels per token. MTMD's new default caps apply
@@ -54,7 +54,7 @@ effective maximum. An explicitly requested minimum that changes returns
 | `lfm3vl` | `LFM3VL` | required spatial_merge_size, must be 2 | `image_min_pixels / area` / `min(2116, image_max_pixels / area)`, both keys required | |
 | `minimax_m3` | `MINIMAX_M3` | 2; spatial_merge_size | 8 / 576 | |
 | `inkling2v` | `INKLING2V` | required spatial_merge_size | 1 / 1024 | |
-| `muse-glimmer` (hyphen) | `MUSE_GLIMMER` | 2; spatial_merge_size | 1 / 1024 | |
+| `muse-glimmer`, `muse-glimmer-1.5` (hyphen) | `MUSE_GLIMMER`, `MUSE_GLIMMER_1_5` | 2; spatial_merge_size | 1 / 1024 | |
 | `youtuvl` | `YOUTUVL` | 2; spatial_merge_size | 1 / 8464 patches | |
 | `glm4v` | `GLM4V` | 2; spatial_merge_size | 8 / 2116 | |
 | `glm5v` | `GLM5V` | 2; spatial_merge_size | the required metadata pixel keys | Default maximum capped at 2116 tokens |
