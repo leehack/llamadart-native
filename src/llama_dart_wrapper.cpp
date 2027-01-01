@@ -725,31 +725,11 @@ static void llama_dart_reset_speculative_target_outputs(
 }
 
 static std::vector<common_speculative_type>
-llama_dart_speculative_types_from_mask(uint32_t type_mask) {
-  std::vector<common_speculative_type> result;
-  if (type_mask == 0 ||
-      llama_dart_type_mask_has(type_mask, COMMON_SPECULATIVE_TYPE_NONE)) {
-    result.push_back(COMMON_SPECULATIVE_TYPE_NONE);
-    return result;
-  }
-
-  for (int i = 1; i < static_cast<int>(COMMON_SPECULATIVE_TYPE_COUNT); ++i) {
-    auto type = static_cast<common_speculative_type>(i);
-    if (llama_dart_type_mask_has(type_mask, type)) {
-      result.push_back(type);
-    }
-  }
-  return result.empty()
-      ? std::vector<common_speculative_type>{COMMON_SPECULATIVE_TYPE_NONE}
-      : result;
-}
-
-static std::vector<common_speculative_type>
 llama_dart_speculative_types_from_params(
     const llama_dart_speculative_params &params) {
   const auto names = llama_dart_split_speculative_type_names(params.type_names);
   if (!names.empty()) {
-    return common_speculative_types_from_names(names);
+    return llama_dart_speculative_types_from_names(names);
   }
   return llama_dart_speculative_types_from_mask(params.type_mask);
 }
@@ -2886,7 +2866,12 @@ llama_dart_fit_measure_placement(const char *path_model,
 #endif
   std::vector<ggml_backend_dev_t> devices;
   uint32_t n_expert = 0;
-#if LLAMADART_FIT_HAS_NGL_SKIP
+#if LLAMADART_FIT_HAS_LOADED_OUTPUT
+  const auto memory = common_get_device_memory_data(
+      llama_dart_fit_model_path(path_model), &mparams, &cparams, devices,
+      staged.n_layers, staged.n_layers_skipped, staged.n_ctx_train, n_expert,
+      nullptr, GGML_LOG_LEVEL_ERROR);
+#elif LLAMADART_FIT_HAS_NGL_SKIP
   const auto memory = common_get_device_memory_data(
       llama_dart_fit_model_path(path_model), &mparams, &cparams, devices,
       staged.n_layers, staged.n_layers_skipped, staged.n_ctx_train, n_expert,

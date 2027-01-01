@@ -164,9 +164,12 @@ It waits for a running fit, up to the exit wait limit.
 
 ## Upstream compatibility
 
-CMake probes `LLAMADART_FIT_HAS_PATH_LIST` (v1.0.0 passes a list of paths) and
-`LLAMADART_FIT_HAS_NGL_SKIP` (v1.0.0 reports skipped NextN layers). Native CI
-qualifies the pinned upstream shipped by the current llamadart core minor.
+CMake probes `LLAMADART_FIT_HAS_PATH_LIST` (v1.0.0 passes a list of paths),
+`LLAMADART_FIT_HAS_NGL_SKIP` (v1.0.0 reports skipped NextN layers), and
+`LLAMADART_FIT_HAS_LOADED_OUTPUT` (v1.3.0 accepts an optional output for the
+loaded model and context). The wrapper passes null for the loaded output.
+Native CI qualifies the pinned upstream shipped by the current llamadart
+core minor.
 
 ## ABI delta for the Dart bindings
 

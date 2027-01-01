@@ -198,8 +198,9 @@ struct llama_dart_speculative_params {
     // callers do not depend on upstream enum ordinals.
     const char * type_names;
 
-    // Fallback bit mask of upstream common_speculative_type values. For
-    // example, 1 << 3 enables draft-mtp. A zero mask disables speculation.
+    // Legacy strategy bits. Between llama.cpp v1.2 and v1.3 these retain the
+    // v1.2 ordinals (e.g. 1 << 3 for draft-mtp, 1 << 4 for draft-dflash).
+    // A zero mask disables speculation. Use type_names for new callers.
     uint32_t type_mask;
 
     // Pass negative values for nullable numeric controls to preserve upstream

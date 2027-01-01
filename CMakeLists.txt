@@ -280,9 +280,22 @@ int main() {
       const common_fit_extra_model *, ggml_log_level) = &common_fit_params;
   return fit == nullptr;
 }")
-unset(LLAMADART_FIT_HAS_NGL_SKIP CACHE)
-llamadart_probe_declaration(LLAMADART_FIT_HAS_NGL_SKIP
+unset(LLAMADART_FIT_HAS_LOADED_OUTPUT CACHE)
+llamadart_probe_declaration(LLAMADART_FIT_HAS_LOADED_OUTPUT
     "#include <fit.h>
+int main() {
+  common_device_memory_data_vec (*measure)(const std::vector<std::string> &,
+      const llama_model_params *, const llama_context_params *,
+      std::vector<ggml_backend_dev_t> &, uint32_t &, uint32_t &, uint32_t &,
+      uint32_t &, common_fit_loaded *, ggml_log_level) = &common_get_device_memory_data;
+  return measure == nullptr;
+}")
+unset(LLAMADART_FIT_HAS_NGL_SKIP CACHE)
+if (LLAMADART_FIT_HAS_LOADED_OUTPUT)
+    set(LLAMADART_FIT_HAS_NGL_SKIP ON)
+else()
+    llamadart_probe_declaration(LLAMADART_FIT_HAS_NGL_SKIP
+        "#include <fit.h>
 int main() {
   common_device_memory_data_vec (*measure)(const std::vector<std::string> &,
       const llama_model_params *, const llama_context_params *,
@@ -290,6 +303,7 @@ int main() {
       uint32_t &, ggml_log_level) = &common_get_device_memory_data;
   return measure == nullptr;
 }")
+endif()
 unset(LLAMADART_MTMD_HAS_LFM3A_GEN CACHE)
 llamadart_probe_declaration(LLAMADART_MTMD_HAS_LFM3A_GEN
     "#include <chat.h>
@@ -310,6 +324,14 @@ unset(LLAMADART_CONTEXT_HAS_MOE_CACHE CACHE)
 llamadart_probe_declaration(LLAMADART_CONTEXT_HAS_MOE_CACHE
     "#include <llama.h>
 int main() { return sizeof(decltype(llama_context_params::moe_cache_size)) == 0; }")
+unset(LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE CACHE)
+llamadart_probe_declaration(LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE
+    "#include <llama.h>
+int main() { return sizeof(decltype(llama_context_params::moe_cache_host_size)) == 0; }")
+unset(LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH CACHE)
+llamadart_probe_declaration(LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH
+    "#include <llama.h>
+int main() { return sizeof(decltype(&llama_model_n_embd_nextn)) == 0; }")
 unset(LLAMADART_PROBE_LLAMA_PROCESS CACHE)
 llamadart_probe_declaration(LLAMADART_PROBE_LLAMA_PROCESS
     "#include <llama.h>
@@ -416,8 +438,10 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_VIDEO_SUBPROCESS=$<BOOL:${LLAMADART_VIDEO_SUBPROCESS}>
     LLAMADART_HAS_REASONING_BUDGET_MULTI=$<BOOL:${LLAMADART_HAS_REASONING_BUDGET_MULTI}>
     LLAMADART_FIT_HAS_PATH_LIST=$<BOOL:${LLAMADART_FIT_HAS_PATH_LIST}>
+    LLAMADART_FIT_HAS_LOADED_OUTPUT=$<BOOL:${LLAMADART_FIT_HAS_LOADED_OUTPUT}>
     LLAMADART_FIT_HAS_NGL_SKIP=$<BOOL:${LLAMADART_FIT_HAS_NGL_SKIP}>
     LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>
+    LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE}>
     LLAMADART_MTMD_HELPER_HAS_EMBD_BATCH=$<BOOL:${LLAMADART_MTMD_HELPER_HAS_EMBD_BATCH}>
     LLAMADART_MTMD_HAS_GEN_STATE=$<BOOL:${LLAMADART_MTMD_HAS_GEN_STATE}>
     LLAMADART_MTMD_HAS_LFM3A_GEN=$<BOOL:${LLAMADART_MTMD_HAS_LFM3A_GEN}>
@@ -428,6 +452,7 @@ target_compile_definitions(llamadart_lib PRIVATE
     LLAMADART_MTMD_HAS_CHATTERBOX=$<BOOL:${LLAMADART_MTMD_HAS_CHATTERBOX}>
     LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>
     LLAMADART_SPECULATIVE_HAS_BATCH_STATE=$<BOOL:${LLAMADART_SPECULATIVE_HAS_BATCH_STATE}>
+    LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH}>
     LLAMADART_SPECULATIVE_HAS_DFLASH2=$<BOOL:${LLAMADART_SPECULATIVE_HAS_DFLASH2}>
     LLAMADART_MTMD_HELPER_HAS_OPTIONS=$<BOOL:${LLAMADART_MTMD_HELPER_HAS_OPTIONS}>
     LLAMADART_MTMD_AUDIO_HAS_TEMP=$<BOOL:${LLAMADART_MTMD_AUDIO_HAS_TEMP}>
@@ -549,7 +574,9 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_features(llamadart_owner_api_test PRIVATE cxx_std_17)
     target_compile_definitions(llamadart_owner_api_test PRIVATE
         LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>
+        LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE}>
         LLAMADART_SPECULATIVE_HAS_BATCH_STATE=$<BOOL:${LLAMADART_SPECULATIVE_HAS_BATCH_STATE}>
+        LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH}>
         LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>)
     target_link_libraries(llamadart_owner_api_test PRIVATE llamadart_lib Threads::Threads)
     target_include_directories(llamadart_owner_api_test PRIVATE src
@@ -581,12 +608,16 @@ if (LLAMADART_BUILD_TESTS)
     target_compile_definitions(llamadart_speculative_api_test PRIVATE
         LLAMADART_TESTING=1
         LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>
+        LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE}>
         LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>
         LLAMADART_SPECULATIVE_HAS_BATCH_STATE=$<BOOL:${LLAMADART_SPECULATIVE_HAS_BATCH_STATE}>
+        LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH}>
         LLAMADART_SPECULATIVE_HAS_DFLASH2=$<BOOL:${LLAMADART_SPECULATIVE_HAS_DFLASH2}>)
     target_link_libraries(llamadart_speculative_api_test PRIVATE llamadart_lib)
     target_include_directories(llamadart_speculative_api_test PRIVATE
         third_party/llama.cpp/common
+        third_party/llama.cpp/src
+        third_party/llama.cpp/ggml/src
         src
     )
     add_test(NAME llamadart_speculative_api_test COMMAND llamadart_speculative_api_test)
@@ -845,30 +876,27 @@ if (LLAMADART_BUILD_TESTS)
     )
     add_test(NAME llamadart_barrier_test COMMAND llamadart_barrier_test)
 
-    # Not built against upstreams that patch 0017 does not fit.
-    if ("src/llama-moe-cache.cpp" IN_LIST LLAMADART_LLAMA_CPP_PATCHED_SOURCES)
-        add_executable(llamadart_context_device_lost_test tests/context_device_lost_test.cpp)
-        target_compile_features(llamadart_context_device_lost_test PRIVATE cxx_std_17)
-        target_link_libraries(llamadart_context_device_lost_test PRIVATE llamadart_lib llama ggml)
-        if (GGML_BACKEND_DL)
-            target_compile_definitions(llamadart_context_device_lost_test PRIVATE
-                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-            add_dependencies(llamadart_context_device_lost_test ggml-cpu)
-        endif()
-        target_include_directories(llamadart_context_device_lost_test PRIVATE
-            src
-            third_party/llama.cpp/ggml/src
-            third_party/llama.cpp/tools/mtmd
-        )
-        if (MSVC)
-            target_compile_options(llamadart_context_device_lost_test PRIVATE /UNDEBUG)
-        else()
-            target_compile_options(llamadart_context_device_lost_test PRIVATE -UNDEBUG)
-        endif()
-        add_test(NAME llamadart_context_device_lost_test
-            COMMAND llamadart_context_device_lost_test
-                "${CMAKE_CURRENT_BINARY_DIR}/context_device_lost_test_model.gguf")
+    add_executable(llamadart_context_device_lost_test tests/context_device_lost_test.cpp)
+    target_compile_features(llamadart_context_device_lost_test PRIVATE cxx_std_17)
+    target_link_libraries(llamadart_context_device_lost_test PRIVATE llamadart_lib llama ggml)
+    if (GGML_BACKEND_DL)
+        target_compile_definitions(llamadart_context_device_lost_test PRIVATE
+            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_context_device_lost_test ggml-cpu)
     endif()
+    target_include_directories(llamadart_context_device_lost_test PRIVATE
+        src
+        third_party/llama.cpp/ggml/src
+        third_party/llama.cpp/tools/mtmd
+    )
+    if (MSVC)
+        target_compile_options(llamadart_context_device_lost_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(llamadart_context_device_lost_test PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME llamadart_context_device_lost_test
+        COMMAND llamadart_context_device_lost_test
+            "${CMAKE_CURRENT_BINARY_DIR}/context_device_lost_test_model.gguf")
 
     add_executable(llamadart_vocab_eog_test tests/vocab_eog_test.cpp)
     target_compile_features(llamadart_vocab_eog_test PRIVATE cxx_std_17)
@@ -906,9 +934,10 @@ if (LLAMADART_BUILD_TESTS)
         third_party/llama.cpp/tools/mtmd
         src
     )
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if (GGML_BACKEND_DL)
         target_compile_definitions(llamadart_cancel_flag_test PRIVATE
             LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        add_dependencies(llamadart_cancel_flag_test ggml-cpu)
     endif()
     add_test(NAME llamadart_cancel_flag_flag
         COMMAND llamadart_cancel_flag_test flag)
@@ -976,7 +1005,9 @@ if (LLAMADART_BUILD_TESTS)
         LLAMADART_MTMD_HAS_GEN_VOICES=$<BOOL:${LLAMADART_MTMD_HAS_GEN_VOICES}>
         LLAMADART_SPECULATIVE_HAS_COMMON_BATCH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_COMMON_BATCH}>
         LLAMADART_SPECULATIVE_HAS_BATCH_STATE=$<BOOL:${LLAMADART_SPECULATIVE_HAS_BATCH_STATE}>
-        LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>)
+        LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH=$<BOOL:${LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH}>
+        LLAMADART_CONTEXT_HAS_MOE_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_CACHE}>
+        LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE=$<BOOL:${LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE}>)
     target_link_libraries(llamadart_exit_teardown_test PRIVATE
         llamadart_lib Threads::Threads)
     target_include_directories(llamadart_exit_teardown_test PRIVATE
@@ -1269,21 +1300,14 @@ if (LLAMADART_BUILD_TESTS)
     set(LLAMADART_EXIT_TEARDOWN_GPU_MODULE "" CACHE FILEPATH
         "Linux Vulkan or CUDA module for the hardware exit teardown tests")
     if (GGML_BACKEND_DL)
-        target_compile_definitions(llamadart_exit_teardown_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        add_dependencies(llamadart_exit_teardown_test ggml-cpu)
-    endif()
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_compile_definitions(llamadart_owner_api_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_owner_reentrancy_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_speculative_api_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_model_fd_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
-        target_compile_definitions(llamadart_threadpool_test PRIVATE
-            LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+        foreach(test_target IN ITEMS
+                llamadart_exit_teardown_test llamadart_owner_api_test
+                llamadart_owner_reentrancy_test llamadart_speculative_api_test
+                llamadart_model_fd_test llamadart_threadpool_test)
+            target_compile_definitions(${test_target} PRIVATE
+                LLAMADART_TEST_CPU_BACKEND="$<TARGET_FILE:ggml-cpu>")
+            add_dependencies(${test_target} ggml-cpu)
+        endforeach()
     endif()
     if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(llamadart_gpu_device_query_test tests/gpu_device_query_test.cpp)

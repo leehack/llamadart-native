@@ -1,4 +1,5 @@
 #include "ggml-alloc.h"
+#include "llama-context.h"
 #include "llama_dart_wrapper.h"
 #include "mtmd.h"
 #include "tiny_llama_fixture.h"
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <memory>
 #include <string>
 
 namespace {
@@ -97,6 +99,52 @@ void free_tracked(void *object) {
   llama_dart_clear_last_error();
   llama_dart_exit_free(object);
   assert_no_error();
+}
+
+// A Qwen3 backbone and a scalar span head with deterministic synthetic weights.
+void make_decision_model(const std::string &path) {
+  constexpr int64_t width = 128;
+  constexpr int64_t head = 32;
+  constexpr int64_t inner = 256;
+  auto *metadata = gguf_init_empty();
+  auto *weights = ggml_init({4 * 1024 * 1024, nullptr, false});
+  gguf_set_val_str(metadata, "general.architecture", "vllm-decision2");
+  gguf_set_val_u32(metadata, "vllm-decision2.context_length", 512);
+  gguf_set_val_u32(metadata, "vllm-decision2.embedding_length", width);
+  gguf_set_val_u32(metadata, "vllm-decision2.block_count", 1);
+  gguf_set_val_u32(metadata, "vllm-decision2.feed_forward_length", inner);
+  gguf_set_val_u32(metadata, "vllm-decision2.attention.head_count", 4);
+  gguf_set_val_f32(metadata, "vllm-decision2.attention.layer_norm_epsilon", 1e-5f);
+  gguf_set_val_f32(metadata, "vllm-decision2.attention.layer_norm_rms_epsilon", 1e-5f);
+  tiny_llama_fixture::add_model_vocabulary(metadata, 256);
+  const auto add = [&](const std::string &name, int64_t columns, int64_t rows = 0) {
+    add_tensor(metadata, weights, name + ".weight", columns, rows, rows == 0);
+  };
+  add("token_embd", width, 256);
+  add("output_norm", width);
+  for (const char *name : {"attn_q", "attn_k", "attn_v", "attn_output"}) {
+    add(std::string("blk.0.") + name, width, width);
+  }
+  for (const char *name : {"attn_norm", "ffn_norm"}) {
+    add(std::string("blk.0.") + name, width);
+  }
+  add("blk.0.attn_q_norm", head);
+  add("blk.0.attn_k_norm", head);
+  add("blk.0.ffn_gate", width, inner);
+  add("blk.0.ffn_up", width, inner);
+  add("blk.0.ffn_down", inner, width);
+  for (const char *name : {"option_norm", "query_norm"}) {
+    add(std::string("decision.") + name, width);
+    add_tensor(metadata, weights, std::string("decision.") + name + ".bias", width, 0, false);
+  }
+  for (const char *name : {"key", "query", "option_mlp", "query_mlp"}) {
+    add(std::string("decision.") + name, width, head);
+  }
+  add_tensor(metadata, weights, "decision.option_mlp.bias", head, 0, false);
+  add("decision.scorer_out", head, 1);
+  assert(gguf_write_to_file(metadata, path.c_str(), false));
+  gguf_free(metadata);
+  ggml_free(weights);
 }
 
 void make_projector(const std::string &path) {
@@ -219,28 +267,206 @@ void projector_free(llama_model *model, const std::string &path, const char *fau
   free_tracked(projector);
 }
 
+struct pending_gpu_work {
+  ggml_context *metadata = ggml_init({3 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
+  ggml_backend_buffer_t buffer;
+  ggml_tensor *output;
+
+  explicit pending_gpu_work(ggml_backend_t backend) {
+    auto *input = ggml_new_tensor_1d(metadata, GGML_TYPE_F32, 32);
+    output = ggml_add(metadata, input, input);
+    auto *graph = ggml_new_graph(metadata);
+    ggml_build_forward_expand(graph, output);
+    buffer = llama_dart_ggml_backend_alloc_ctx_tensors(metadata, backend);
+    assert(buffer);
+    float values[32] = {1.0f};
+    assert(llama_dart_ggml_backend_tensor_set(input, values, 0, sizeof(values)));
+    assert(ggml_backend_graph_compute_async(backend, graph) == GGML_STATUS_SUCCESS);
+  }
+
+  ~pending_gpu_work() {
+    ggml_backend_buffer_free(buffer);
+    ggml_free(metadata);
+  }
+};
+
 void direct_backend_free(ggml_backend_dev_t device, const char *fault) {
   auto *backend = llama_dart_ggml_backend_dev_init(device, nullptr);
   assert(backend);
   assert(llama_dart_exit_track(backend, [](void *object) {
     ggml_backend_free(static_cast<ggml_backend_t>(object));
   }, LLAMA_DART_EXIT_STAGE_BACKEND));
-  auto *metadata = ggml_init({3 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
-  auto *input = ggml_new_tensor_1d(metadata, GGML_TYPE_F32, 32);
-  auto *output = ggml_add(metadata, input, input);
-  auto *graph = ggml_new_graph(metadata);
-  ggml_build_forward_expand(graph, output);
-  auto *buffer = llama_dart_ggml_backend_alloc_ctx_tensors(metadata, backend);
-  assert(buffer);
-  float values[32] = {1.0f};
-  assert(llama_dart_ggml_backend_tensor_set(input, values, 0, sizeof(values)));
-  assert(ggml_backend_graph_compute_async(backend, graph) == GGML_STATUS_SUCCESS);
+  pending_gpu_work work(backend);
   arm(fault);
   free_tracked(backend);
   assert_injected();
   assert_latch(true);
-  ggml_backend_buffer_free(buffer);
-  ggml_free(metadata);
+}
+
+void check_loss_error() {
+  const char *error = llama_dart_last_error();
+  std::fprintf(stderr, "read error=%s\n", error ? error : "(none)");
+  assert_injected();
+  assert_latch(true);
+  assert(error && std::strstr(error, "ErrorDeviceLost"));
+}
+
+void buffer_read(ggml_backend_dev_t device, const char *fault) {
+  auto *backend = llama_dart_ggml_backend_dev_init(device, nullptr);
+  assert(backend);
+  assert(llama_dart_exit_track(backend, [](void *object) {
+    ggml_backend_free(static_cast<ggml_backend_t>(object));
+  }, LLAMA_DART_EXIT_STAGE_BACKEND));
+  {
+    pending_gpu_work work(backend);
+    ggml_backend_synchronize(backend);
+    assert(!std::getenv("LLAMADART_TEST_DEVICE_LOST_HIT"));
+    assert_latch(false);
+
+    float value = -1.0f;
+    if (fault) {
+      // A synchronous tensor read runs its own Vulkan submission and wait.
+      arm(fault);
+    }
+    const bool success = llama_dart_ggml_backend_tensor_get(work.output, &value, 0, sizeof(value));
+    std::fprintf(stderr, "buffer read success=%d, value=%a\n",
+                 success, static_cast<double>(value));
+    if (fault) {
+      check_loss_error();
+      assert(!success && value == -1.0f);
+    } else {
+      assert(success && value == 2.0f);
+      assert_no_error();
+      assert_latch(false);
+    }
+  }
+  free_tracked(backend);
+}
+
+void decision_batch(llama_context *ctx, int32_t start, llama_token first) {
+  auto *batch = llama_dart_batch_ext_init(ctx);
+  assert(batch);
+  for (int32_t i = 0; i < 3; ++i) {
+    const int32_t pos = start + i;
+    assert(llama_batch_ext_add_token(batch, 0, first + i) == i);
+    assert(llama_batch_ext_set_pos(batch, i, &pos));
+    assert(llama_batch_ext_set_output_embd(batch, i, true));
+    assert(llama_dart_batch_ext_set_pool_span(batch, i, i + 1));
+    assert(llama_dart_batch_ext_set_pool_span_type(batch, i + 1,
+        i == 0 ? LLAMA_DART_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE
+               : LLAMA_DART_POOL_SPAN_TYPE_DECISION_OPTION));
+  }
+  // The wrapper evaluates synchronously. Use upstream's asynchronous entry
+  // point to leave downloads outstanding for the score getter to synchronize.
+  assert(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0);
+  llama_batch_ext_free(batch);
+}
+
+std::unique_ptr<pending_gpu_work> delayed_read(llama_context *ctx, const std::string &mode, const char *fault) {
+  const bool score = mode == "read-score";
+  const bool embedding = mode == "read-embedding";
+  const bool token = mode == "read-token";
+  auto *sampler = token ? llama_sampler_init_greedy() : nullptr;
+  const auto decode_token = [ctx](llama_token value) {
+    assert(llama_decode(ctx, llama_batch_get_one(&value, 1)) == 0);
+  };
+
+  float previous_score = 0;
+  if (score) {
+    decision_batch(ctx, 0, 7);
+    assert(llama_dart_get_pool_span_score(ctx, 2, &previous_score) == 0);
+    assert(std::isfinite(previous_score));
+  } else {
+    decode_token(7);
+    if (embedding) {
+      const auto *row = llama_get_embeddings_ith(ctx, -1);
+      assert(row && std::isfinite(row[0]));
+    } else {
+      const auto *row = llama_get_logits_ith(ctx, -1);
+      assert(row && std::isfinite(row[0]));
+      if (token) {
+        assert(llama_dart_sampler_sample(sampler, ctx, -1) != LLAMA_TOKEN_NULL);
+      }
+    }
+  }
+  assert_no_error();
+  assert_latch(false);
+
+  assert(setenv("LLAMADART_TEST_TRACK_SUBMIT", "1", 1) == 0);
+  if (score) {
+    decision_batch(ctx, 3, 19);
+  } else {
+    decode_token(19);
+  }
+  std::unique_ptr<pending_gpu_work> score_work;
+  if (score) {
+    // Scalar spans are copied to unpinned host vectors, so the decode can
+    // finish their downloads itself. Leave work on the same scheduler to
+    // force the score reader to observe a loss even with a cached score.
+    auto *backend = ggml_backend_sched_get_backend(ctx->get_sched(), 0);
+    assert(backend &&
+           std::strcmp(ggml_backend_dev_name(ggml_backend_get_device(backend)), "Vulkan0") == 0);
+    score_work = std::make_unique<pending_gpu_work>(backend);
+  }
+  assert(!std::getenv("LLAMADART_TEST_DEVICE_LOST_HIT"));
+  assert_latch(false);
+  if (fault) {
+    arm(fault);
+  }
+
+  if (score) {
+    constexpr float untouched = -123.0f;
+    float result = untouched;
+    const int32_t status = llama_dart_get_pool_span_score(ctx, 2, &result);
+    std::fprintf(stderr, "score status=%d previous=%a result=%a\n",
+                 status, static_cast<double>(previous_score), static_cast<double>(result));
+    if (fault) {
+      check_loss_error();
+      assert(result == untouched);
+      assert(status == LLAMA_DART_STATUS_EXCEPTION);
+    } else {
+      assert(status == 0 && std::isfinite(result) && result != previous_score);
+    }
+  } else if (token) {
+    const llama_token result = llama_dart_sampler_sample(sampler, ctx, -1);
+    std::fprintf(stderr, "sampled token=%d\n", result);
+    if (fault) {
+      check_loss_error();
+      assert(result == LLAMA_TOKEN_NULL);
+    } else {
+      assert(result != LLAMA_TOKEN_NULL);
+    }
+  } else if (mode == "delayed-sync") {
+    llama_dart_synchronize(ctx);
+    if (fault) {
+      check_loss_error();
+    }
+  } else {
+    bool threw_loss = false;
+    const float *row = nullptr;
+    try {
+      row = embedding ? llama_get_embeddings_ith(ctx, -1) : llama_get_logits_ith(ctx, -1);
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "raw read failed: %s\n", error.what());
+      assert(std::strstr(error.what(), "ErrorDeviceLost"));
+      threw_loss = true;
+    }
+    std::fprintf(stderr, "raw %s read returned %s\n", embedding ? "embedding" : "logits",
+                 row ? "a row" : "no row");
+    if (fault) {
+      assert_injected();
+      // Raw getters have no status or last-error channel.
+      assert(row == nullptr);
+      std::fprintf(stderr, "raw read threw device loss=%d\n", threw_loss);
+    } else {
+      assert(row && std::isfinite(row[0]));
+    }
+  }
+  assert(std::getenv("LLAMADART_TEST_SUBMIT_OK"));
+  if (sampler) {
+    llama_sampler_free(sampler);
+  }
+  return score_work;
 }
 
 } // namespace
@@ -255,11 +481,13 @@ int main(int argc, char **argv) {
   const std::string dflash_path = directory + "/dflash.gguf";
   const std::string moe_path = directory + "/moe.gguf";
   const std::string projector_path = directory + "/projector.gguf";
+  const std::string decision_path = directory + "/decision.gguf";
   if (mode == "fixtures") {
     assert(tiny_llama_fixture::make_model(model_path.c_str(), false, true) == 0);
     assert(tiny_llama_fixture::make_model(mtp_path.c_str(), false, true, true) == 0);
     assert(tiny_llama_fixture::make_speculative_draft_model(dflash_path.c_str(), "draft-dflash") == 0);
     make_moe_model(moe_path);
+    make_decision_model(decision_path);
     make_projector(projector_path);
     return 0;
   }
@@ -275,6 +503,19 @@ int main(int argc, char **argv) {
   assert(std::strstr(ggml_backend_dev_description(gpu), "llvmpipe"));
   if (mode == "backend") {
     direct_backend_free(gpu, fault);
+  } else if (mode == "read-buffer") {
+    buffer_read(gpu, fault);
+  } else if (mode == "delayed-sync" || mode.rfind("read-", 0) == 0) {
+    auto *model = load(mode == "read-score" ? decision_path : model_path, gpu);
+    auto params = context_params();
+    params.embeddings = mode == "read-embedding" || mode == "read-score";
+    params.pooling_type = LLAMA_POOLING_TYPE_NONE;
+    auto *ctx = llama_dart_init_from_model(model, params);
+    assert(ctx);
+    auto score_work = delayed_read(ctx, mode, fault);
+    free_tracked(ctx);
+    score_work.reset();
+    free_tracked(model);
   } else {
     const bool moe = mode == "moe";
     auto *model = load(moe ? moe_path : model_path, gpu, false, moe);
@@ -332,10 +573,11 @@ int main(int argc, char **argv) {
         assert_loss_status(decode(ctx));
         if (mode == "decode") {
           try {
-            (void)llama_get_logits_ith(ctx, -1);
-            assert(false && "result read must still report the device loss");
+            assert(llama_get_logits_ith(ctx, -1) == nullptr);
+            std::puts("raw read after failed decode returned no row");
           } catch (const std::exception &error) {
             assert(std::strstr(error.what(), "ErrorDeviceLost"));
+            std::puts("raw read after failed decode threw device loss");
           }
         }
       }

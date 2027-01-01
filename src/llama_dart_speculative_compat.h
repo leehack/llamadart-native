@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,17 @@ inline void llama_dart_mtp_clear_probe(llama_context *target,
   llama_memory_clear(llama_get_memory(target), true);
 }
 
+#if LLAMADART_SPECULATIVE_HAS_BATCH_STATE
+static inline std::vector<float> llama_dart_mtp_zero_state(const llama_model *model) {
+#if LLAMADART_SPECULATIVE_HAS_NEXTN_WIDTH
+  const int32_t width = llama_model_n_embd_nextn(model);
+#else
+  const int32_t width = llama_model_n_embd_out(model);
+#endif
+  return std::vector<float>(width, 0.0f);
+}
+#endif
+
 // A shared-KV MTP draft reads the target's cache, so both probe decodes must
 // finish before either cache is rolled back or cleared.
 inline std::pair<common_context_seq_rm_type, common_context_seq_rm_type>
@@ -45,8 +57,7 @@ llama_dart_mtp_decode_and_rollback(llama_context *target,
     const llama_tokens tokens = {0, 0};
     common_batch batch = common_batch_get_one(context, tokens);
 #if LLAMADART_SPECULATIVE_HAS_BATCH_STATE
-    std::vector<float> zeros(llama_model_n_embd_out(llama_get_model(context)),
-                             0.0f);
+    const auto zeros = llama_dart_mtp_zero_state(llama_get_model(context));
     for (int32_t index = 0; index < batch.size(); ++index) {
       batch.set_embd_state(index, {zeros.data(), 1, zeros.size()});
     }
@@ -110,9 +121,11 @@ llama_dart_mtp_probe_rollback(llama_context *target, llama_context *draft) {
 inline void llama_dart_disable_draft_moe_cache(llama_context_params &params) {
 #if LLAMADART_CONTEXT_HAS_MOE_CACHE
   params.moe_cache_size = 0;
-#else
-  (void)params;
 #endif
+#if LLAMADART_CONTEXT_HAS_MOE_HOST_CACHE
+  params.moe_cache_host_size = 0;
+#endif
+  (void)params;
 }
 
 #if LLAMADART_SPECULATIVE_HAS_COMMON_BATCH
@@ -230,6 +243,51 @@ llama_dart_speculative_embedding_requirements_for(
 inline bool llama_dart_type_mask_has(uint32_t type_mask,
                                      common_speculative_type type) {
   return (type_mask & (1u << static_cast<uint32_t>(type))) != 0;
+}
+
+static inline std::vector<common_speculative_type>
+llama_dart_speculative_types_from_mask(uint32_t mask) {
+  // Preserve legacy caller bits when upstream adds a strategy in the middle.
+  constexpr common_speculative_type types[] = {
+      COMMON_SPECULATIVE_TYPE_NONE,
+      COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,
+      COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,
+      COMMON_SPECULATIVE_TYPE_DRAFT_MTP,
+      COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,
+      COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,
+#if LLAMADART_SPECULATIVE_HAS_DFLASH2
+      COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,
+      COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR,
+#endif
+      COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V,
+      COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
+      COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,
+  };
+  std::vector<common_speculative_type> result;
+  if (!(mask & 1u)) {
+    for (size_t bit = 1; bit < sizeof(types) / sizeof(types[0]); ++bit) {
+      if (mask & (1u << bit)) {
+        result.push_back(types[bit]);
+      }
+    }
+  }
+  if (result.empty()) {
+    result.push_back(COMMON_SPECULATIVE_TYPE_NONE);
+  }
+  return result;
+}
+
+static inline std::vector<common_speculative_type>
+llama_dart_speculative_types_from_names(const std::vector<std::string> &names) {
+  auto types = common_speculative_types_from_names(names);
+  for (const auto type : types) {
+    if (common_speculative_type_to_str(type) == "draft-dfly") {
+      throw std::invalid_argument("unsupported speculative type: draft-dfly");
+    }
+  }
+  return types;
 }
 
 // Block drafts yield a whole block per round, so the draft context needs one

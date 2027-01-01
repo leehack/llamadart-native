@@ -1,7 +1,7 @@
 // A test-only Vulkan layer that loses the device. LLAMADART_TEST_DEVICE_LOST names the
 // call that fails first with VK_ERROR_DEVICE_LOST: "submit:N" the Nth
 // vkQueueSubmit since it was set, "fence:N" the Nth finished fence or semaphore
-// wait. From then on the device stays lost, and the layer sets
+// wait, or "poll:N" for only the finished polls. Then the device stays lost and sets
 // LLAMADART_TEST_DEVICE_LOST_HIT.
 
 #include <vulkan/vk_layer.h>
@@ -46,13 +46,20 @@ VkResult lose() {
 VKAPI_ATTR VkResult VKAPI_CALL queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
                                             VkFence fence) {
     if (loses("submit")) return lose();
-    return next<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
+    const VkResult result = next<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
+    if (result == VK_SUCCESS && count != 0 && std::getenv("LLAMADART_TEST_TRACK_SUBMIT")) {
+        setenv("LLAMADART_TEST_SUBMIT_OK", "1", 1);
+    }
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL get_fence_status(VkDevice device, VkFence fence) {
     const VkResult result = next<PFN_vkGetFenceStatus>("vkGetFenceStatus")(device, fence);
     // ggml polls, so only a poll that finds the fence signalled counts.
-    return result != VK_NOT_READY && loses("fence") ? lose() : result;
+    if (result == VK_SUCCESS && (loses("poll") || loses("fence"))) {
+        return lose();
+    }
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL wait_for_fences(VkDevice device, uint32_t count, const VkFence* fences,
