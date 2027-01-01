@@ -51,9 +51,64 @@ All 243 CTest cases pass on macOS arm64 with Metal. In a Linux arm64 container
 257 of 261 pass and one is skipped. The locale case and the two build identity
 cases need a German locale and a git checkout, which the container lacks.
 
-## Pending qualification
+## Packaged release qualification
 
-Before publication: packaged bundles from the prepared release, CPU, CUDA and
-Vulkan on an NVIDIA L4, Android CPU and Vulkan on Mali, OpenCL on Adreno 740,
-and Hexagon v75 and v79. Dart bindings and the Web bridge are qualified in
-their own repositories.
+All rows ran the prepared bytes of native release run
+[53149571987](https://github.com/leehack/llamadart-native/actions/runs/53149571987)
+against published `v1.2.0-8` on the same host or device model. "Same tokens"
+means identical greedy token IDs in both releases.
+
+### Desktop
+
+| Check | Apple M4 Max, CPU and Metal | Linux x64, NVIDIA L4 (driver 580.196.11), CPU, CUDA and Vulkan |
+| --- | --- | --- |
+| Qwen3 0.6B and Qwen3.5 0.8B | Same tokens, all layers offloaded on Metal | Same tokens with Flash Attention auto, off and on, all layers offloaded |
+| State save and restore | Continuation matched on both backends | Vulkan width-36 fallback restored between auto and off |
+| MTP (Qwen3.5 4B) | 4/4 drafts accepted, as before | 4/4 drafts accepted on all three backends |
+| Media and decisions | Gemma 4 image, Qwen3-TTS and the decision API matched | Not run |
+| MoE (OLMoE) | Not run | Same tokens per backend |
+| Exit during a decode | Exited zero | Exited zero on CUDA and Vulkan |
+| Injected Vulkan device loss | N/A | 49/49 cases on lavapipe, 6/6 on the L4 |
+
+The XCFramework slices, minimum OS versions and privacy manifests were also
+checked. Windows, Linux arm64, HIP, OpenVINO and a physical iOS device were not
+run on hardware.
+
+### Android
+
+| Device | Result | Decode tok/s, v1.2.0-8 → v1.3.0 |
+| --- | --- | --- |
+| Pixel 9 Pro, CPU | Same tokens | Stories15M 66.2 → 54.6 (varied between runs), Qwen3 37.8 → 41.1 |
+| Pixel 9 Pro, Mali-G715 Vulkan r51p0 | Same tokens, **slower**, see below | Stories15M 61.7 → 23.6, Qwen3 21.7 → 11.3 (12 to 16 tokens) |
+| Galaxy Tab S9, Adreno 740 OpenCL, Flash Attention auto | Same tokens, state restored | Qwen3 20.0 → 19.0, Qwen3.5 29.6 → 26.5 |
+| Galaxy S24 (SM8650), Hexagon v75 | Same tokens, all layers on HTP0 | Qwen3.5 73.1 → 74.2 |
+| Galaxy S25 (SM8750), Hexagon v79 | Same tokens, all layers on HTP0 | Qwen3.5 86.3 → 87.3 |
+
+With Flash Attention on, the Tab S9 decoded Qwen3 at 2.9 → 19.0 tok/s and
+Qwen3.5 at 13.2 → 26.7 tok/s. The Adreno 750 OpenCL and Vulkan refusals still
+hold on the S24. Pixel 11 was not run.
+
+## Known slowdown: Mali-G715 Vulkan
+
+The maintainer accepted this on 2027-01-01 instead of carrying a patch: Vulkan
+on Android is opt-in and experimental, and the CPU was faster in the same test.
+
+| Qwen3 0.6B Q4_K_M, Pixel 9 Pro | v1.2.0-8 | v1.3.0 |
+| --- | ---: | ---: |
+| First token | 1.4 s | 2.4 s |
+| Second token | 0.14 s | 0.60 s |
+| Each later token | 57 ms | 63 ms |
+
+Two upstream changes cause it. The carried patches and NDK r29 do not.
+
+- [#33412](https://github.com/ggml-org/llama.cpp/pull/33412) compiles fused
+  shaders while the model runs. The cost returns with every process start and
+  can recur when a prompt needs a new shader.
+- [#35859](https://github.com/ggml-org/llama.cpp/pull/35859) changed the
+  matrix-vector shaders. It slows every Qwen3 token.
+
+`GGML_VK_DISABLE_CODEGEN=1`, set before the Vulkan backend loads, removed the
+compile pause. Warm Qwen3 tokens took about 2 ms longer with it. Any value turns
+it on, including `0`, and it applies to every Vulkan device in the process.
+Other Mali devices were not measured. Repeat both measurements at the next
+llama.cpp update.
