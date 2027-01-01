@@ -144,6 +144,17 @@
       "apple_markers": [
         {"library": "libllamadart.dylib", "text": "llamadart: freeing the MoE cache reader of a lost device"}
       ]
+    },
+    {
+      "file": "0019-state-transfer-device-lost.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/393",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/llama-context.cpp#L3567-L3590",
+      "android_markers": [
+        {"library": "libllama.so", "text": "llamadart: sequence state not saved from a lost device"}
+      ],
+      "apple_markers": [
+        {"library": "libllamadart.dylib", "text": "llamadart: sequence state not saved from a lost device"}
+      ]
     }
   ]
 }

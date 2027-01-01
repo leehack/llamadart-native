@@ -4,14 +4,17 @@
 #include "mtmd.h"
 #include "tiny_llama_fixture.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -469,6 +472,80 @@ std::unique_ptr<pending_gpu_work> delayed_read(llama_context *ctx, const std::st
   return score_work;
 }
 
+// Loses the device inside the copies of the memory, after a healthy synchronize.
+void state_copy(llama_context *ctx, const std::string &mode, const char *fault) {
+  assert(decode(ctx) == 0);
+  assert_no_error();
+  const bool full = mode == "state-full";
+  const bool restore = mode == "state-restore";
+  const uint32_t flags =
+      restore || mode == "state-device" ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : 0;
+  const size_t size = full ? llama_state_get_size(ctx)
+                           : llama_dart_state_seq_get_size_ext(ctx, 0, flags);
+  assert(size != 0);
+  std::vector<uint8_t> state(size, 0xA5);
+
+  // A short buffer keeps its own failure: no bytes and no caught exception.
+  assert((full ? llama_state_get_data(ctx, state.data(), 1)
+               : llama_dart_state_seq_get_data_ext(ctx, state.data(), 1, 0, flags)) == 0);
+  assert_no_error();
+
+  if (restore) {
+    assert(llama_dart_state_seq_get_data_ext(ctx, state.data(), size, 0, flags) == size);
+  }
+  llama_dart_synchronize(ctx);
+  assert_no_error();
+  if (fault) {
+    arm(fault);
+  }
+  size_t written = SIZE_MAX;
+  if (full) {
+    bool threw_loss = false;
+    try {
+      written = llama_state_get_data(ctx, state.data(), size);
+    } catch (const std::exception &error) {
+      threw_loss = std::strstr(error.what(), "ErrorDeviceLost") != nullptr;
+    }
+    assert(threw_loss == (fault != nullptr));
+    assert(fault ? written == SIZE_MAX : written == size);
+  } else {
+    written = restore
+                  ? llama_dart_state_seq_set_data_ext(ctx, state.data(), size, 0, flags)
+                  : llama_dart_state_seq_get_data_ext(ctx, state.data(), size, 0, flags);
+    std::fprintf(stderr, "copied bytes=%zu of %zu\n", written, size);
+    if (fault) {
+      check_loss_error();
+      assert(written == 0);
+    } else {
+      assert(written == size);
+      assert_no_error();
+    }
+  }
+  if (fault) {
+    assert_injected();
+    return;
+  }
+
+  uint64_t hash = 14695981039346656037u;
+  for (const uint8_t byte : state) {
+    hash = (hash ^ byte) * 1099511628211u;
+  }
+  std::printf("state bytes=%zu hash=%016llx\n", size, static_cast<unsigned long long>(hash));
+
+  // The saved state restores the logits of the next token.
+  llama_token token = 19;
+  assert(llama_dart_decode(ctx, llama_batch_get_one(&token, 1)) == 0);
+  const float *row = llama_get_logits_ith(ctx, -1);
+  const std::vector<float> expected(row, row + 256);
+  llama_memory_clear(llama_get_memory(ctx), true);
+  assert((full ? llama_state_set_data(ctx, state.data(), size)
+               : llama_dart_state_seq_set_data_ext(ctx, state.data(), size, 0, flags)) == size);
+  assert(llama_dart_decode(ctx, llama_batch_get_one(&token, 1)) == 0);
+  row = llama_get_logits_ith(ctx, -1);
+  assert(std::equal(expected.begin(), expected.end(), row));
+  assert_latch(false);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -515,6 +592,13 @@ int main(int argc, char **argv) {
     auto score_work = delayed_read(ctx, mode, fault);
     free_tracked(ctx);
     score_work.reset();
+    free_tracked(model);
+  } else if (mode.rfind("state-", 0) == 0) {
+    auto *model = load(model_path, gpu);
+    auto *ctx = llama_dart_init_from_model(model, context_params());
+    assert(ctx);
+    state_copy(ctx, mode, fault);
+    free_tracked(ctx);
     free_tracked(model);
   } else {
     const bool moe = mode == "moe";

@@ -73,8 +73,8 @@ EXCEPTION_RUNTIME_SYMBOLS = (
     "_ZTISt13runtime_error",
 )
 # What the two ends of the exception barrier use: llama.cpp throws
-# std::runtime_error, and libllamadart catches std::exception. Patches 0017 and
-# 0018 catch in libllama what libggml-vulkan throws. A library with a private
+# std::runtime_error, and libllamadart catches std::exception. Patches 0017 to
+# 0019 catch in libllama what libggml-vulkan throws. A library with a private
 # copy of the runtime would import neither.
 REQUIRED_EXCEPTION_RUNTIME_IMPORTS = {
     "libllama.so": ("__cxa_throw", "_ZTISt13runtime_error", "__cxa_begin_catch", "_ZTISt9exception"),

@@ -41,6 +41,13 @@ READ_CASES = [
 ] + [("read-buffer", None), ("read-buffer", "fence:1")]
 
 
+STATE_CASES = [
+    (mode, fault)
+    for mode in ("state-full", "state-seq", "state-device", "state-restore")
+    for fault in (None, "fence:1")
+]
+
+
 def run(bundle, upstream, case_filter, baseline):
     compiler = os.environ.get("CXX", "c++")
     driver = os.environ.get("VK_DRIVER_FILES") or str(
@@ -90,7 +97,7 @@ def run(bundle, upstream, case_filter, baseline):
             env["LLAMADART_TEST_BASELINE"] = "1"
         subprocess.run([executable, "fixtures", work], env=env, check=True, timeout=60)
         failures = []
-        for mode, fault in CASES if baseline else CASES + READ_CASES:
+        for mode, fault in CASES if baseline else CASES + READ_CASES + STATE_CASES:
             case = f"{mode}/{fault or 'healthy'}"
             if case_filter and case not in case_filter:
                 continue
