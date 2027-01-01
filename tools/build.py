@@ -599,6 +599,7 @@ def build_android_opencl_loader(abi: str, ndk: Path, build_dir: Path, env: dict[
         "-G",
         "Ninja",
         f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
+        f"-DCMAKE_PROJECT_INCLUDE={REPO_ROOT / 'cmake/android_link_options.cmake'}",
         f"-DANDROID_ABI={abi}",
         "-DANDROID_PLATFORM=android-28",
         ANDROID_FLEXIBLE_PAGE_SIZES_ARG,

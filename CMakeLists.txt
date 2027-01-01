@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(llamadart_native)
 
+include(cmake/android_link_options.cmake)
+
 find_package(Threads REQUIRED)
 
 option(LLAMADART_BUILD_TESTS "Build libllamadart wrapper tests" OFF)
@@ -392,6 +394,10 @@ add_library(llamadart_lib SHARED
     "src/llama_dart_vulkan_device_info.cpp")
 include(cmake/build_identity.cmake)
 llamadart_add_build_identity(llamadart_lib)
+if (ANDROID AND TARGET ggml-hexagon AND NOT GGML_HEXAGON_STUB)
+    target_sources(ggml-hexagon PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/hexagon_build_identity.cpp")
+    llamadart_use_build_identity(ggml-hexagon)
+endif()
 if (TARGET ggml-openvino)
     if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
         NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" OR

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import android_hexagon as hexagon
 import build
+from android_elf_note import android_note, note_dump
 
 
 def elf(elf_class, machine, flags=0):
@@ -46,7 +47,14 @@ class AndroidHexagonFixture(unittest.TestCase):
 
         for name in self.runtime_names:
             (self.out / name).write_bytes(elf(2, 183))
-        (self.out / hexagon.HOST_LIBRARY).write_bytes(elf(2, 183) + b"libcdsprpc.so\0")
+        self.stamp = (
+            b"llamadart-native-build/1;owner=0123;llama.cpp=1234;ggml=2345;patches=3456;"
+            b"config=Release;compiler=Clang-21.0.0,Clang-21.0.0;"
+            b"target=Android-aarch64-arm64-v8a;backends=cpu,"
+        )
+        identity = self.stamp + b"hexagon;options=1111\0"
+        (self.out / hexagon.PRIMARY_LIBRARY).write_bytes(elf(2, 183) + identity)
+        (self.out / hexagon.HOST_LIBRARY).write_bytes(elf(2, 183) + b"libcdsprpc.so\0" + identity)
 
         self.build = self.root / "build"
         self.dsp = self.build / "third_party/llama.cpp/ggml/src/ggml-hexagon"
@@ -59,12 +67,28 @@ class AndroidHexagonFixture(unittest.TestCase):
         self.dependencies = {name: ({"libc.so"}, name) for name in self.runtime_names}
         self.dependencies[hexagon.HOST_LIBRARY] = ({"libc.so", "libggml-base.so"}, None)
         self.dependencies.update({name: (hexagon.DSP_LIBRARIES, name) for name in hexagon.SKELETONS})
+        self.notes = {}
+        self.extra_dynamic_tags = {}
+        patcher = mock.patch.object(hexagon.subprocess, "run", side_effect=self.readelf)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def readelf(self, command, **kwargs):
+        path = Path(command[-1])
+        if command[1] == "-x":
+            return mock.Mock(stdout=note_dump(self.notes.get(path, android_note())))
+        if command[1] != "-dW":
+            raise AssertionError(f"unexpected readelf command: {command[1:]}")
+        needed, soname = self.dependencies[path.name]
+        tags = [f"  0x0000000000000001 (NEEDED) Shared library: [{name}]" for name in sorted(needed)]
+        if soname is not None:
+            tags.append(f"  0x000000000000000e (SONAME) Library soname: [{soname}]")
+        tags.extend(self.extra_dynamic_tags.get(path, []))
+        return mock.Mock(stdout="\n".join(tags))
 
     def validate(self, out=None):
-        with mock.patch.object(hexagon, "dynamic_tags", side_effect=lambda tool, path: self.dependencies[path.name]), \
-             mock.patch.object(hexagon, "check_android_note"):
-            hexagon.validate(out or self.out, Path("readelf"), self.variants, self.symbols,
-                             lambda tool, path: ({"htp_iface_skel_handle_invoke"}, set()))
+        hexagon.validate(out or self.out, Path("readelf"), self.variants, self.symbols,
+                         lambda tool, path: ({"htp_iface_skel_handle_invoke"}, set()))
 
     def refresh_manifest(self):
         (self.out / hexagon.MANIFEST).write_text(json.dumps(hexagon.asset_manifest(self.out)))
@@ -105,6 +129,13 @@ class AndroidHexagonTests(AndroidHexagonFixture):
 
         self.refresh_manifest()
         with self.assertRaisesRegex(ValueError, "expected Hexagon ELF32 with flags 0x73"):
+            self.validate()
+
+    def test_standalone_rejects_differently_built_host(self):
+        host = self.out / hexagon.HOST_LIBRARY
+        host.write_bytes(host.read_bytes().replace(b"options=1111", b"options=9999"))
+        self.refresh_manifest()
+        with self.assertRaisesRegex(ValueError, "host/candidate build identity mismatch: options"):
             self.validate()
 
     def test_rejects_non_aarch64_host(self):
@@ -158,34 +189,53 @@ class AndroidHexagonTests(AndroidHexagonFixture):
         with self.assertRaisesRegex(ValueError, "requires SDK"):
             hexagon.cache_vars(ndk, env)
 
-    def test_requires_the_pinned_android_note(self):
+    def test_requires_the_exact_r29_android_note(self):
         library = self.out / hexagon.HOST_LIBRARY
-        note = bytearray(96)
-        struct.pack_into("<III8sI", note, 0, 8, 132, 1, b"Android", 28)
-        note[24:28] = b"r28c"
-        note[88:96] = b"13676358"
-        for offset in (None, 20, 24, 88):
-            observed = note.copy()
-            if offset is not None:
+        expected = android_note()
+        with mock.patch.object(hexagon.subprocess, "run") as run:
+            run.return_value.stdout = note_dump(expected)
+            hexagon.check_android_note(Path("readelf"), library)
+            for offset in (20, 24, 27, 88, 96, 151):
+                observed = bytearray(expected)
                 observed[offset] ^= 1
-            words = [observed[i:i + 4].hex() for i in range(0, len(observed), 4)]
-            output = "\n".join(
-                f"  0x{i * 4:08x} {' '.join(words[i:i + 4])}" for i in range(0, len(words), 4)
-            )
-            with self.subTest(offset=offset), mock.patch.object(hexagon.subprocess, "run") as run:
-                run.return_value.stdout = output
-                if offset is None:
+                with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "API 28 and NDK r29"):
+                    run.return_value.stdout = note_dump(observed)
                     hexagon.check_android_note(Path("readelf"), library)
-                else:
-                    with self.assertRaisesRegex(ValueError, "expected Android API 28 and NDK r28c"):
-                        hexagon.check_android_note(Path("readelf"), library)
 
-    def test_rejects_r29_ndk_even_when_sdk_is_installed(self):
+    def test_rejects_forged_ndk_note_with_valid_prefixes(self):
+        library = self.out / hexagon.HOST_LIBRARY
+        expected = android_note()
+        for observed in (expected[:96], android_note(b"r29", b"14206865-extra"),
+                         expected + b"\0", expected * 2):
+            with self.subTest(length=len(observed)), mock.patch.object(hexagon.subprocess, "run") as run:
+                run.return_value.stdout = note_dump(observed)
+                with self.assertRaisesRegex(ValueError, "API 28 and NDK r29"):
+                    hexagon.check_android_note(Path("readelf"), library)
+
+    def toolchain(self, revision):
         ndk = self.root / "ndk"
         ndk.mkdir()
-        (ndk / "source.properties").write_text("Pkg.Revision = 29.0.14206865\n")
-        with self.assertRaisesRegex(ValueError, "NDK r28c"):
-            hexagon.cache_vars(ndk, {})
+        (ndk / "source.properties").write_text(f"Pkg.Revision = {revision}\n")
+        tools = self.sdk / hexagon.TOOLS_DIR
+        clang = tools / "Tools/bin/hexagon-clang"
+        clang.parent.mkdir(parents=True, exist_ok=True)
+        clang.touch()
+        qaic = self.sdk / "ipc/fastrpc/qaic/bin/qaic"
+        qaic.parent.mkdir(parents=True)
+        return ndk, {"HEXAGON_SDK_ROOT": str(self.sdk), "HEXAGON_TOOLS_ROOT": str(tools)}, qaic
+
+    def test_r29_contract_rejects_r28c_metadata(self):
+        ndk, env, qaic = self.toolchain("28.2.13676358")
+        qaic.touch()
+        with self.assertRaisesRegex(ValueError, "requires Android NDK r29"):
+            hexagon.cache_vars(ndk, env)
+
+    def test_r29_contract_requires_qaic(self):
+        ndk, env, qaic = self.toolchain("29.0.14206865")
+        with self.assertRaisesRegex(ValueError, "QAIC"):
+            hexagon.cache_vars(ndk, env)
+        qaic.touch()
+        self.assertEqual("ON", hexagon.cache_vars(ndk, env)["GGML_HEXAGON"])
 
 
 class AndroidHexagonSidecarTests(AndroidHexagonFixture):
@@ -193,13 +243,7 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         super().setUp()
         self.core = self.root / "core"
         self.core.mkdir()
-        stamp = (
-            b"llamadart-native-build/1;owner=0123;llama.cpp=1234;ggml=2345;patches=3456;"
-            b"config=Release;compiler=Clang-19.0.0,Clang-19.0.0;"
-            b"target=Android-aarch64-arm64-v8a;backends=cpu,"
-        )
-        (self.out / "libllamadart.so").write_bytes(elf(2, 183) + stamp + b"hexagon;options=1111\0")
-        (self.core / "libllamadart.so").write_bytes(elf(2, 183) + stamp + b"vulkan;options=2222\0")
+        (self.core / hexagon.PRIMARY_LIBRARY).write_bytes(elf(2, 183) + self.stamp + b"vulkan;options=2222\0")
         (self.core / "libggml-base.so").write_bytes(elf(2, 183))
         host = self.out / hexagon.HOST_LIBRARY
         host.write_bytes(host.read_bytes() + b"startup rollback: dspqueue_close failed\0")
@@ -210,13 +254,6 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         self.alignments = [0x4000, 0x10000]
         self.sidecar = self.root / "sidecar"
         self.archive = self.root / "sidecar.tar.gz"
-        for name, replacement in (
-            ("dynamic_tags", lambda tool, path: self.dependencies[path.name]),
-            ("check_android_note", lambda tool, path: None),
-        ):
-            patcher = mock.patch.object(hexagon, name, side_effect=replacement)
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def read_symbols(self, tool, path):
         if path == self.core / "libggml-base.so":
@@ -279,12 +316,68 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
     def test_rejects_mismatched_core_build_identity_fields(self):
         primary = self.core / "libllamadart.so"
         original = primary.read_bytes()
-        for before in (b"owner=0123", b"patches=3456", b"compiler=Clang-19.0.0"):
+        for before in (b"owner=0123", b"patches=3456"):
             with self.subTest(field=before):
                 primary.write_bytes(original.replace(before, before + b"2"))
                 with self.assertRaisesRegex(ValueError, "build identity.*" + before.split(b"=")[0].decode()):
                     self.package()
                 self.assertFalse(self.archive.exists())
+
+    def test_rejects_mixed_compiler_pair(self):
+        primary = self.core / hexagon.PRIMARY_LIBRARY
+        primary.write_bytes(primary.read_bytes().replace(b",Clang-21.0.0;", b",Clang-19.0.0;"))
+        with self.assertRaisesRegex(ValueError, "candidate/core build identity mismatch: compiler"):
+            self.package()
+        self.assertFalse(self.archive.exists())
+
+    def test_rejects_differently_built_host_even_with_refreshed_manifest(self):
+        self.package()
+        host = self.sidecar / hexagon.HOST_LIBRARY
+        host.write_bytes(host.read_bytes().replace(b"owner=0123", b"owner=4321"))
+        (self.sidecar / hexagon.MANIFEST).write_text(
+            json.dumps(hexagon.sidecar_manifest(self.sidecar, self.core))
+        )
+        with self.assertRaisesRegex(ValueError, "host/core build identity mismatch: owner"):
+            self.validate_pair()
+
+    def test_rejects_host_from_a_different_candidate_configuration(self):
+        host = self.out / hexagon.HOST_LIBRARY
+        host.write_bytes(host.read_bytes().replace(b"options=1111", b"options=9999"))
+        self.refresh_manifest()
+        with self.assertRaisesRegex(ValueError, "host/candidate build identity mismatch: options"):
+            self.package()
+        self.assertFalse(self.archive.exists())
+
+    def test_sidecar_rejects_old_notes_on_both_core_libraries(self):
+        self.package()
+        # Only the readelf note changes, so the manifest and build identities still match.
+        for name in (hexagon.PRIMARY_LIBRARY, hexagon.GGML_BASE):
+            path = self.core / name
+            self.notes[path] = android_note(b"r28c", b"13676358")
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ValueError, rf"{path.name}: expected Android API 28 and NDK r29"
+            ):
+                self.validate_pair()
+            del self.notes[path]
+
+    def test_packaging_rejects_old_note_on_candidate_wrapper(self):
+        self.notes[self.out / hexagon.PRIMARY_LIBRARY] = android_note(b"r28c", b"13676358")
+        with self.assertRaisesRegex(ValueError, "libllamadart.so: expected Android API 28 and NDK r29"):
+            self.package()
+
+    def test_sidecar_rejects_old_note_on_host(self):
+        self.package()
+        self.notes[self.sidecar / hexagon.HOST_LIBRARY] = android_note(b"r28c", b"13676358")
+        with self.assertRaisesRegex(ValueError, "libggml-hexagon.so: expected Android API 28 and NDK r29"):
+            self.validate_pair()
+
+    def test_sidecar_rejects_android_relr_on_host(self):
+        self.package()
+        self.extra_dynamic_tags[self.sidecar / hexagon.HOST_LIBRARY] = [
+            "  0x000000006fffe000 (ANDROID_RELR) 0x1000",
+        ]
+        with self.assertRaisesRegex(ValueError, "libggml-hexagon.so:.*ANDROID_RELR"):
+            self.validate_pair()
 
     def test_checks_ggml_imports_against_core_exports(self):
         self.core_exports.clear()
