@@ -242,8 +242,8 @@ quantized Q8_0 V returned a null context in each OpenCL fixture.
 
 `0014-auto-fa-recreate-kv-cache.patch` carries `upstream_fix`
 `bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)`
-in `patches/llama.cpp/series.json` and retires automatically once the pinned
-upstream contains #26460.
+in `patches/llama.cpp/series.json`. It was removed with the move to `v1.3.0`,
+which contains #26460.
 
-- [Carried patch 0014](../patches/llama.cpp/README.md#exception-for-native-362)
+- [Carried patch 0014](https://github.com/leehack/llamadart-native/blob/v1.2.0-8/patches/llama.cpp/README.md#exception-for-native-362)
 - [v1.2.0 qualification](v120_qualification.md)
