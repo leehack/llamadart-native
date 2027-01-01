@@ -204,6 +204,7 @@ int32_t llama_dart_image_token_budget_status(const char *path,
     default_cap = 32 * 32;
     break;
   case PROJECTOR_TYPE_MUSE_GLIMMER:
+  case PROJECTOR_TYPE_MUSE_GLIMMER_1_5:
     n_merge = 2;
     merge_key = kSpatial;
     default_min = 1;
