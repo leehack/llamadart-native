@@ -1,0 +1,12 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+index 21d8f5d..9b23eea 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -427,4 +427,7 @@ static void ggml_vk_submit_sync(vk_device & device, vk_context & subctx) {
+     device->device.resetFences({ device->fence });
+     ggml_vk_queue_command_pools_cleanup(device);
++    if (device->device_lost) {
++        throw vk::DeviceLostError("ggml_vulkan: llamadart: device lost during a buffer copy");
++    }
+ 
+     for (auto & cpy : subctx->out_memcpys) {

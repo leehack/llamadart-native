@@ -155,6 +155,22 @@
       "apple_markers": [
         {"library": "libllamadart.dylib", "text": "llamadart: sequence state not saved from a lost device"}
       ]
+    },
+    {
+      "file": "0020-vulkan-loss-reaches-callers.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/391",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/f1abd29bce8675f9c57a8d970e8a520b37f87b2a/ggml/src/ggml-vulkan/ggml-vulkan.cpp#L18151-L18163",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: device lost while synchronizing"}
+      ]
+    },
+    {
+      "file": "0021-vulkan-copy-loss-reaches-callers.patch",
+      "tracking": "https://github.com/leehack/llamadart-native/issues/391",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/f1abd29bce8675f9c57a8d970e8a520b37f87b2a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp#L414-L433",
+      "android_markers": [
+        {"library": "libggml-vulkan.so", "text": "llamadart: device lost during a buffer copy"}
+      ]
     }
   ]
 }

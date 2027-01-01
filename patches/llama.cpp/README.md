@@ -195,6 +195,21 @@ unchanged. `tests/test_vulkan_device_lost.py` covers it with the `state-*`
 modes. Upstream has no fix. Remove the patch when pinned upstream passes them
 without it.
 
+## Reporting a Vulkan device loss to callers
+
+Since [llama.cpp #27183](https://github.com/ggml-org/llama.cpp/pull/27183)
+(`v1.3.0`), a lost Vulkan device sets a flag and the wait returns normally. A
+synchronize has no status, so the caller then read stale logits, embeddings or
+state as if they were good.
+
+Patches 0020 and 0021 throw `vk::DeviceLostError` again, as `v1.2.0` did, where
+the Vulkan backend returns to its caller without a status: synchronize, an
+event wait and a synchronous buffer copy. A graph still returns its failed
+status, and the next synchronize reports the loss. `llama_dart_barrier` turns it into the last
+error, and 0016 to 0018 catch it during cleanup.
+`tests/test_vulkan_device_lost.py` covers them. Remove them when upstream
+reports a loss from synchronize and buffer reads.
+
 ## Files
 
 - `series.json` lists the patches in the order they apply. Each entry has the

@@ -346,6 +346,36 @@ void buffer_read(ggml_backend_dev_t device, const char *fault) {
   free_tracked(backend);
 }
 
+// The scheduler and the MoE cache wait for an event before they reuse memory.
+void event_wait(ggml_backend_dev_t device, const char *fault) {
+  auto *backend = llama_dart_ggml_backend_dev_init(device, nullptr);
+  assert(backend);
+  assert(llama_dart_exit_track(backend, [](void *object) {
+    ggml_backend_free(static_cast<ggml_backend_t>(object));
+  }, LLAMA_DART_EXIT_STAGE_BACKEND));
+  auto *event = ggml_backend_event_new(device);
+  assert(event);
+  {
+    pending_gpu_work work(backend);
+    ggml_backend_event_record(event, backend);
+    if (fault) {
+      arm(fault);
+    }
+    bool threw_loss = false;
+    try {
+      ggml_backend_event_synchronize(event);
+    } catch (const std::exception &error) {
+      threw_loss = std::strstr(error.what(), "ErrorDeviceLost") != nullptr;
+    }
+    if (fault) {
+      assert_injected();
+    }
+    assert(threw_loss == (fault != nullptr));
+  }
+  free_tracked(backend);
+  ggml_backend_event_free(event);
+}
+
 void decision_batch(llama_context *ctx, int32_t start, llama_token first) {
   auto *batch = llama_dart_batch_ext_init(ctx);
   assert(batch);
@@ -582,6 +612,8 @@ int main(int argc, char **argv) {
     direct_backend_free(gpu, fault);
   } else if (mode == "read-buffer") {
     buffer_read(gpu, fault);
+  } else if (mode == "event-wait") {
+    event_wait(gpu, fault);
   } else if (mode == "delayed-sync" || mode.rfind("read-", 0) == 0) {
     auto *model = load(mode == "read-score" ? decision_path : model_path, gpu);
     auto params = context_params();
