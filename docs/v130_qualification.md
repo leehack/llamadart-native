@@ -46,6 +46,12 @@ selection are unchanged. The new SVE code (Q8_0 dot product, Q4_K 8x8
 matrix-vector kernel and soft-max) is compiled only where the target enables
 SVE, so the non-SVE modules keep the 22 reviewed function ranges.
 
+## Local checks
+
+All 243 CTest cases pass on macOS arm64 with Metal. In a Linux arm64 container
+257 of 261 pass and one is skipped. The locale case and the two build identity
+cases need a German locale and a git checkout, which the container lacks.
+
 ## Pending qualification
 
 Before publication: packaged bundles from the prepared release, CPU, CUDA and
