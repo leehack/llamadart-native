@@ -38,7 +38,8 @@ READ_CASES = [
     (mode, fault)
     for mode in ("delayed-sync", "read-logits", "read-token", "read-embedding", "read-score")
     for fault in (None, "fence:1", "poll:1")
-] + [("read-buffer", None), ("read-buffer", "fence:1"), ("event-wait", None), ("event-wait", "fence:1")]
+] + [("read-buffer", None), ("read-buffer", "fence:1"), ("event-wait", None), ("event-wait", "fence:1"),
+     ("pending-write", None), ("pending-write", "fence:1"), ("pending-write", "submit:1")]
 
 
 STATE_CASES = [

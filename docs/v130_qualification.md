@@ -28,10 +28,9 @@ new, see below. The others apply unchanged.
 ## Vulkan
 
 Since [#27183](https://github.com/ggml-org/llama.cpp/pull/27183) a wait on a
-lost device returns normally, and the caller could read stale logits. Without
-0020 and 0021, 22 of 34 cases of `tests/test_vulkan_device_lost.py` fail on
-lavapipe. With them all 46 pass, and removing any one of their three checks
-fails at least one case. Details are in the
+lost device returns normally, and the caller could read stale logits. With
+0020 and 0021 all 49 cases of `tests/test_vulkan_device_lost.py` pass on
+lavapipe, and removing any one of their three checks fails at least one case. Details are in the
 [patch notes](../patches/llama.cpp/README.md#reporting-a-vulkan-device-loss-to-callers).
 
 Vulkan-Headers, Shaderc and its dependencies keep their v1.2.0 pins. Android

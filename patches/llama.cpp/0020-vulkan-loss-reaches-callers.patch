@@ -2,17 +2,19 @@ diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vu
 index b43982b..68e77c5 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -18155,4 +18155,9 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+@@ -18155,4 +18155,11 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
      }
  
 +    // callers read results next and have no status to check
 +    if (ctx->device->device_lost) {
++        // the next synchronize must not copy from the caller's memory and submit this again
++        ctx->compute_ctx.reset();
 +        throw vk::DeviceLostError("ggml_vulkan: llamadart: device lost while synchronizing");
 +    }
 +
      if (do_transfer) {
          for (auto& cpy : compute_ctx->out_memcpys) {
-@@ -21224,4 +21229,7 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
+@@ -21224,4 +21231,7 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
          vk::SemaphoreWaitInfo swi{vk::SemaphoreWaitFlags{}, sem, val};
          VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
 +        if (device->device_lost) {

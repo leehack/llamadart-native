@@ -712,6 +712,8 @@ static void llama_dart_reset_speculative_target_outputs(
   if (target_context == nullptr) {
     return;
   }
+  // DFlash sets this from the draft's metadata but never clears it.
+  llama_set_embeddings_layer_inp_attn(target_context, false);
   if (!target_output_layer_ids.empty()) {
     // Otherwise each layer below reallocates the device rows of the others,
     // which a lost device cannot do.

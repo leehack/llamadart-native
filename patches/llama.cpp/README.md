@@ -142,7 +142,7 @@ and ended the process. Upstream has no fix.
 | Patch | Catches a lost device while |
 | --- | --- |
 | 0016 | a Vulkan backend is freed |
-| 0017 | a context is freed, or drops the device rows of a speculative draft |
+| 0017 | a context or an attached DFly2 draft is freed, or drops the device rows of a speculative draft |
 | 0018 | the direct I/O reader of the MoE cache is freed |
 
 Only cleanup catches it. A decode, a synchronize and a result read still
@@ -180,9 +180,12 @@ state as if they were good.
 
 Patches 0020 and 0021 throw `vk::DeviceLostError` again, as `v1.2.0` did, where
 the Vulkan backend returns to its caller without a status: synchronize, an
-event wait and a synchronous buffer copy. A graph still returns its failed
-status, and the next synchronize reports the loss. `llama_dart_barrier` turns it into the last
-error, and 0016 to 0018 catch it during cleanup.
+event wait and a synchronous buffer copy. Synchronize first drops its pending
+commands, so cleanup cannot submit them again or read freed memory. A graph
+still returns its failed status, and the next synchronize reports the loss. On
+a device without async support the graph synchronizes itself and throws.
+`llama_dart_barrier` turns it into the last error, and 0016 to 0018 catch it
+during cleanup.
 `tests/test_vulkan_device_lost.py` covers them. Remove them when upstream
 reports a loss from synchronize and buffer reads.
 

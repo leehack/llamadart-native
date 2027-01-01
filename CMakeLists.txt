@@ -886,6 +886,7 @@ if (LLAMADART_BUILD_TESTS)
     endif()
     target_include_directories(llamadart_context_device_lost_test PRIVATE
         src
+        third_party/llama.cpp/src
         third_party/llama.cpp/ggml/src
         third_party/llama.cpp/tools/mtmd
     )

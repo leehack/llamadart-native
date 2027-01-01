@@ -10,7 +10,22 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <functional>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+// An attached DFly2 draft needs a model of its own architecture, so the test
+// sets the private links that its constructor would.
+#define private public
+#include "llama-context.h"
+#undef private
 
 // Frees a context whose device was lost, without a GPU: the CPU backend's wait
 // throws what ggml-vulkan throws. It shows on every compiler, MSVC included,
@@ -62,10 +77,16 @@ int main(int argc, char **argv) {
   auto *context = llama_dart_init_from_model(model, context_params);
   assert(context != nullptr);
 
+  auto *draft = llama_dart_init_from_model(model, context_params);
+  assert(draft != nullptr);
+
   llama_token token = 7;
   assert(llama_dart_decode(context, llama_batch_get_one(&token, 1)) == 0);
   assert(!llama_dart_gpu_device_lost());
 
+  draft->ctx_parent = context;
+  draft->dfly_inputs = std::make_unique<llama_dfly_inputs>();
+  context->n_dfly = 1;
   lost = true;
   assert(llama_dart_decode(context, llama_batch_get_one(&token, 1)) ==
          LLAMA_DART_STATUS_EXCEPTION);
@@ -73,6 +94,8 @@ int main(int argc, char **argv) {
   assert(llama_dart_gpu_device_lost());
 
   llama_dart_clear_last_error();
+  llama_dart_exit_free(draft);
+  assert(context->n_dfly == 0);
   llama_dart_exit_free(context);
   llama_dart_exit_free(model);
   assert(llama_dart_last_error() == nullptr);
