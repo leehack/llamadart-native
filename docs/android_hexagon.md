@@ -19,11 +19,13 @@ Upstream describes Hexagon as experimental.
 
 ## Build and layout
 
-Select Linux Android NDK r28c (`28.2.13676358`) with `ANDROID_NDK_HOME`
+Select Linux Android NDK r29 (`29.0.14206865`) with `ANDROID_NDK_HOME`
 and run `tools/build_android_hexagon_candidate.sh <native-tag>` on a Linux
 Docker host with all submodules initialized. The helper selects the pinned
-linux/amd64 Snapdragon toolchain image and passes r28c to CMake for Android
-arm64/API 28. The image supplies Hexagon SDK CE 6.7.0.0 and tools 21.0.04.
+linux/amd64 Snapdragon toolchain image and passes r29 to CMake for Android
+arm64/API 28, matching the Vulkan core. The image supplies QAIC, Hexagon SDK
+CE 6.7.0.0 (SDK build 6.7.0.1), and Hexagon Tools 21.0.04 for the DSP
+skeletons.
 
 The helper invokes `tools/build.py android --abi arm64-v8a --backend hexagon`.
 The v1.1.1 HTP build includes the split HMX F16, HMX W8A8 and HVX matmul
@@ -47,9 +49,11 @@ and C++ runtime sharing, dynamic exports, and the host and DSP dependency sets.
 
 A native preparation with `publish_release=false` runs the standalone
 candidate build and pairs it with the same run's Vulkan core. The pair checks
-that source, patch, configuration, compiler and target identities match, that
-the host's ggml imports resolve against the core's `libggml-base.so`, and that
-the host and skeletons pass artifact validation.
+the build identity embedded in the Hexagon host against its standalone
+wrapper, then matches source, patches, configuration, compiler and target
+against the Vulkan core. Both builds must carry the API 28 and r29 ELF
+note. The host's ggml imports must resolve against the core's
+`libggml-base.so`, and the host and skeletons must pass artifact validation.
 
 The Contract-2 archive `llamadart-native-android-arm64-hexagon-<tag>.tar.gz`
 contains eight files: the host module, five DSP skeletons, the notices and the

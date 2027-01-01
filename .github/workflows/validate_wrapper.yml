@@ -69,7 +69,7 @@ jobs:
       - id: android-sdk
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools ndk;28.2.13676358
+          packages: platform-tools ndk;29.0.14206865
       - name: Capture failed Android NDK installation
         if: ${{ always() && steps.android-sdk.outcome == 'failure' }}
         timeout-minutes: 2
@@ -90,7 +90,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Build and audit the release ARMv8.2 CPU variant
         run: |
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/29.0.14206865"
           python3 - <<'PY'
           import os, sys
           from pathlib import Path
@@ -137,7 +137,7 @@ jobs:
       - id: android-sdk
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools ndk;28.2.13676358
+          packages: platform-tools ndk;29.0.14206865
       - name: Capture failed Android NDK installation
         if: ${{ always() && steps.android-sdk.outcome == 'failure' }}
         timeout-minutes: 2
@@ -159,7 +159,7 @@ jobs:
       - name: Build the release Android Vulkan backend
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/29.0.14206865"
           python3 - <<'PY'
           import os, sys
           from pathlib import Path
@@ -181,7 +181,7 @@ jobs:
         if: matrix.upstream == needs.changes.outputs.pinned
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/29.0.14206865"
           cmake --build build/android-vulkan --target llamadart_lib ggml-cpu --parallel 4
           LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir build/android-vulkan/bundle

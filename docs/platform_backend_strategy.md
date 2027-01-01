@@ -51,24 +51,27 @@ separate opt-in CPU + HTP configuration and qualification archive.
 
 ## Android SDK installation diagnostics
 
-Android builds keep NDK `28.2.13676358` pinned. If `setup-android` fails before
-compilation, both validation paths and the release Android jobs immediately
+Android CI builds pin NDK r29 (`29.0.14206865`) at API 28. The artifact
+validator checks the complete NDK ELF note in the final Android libraries.
+Android builds keep the published RELA format so Android 7 and 8 linkers
+can apply the relative relocations. Validation rejects both RELR formats.
+If `setup-android` fails before compilation, the validation and release jobs immediately
 inspect the retained installer archive and upload only a small JSON receipt.
 They preserve the failed setup result; the diagnostic never retries, changes
 pins, deletes SDK data or uploads the archive or raw installer metadata.
 
 For command-line tools 22.0 (`15859902`), SDK package metadata at
-`ndk/28.2.13676358/.installer/.installData` contains the `path` of its
+`ndk/29.0.14206865/.installer/.installData` contains the `path` of its
 `.temp/PackageOperationNN` directory. A normal failed prepare retains
-`android-ndk-r28c-linux.zip` there. A later SDK manager operation can remove
+`android-ndk-r29-linux.zip` there. A later SDK manager operation can remove
 orphaned temporary directories, so collection runs before any retry or cleanup.
 The helper walks beneath the SDK directory without following symlinks and
 rejects ambiguous metadata or paths outside the exact installer directory.
 
-The expected Linux archive is **722261334 bytes**, SHA-1
-`a7b54a5de87fecd125a17d54f73c446199e72a64`, from Google's
+The expected Linux archive is **783549481 bytes**, SHA-1
+`87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b`, from Google's
 [SDK repository metadata](https://dl.google.com/android/repository/repository2-3.xml)
-and [NDK download table](https://github.com/android/ndk/wiki/Unsupported-Downloads#r28c).
+and [NDK download table](https://github.com/android/ndk/wiki/Unsupported-Downloads#r29).
 The receipt records actual size, SHA-1/SHA-256 and a timed `unzip -t` result;
 file reads, metadata size and subprocess duration are bounded. Missing data,
 permission failures, oversize files and skipped checks are explicit outcomes.
