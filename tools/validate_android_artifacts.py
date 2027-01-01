@@ -163,6 +163,7 @@ def validate_directory(args: argparse.Namespace) -> None:
         android_hexagon.validate_core_layout(args.out_dir)
         for library in libraries:
             android_hexagon.check_android_note(args.readelf, library)
+            android_hexagon.read_dynamic_table(args.readelf, library)
     errors.extend(exception_runtime_errors(symbols))
     errors.extend(llama_cpp_patches.android_marker_errors(
         args.out_dir, include_cpu=not args.backend_only, cpu_arch=android_cpu_arch(libraries)))

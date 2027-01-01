@@ -6,6 +6,7 @@ on:
       - '.github/workflows/android_hexagon_candidate.yml'
       - '.github/workflows/native_release.yml'
       - 'CMakeLists.txt'
+      - 'cmake/android_link_options.cmake'
       - 'cmake/build_identity.cmake'
       - 'cmake/llama_cpp_patches.cmake'
       - 'patches/llama.cpp/**'
@@ -20,7 +21,9 @@ on:
       - 'tools/build_identity.py'
       - 'tools/build_android_hexagon_candidate.sh'
       - 'tools/llama_cpp_patches.py'
+      - 'tools/mutate_embedded_identity.py'
       - 'tools/validate_android_artifacts.py'
+      - 'tools/validate_build_identity.py'
   workflow_call:
     inputs:
       native_commit:

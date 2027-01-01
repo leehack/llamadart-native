@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -200,6 +201,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('timeout-minutes: 2', job)
             self.assertNotIn('continue-on-error', job)
             self.assertNotIn('sdkmanager --install', job)
+
+    def test_wrapper_validation_ndk_paths_follow_the_pin(self):
+        workflow = (ROOT / '.github/workflows/validate_wrapper.yml').read_text()
+        for name, count in (('android-arm64-isa', 1), ('android-vulkan-shaders', 2)):
+            with self.subTest(job=name):
+                job = workflow_job(workflow, name)
+                versions = re.findall(r'ANDROID_NDK_HOME="\$\{ANDROID_SDK_ROOT\}/ndk/([^"]+)"', job)
+                self.assertEqual([diagnostic.NDK_VERSION] * count, versions)
 
     def test_hexagon_candidate_uses_the_same_ndk_as_core(self):
         import android_hexagon

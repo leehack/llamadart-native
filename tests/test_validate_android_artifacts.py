@@ -78,7 +78,7 @@ class ExceptionRuntimeTests(unittest.TestCase):
         self.assertEqual([], validator.exception_runtime_errors({'libggml-opencl.so': (set(), set())}))
 
     def run_tool(self, libraries, omitted_marker=None, omitted_library=None, flags=(),
-                 library_contents=None, notes=None):
+                 library_contents=None, notes=None, dynamic_tags=None):
         with tempfile.TemporaryDirectory() as temp:
             out_dir = Path(temp) / 'out'
             out_dir.mkdir()
@@ -94,6 +94,8 @@ class ExceptionRuntimeTests(unittest.TestCase):
                 (out_dir / name).write_bytes(contents)
                 (listings / f'{name}.syms').write_text(dynamic_symbols(defined, imported))
                 (listings / f'{name}.note').write_text(note_dump((notes or {}).get(name, android_note())))
+                (listings / f'{name}.dynamic').write_text((dynamic_tags or {}).get(
+                    name, '  0x0000000000000007 (RELA) 0x1000\n'))
             readelf = Path(temp) / 'llvm-readelf'
             readelf.write_text(
                 '#!/bin/sh\n'
@@ -101,6 +103,7 @@ class ExceptionRuntimeTests(unittest.TestCase):
                 'name=$(basename "$last")\n'
                 f'if [ "$1" = "--dyn-syms" ]; then cat "{listings}/$name.syms"; '
                 f'elif [ "$1" = "-x" ]; then cat "{listings}/$name.note"; '
+                f'elif [ "$1" = "-dW" ]; then cat "{listings}/$name.dynamic"; '
                 f'else cat "{Path(temp) / "segments"}"; fi\n')
             readelf.chmod(0o755)
             (Path(temp) / 'segments').write_text(SEGMENTS)
@@ -119,6 +122,19 @@ class ExceptionRuntimeTests(unittest.TestCase):
         result = self.run_tool(self.arm64_bundle(), notes={variant: android_note(b'r28c', b'13676358')})
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn(f'{variant}: expected Android API 28 and NDK r29', result.stderr)
+
+    def test_tool_rejects_each_relr_dynamic_tag(self):
+        for tag, name in (
+            (35, 'RELRSZ'), (36, 'RELR'), (37, 'RELRENT'),
+            (0x6fffe000, 'ANDROID_RELR'), (0x6fffe001, 'ANDROID_RELRSZ'),
+            (0x6fffe003, 'ANDROID_RELRENT'),
+        ):
+            with self.subTest(tag=name):
+                result = self.run_tool(shared_runtime(), dynamic_tags={
+                    'libllama.so': f'  0x{tag:016x} ({name}) 0x1000\n',
+                })
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f'libllama.so: unsupported dynamic relocation tag {name}', result.stderr)
 
     def test_tool_requires_the_f16_dot_repair_marker(self):
         result = self.run_tool(shared_runtime(),

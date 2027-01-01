@@ -176,9 +176,27 @@ def elf_header(path: Path) -> tuple[int, int, int]:
     return header[4], machine, flags
 
 
-def dynamic_tags(readelf: Path, path: Path) -> tuple[set[str], str | None]:
+RELR_TAGS = {
+    35: "RELRSZ",
+    36: "RELR",
+    37: "RELRENT",
+    0x6FFFE000: "ANDROID_RELR",
+    0x6FFFE001: "ANDROID_RELRSZ",
+    0x6FFFE003: "ANDROID_RELRENT",
+}
+
+
+def read_dynamic_table(readelf: Path, path: Path) -> str:
     output = subprocess.run([str(readelf), "-dW", str(path)], check=True,
                             capture_output=True, text=True).stdout
+    for tag in re.findall(r"^[ \t]*0x([0-9a-fA-F]+)\s", output, re.M):
+        if name := RELR_TAGS.get(int(tag, 16)):
+            raise ValueError(f"{path.name}: unsupported dynamic relocation tag {name}")
+    return output
+
+
+def dynamic_tags(readelf: Path, path: Path) -> tuple[set[str], str | None]:
+    output = read_dynamic_table(readelf, path)
     needed = set(re.findall(r"\(NEEDED\)[^\n]*\[([^\]]+)\]", output))
     soname = re.search(r"\(SONAME\)[^\n]*\[([^\]]+)\]", output)
     return needed, soname[1] if soname else None
@@ -310,10 +328,12 @@ def validate_sidecar(sidecar_dir: Path, core_dir: Path, readelf: Path, *,
     validate_core_layout(core_dir)
     core = android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
     check_android_note(readelf, core_dir / PRIMARY_LIBRARY)
+    read_dynamic_table(readelf, core_dir / PRIMARY_LIBRARY)
     base = core_dir / GGML_BASE
     if base.is_symlink() or elf_header(base) != (2, 183, 0):
         raise ValueError(f"{GGML_BASE}: expected Android AArch64 ELF64")
     check_android_note(readelf, base)
+    read_dynamic_table(readelf, base)
 
     validate_notices((sidecar_dir / NOTICES).read_bytes())
     if json.loads((sidecar_dir / MANIFEST).read_bytes()) != sidecar_manifest(sidecar_dir, core_dir):
@@ -339,6 +359,7 @@ def package_sidecar(candidate_dir: Path, core_dir: Path, out_dir: Path, archive:
     host = android_identity(candidate_dir / HOST_LIBRARY, "hexagon")
     compare_android_identities(host, candidate, "host/candidate")
     check_android_note(readelf, candidate_dir / PRIMARY_LIBRARY)
+    read_dynamic_table(readelf, candidate_dir / PRIMARY_LIBRARY)
 
     out_dir.mkdir(parents=True)
     (out_dir / ASSET_DIR).mkdir(parents=True)

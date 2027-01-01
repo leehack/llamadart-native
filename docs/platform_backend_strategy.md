@@ -53,6 +53,8 @@ separate opt-in CPU + HTP configuration and qualification archive.
 
 Android CI builds pin NDK r29 (`29.0.14206865`) at API 28. The artifact
 validator checks the complete NDK ELF note in the final Android libraries.
+Android builds keep the published RELA format so Android 7 and 8 linkers
+can apply the relative relocations. Validation rejects both RELR formats.
 If `setup-android` fails before compilation, the validation and release jobs immediately
 inspect the retained installer archive and upload only a small JSON receipt.
 They preserve the failed setup result; the diagnostic never retries, changes

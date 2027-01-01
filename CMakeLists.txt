@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(llamadart_native)
 
+include(cmake/android_link_options.cmake)
+
 find_package(Threads REQUIRED)
 
 option(LLAMADART_BUILD_TESTS "Build libllamadart wrapper tests" OFF)

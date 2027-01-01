@@ -67,12 +67,28 @@ class AndroidHexagonFixture(unittest.TestCase):
         self.dependencies = {name: ({"libc.so"}, name) for name in self.runtime_names}
         self.dependencies[hexagon.HOST_LIBRARY] = ({"libc.so", "libggml-base.so"}, None)
         self.dependencies.update({name: (hexagon.DSP_LIBRARIES, name) for name in hexagon.SKELETONS})
+        self.notes = {}
+        self.extra_dynamic_tags = {}
+        patcher = mock.patch.object(hexagon.subprocess, "run", side_effect=self.readelf)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def readelf(self, command, **kwargs):
+        path = Path(command[-1])
+        if command[1] == "-x":
+            return mock.Mock(stdout=note_dump(self.notes.get(path, android_note())))
+        if command[1] != "-dW":
+            raise AssertionError(f"unexpected readelf command: {command[1:]}")
+        needed, soname = self.dependencies[path.name]
+        tags = [f"  0x0000000000000001 (NEEDED) Shared library: [{name}]" for name in sorted(needed)]
+        if soname is not None:
+            tags.append(f"  0x000000000000000e (SONAME) Library soname: [{soname}]")
+        tags.extend(self.extra_dynamic_tags.get(path, []))
+        return mock.Mock(stdout="\n".join(tags))
 
     def validate(self, out=None):
-        with mock.patch.object(hexagon, "dynamic_tags", side_effect=lambda tool, path: self.dependencies[path.name]), \
-             mock.patch.object(hexagon, "check_android_note"):
-            hexagon.validate(out or self.out, Path("readelf"), self.variants, self.symbols,
-                             lambda tool, path: ({"htp_iface_skel_handle_invoke"}, set()))
+        hexagon.validate(out or self.out, Path("readelf"), self.variants, self.symbols,
+                         lambda tool, path: ({"htp_iface_skel_handle_invoke"}, set()))
 
     def refresh_manifest(self):
         (self.out / hexagon.MANIFEST).write_text(json.dumps(hexagon.asset_manifest(self.out)))
@@ -113,6 +129,13 @@ class AndroidHexagonTests(AndroidHexagonFixture):
 
         self.refresh_manifest()
         with self.assertRaisesRegex(ValueError, "expected Hexagon ELF32 with flags 0x73"):
+            self.validate()
+
+    def test_standalone_rejects_differently_built_host(self):
+        host = self.out / hexagon.HOST_LIBRARY
+        host.write_bytes(host.read_bytes().replace(b"options=1111", b"options=9999"))
+        self.refresh_manifest()
+        with self.assertRaisesRegex(ValueError, "host/candidate build identity mismatch: options"):
             self.validate()
 
     def test_rejects_non_aarch64_host(self):
@@ -231,13 +254,6 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         self.alignments = [0x4000, 0x10000]
         self.sidecar = self.root / "sidecar"
         self.archive = self.root / "sidecar.tar.gz"
-        for name, replacement in (
-            ("dynamic_tags", lambda tool, path: self.dependencies[path.name]),
-            ("check_android_note", lambda tool, path: None),
-        ):
-            patcher = mock.patch.object(hexagon, name, side_effect=replacement)
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def read_symbols(self, tool, path):
         if path == self.core / "libggml-base.so":
@@ -331,6 +347,37 @@ class AndroidHexagonSidecarTests(AndroidHexagonFixture):
         with self.assertRaisesRegex(ValueError, "host/candidate build identity mismatch: options"):
             self.package()
         self.assertFalse(self.archive.exists())
+
+    def test_sidecar_rejects_old_notes_on_both_core_libraries(self):
+        self.package()
+        # Only the readelf note changes, so the manifest and build identities still match.
+        for name in (hexagon.PRIMARY_LIBRARY, hexagon.GGML_BASE):
+            path = self.core / name
+            self.notes[path] = android_note(b"r28c", b"13676358")
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ValueError, rf"{path.name}: expected Android API 28 and NDK r29"
+            ):
+                self.validate_pair()
+            del self.notes[path]
+
+    def test_packaging_rejects_old_note_on_candidate_wrapper(self):
+        self.notes[self.out / hexagon.PRIMARY_LIBRARY] = android_note(b"r28c", b"13676358")
+        with self.assertRaisesRegex(ValueError, "libllamadart.so: expected Android API 28 and NDK r29"):
+            self.package()
+
+    def test_sidecar_rejects_old_note_on_host(self):
+        self.package()
+        self.notes[self.sidecar / hexagon.HOST_LIBRARY] = android_note(b"r28c", b"13676358")
+        with self.assertRaisesRegex(ValueError, "libggml-hexagon.so: expected Android API 28 and NDK r29"):
+            self.validate_pair()
+
+    def test_sidecar_rejects_android_relr_on_host(self):
+        self.package()
+        self.extra_dynamic_tags[self.sidecar / hexagon.HOST_LIBRARY] = [
+            "  0x000000006fffe000 (ANDROID_RELR) 0x1000",
+        ]
+        with self.assertRaisesRegex(ValueError, "libggml-hexagon.so:.*ANDROID_RELR"):
+            self.validate_pair()
 
     def test_checks_ggml_imports_against_core_exports(self):
         self.core_exports.clear()
