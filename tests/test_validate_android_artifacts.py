@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import validate_android_artifacts as validator
 import llama_cpp_patches as patches
 import build
+from android_elf_note import android_note, note_dump
 from workflow_text import job_block, matrix_rows, step_running
 
 RUNTIME = set(validator.EXCEPTION_RUNTIME_SYMBOLS)
@@ -77,7 +78,7 @@ class ExceptionRuntimeTests(unittest.TestCase):
         self.assertEqual([], validator.exception_runtime_errors({'libggml-opencl.so': (set(), set())}))
 
     def run_tool(self, libraries, omitted_marker=None, omitted_library=None, flags=(),
-                 library_contents=None):
+                 library_contents=None, notes=None):
         with tempfile.TemporaryDirectory() as temp:
             out_dir = Path(temp) / 'out'
             out_dir.mkdir()
@@ -92,12 +93,14 @@ class ExceptionRuntimeTests(unittest.TestCase):
                 contents += (library_contents or {}).get(name, b'')
                 (out_dir / name).write_bytes(contents)
                 (listings / f'{name}.syms').write_text(dynamic_symbols(defined, imported))
+                (listings / f'{name}.note').write_text(note_dump((notes or {}).get(name, android_note())))
             readelf = Path(temp) / 'llvm-readelf'
             readelf.write_text(
                 '#!/bin/sh\n'
                 'for last; do :; done\n'
                 'name=$(basename "$last")\n'
                 f'if [ "$1" = "--dyn-syms" ]; then cat "{listings}/$name.syms"; '
+                f'elif [ "$1" = "-x" ]; then cat "{listings}/$name.note"; '
                 f'else cat "{Path(temp) / "segments"}"; fi\n')
             readelf.chmod(0o755)
             (Path(temp) / 'segments').write_text(SEGMENTS)
@@ -110,6 +113,12 @@ class ExceptionRuntimeTests(unittest.TestCase):
         result = self.run_tool(shared_runtime())
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn('__cxa_throw: defined by libggml-base.so', result.stdout)
+
+    def test_tool_rejects_r28c_note_on_one_arm64_cpu_variant(self):
+        variant = build.android_arm64_cpu_variant_libs()[-1]
+        result = self.run_tool(self.arm64_bundle(), notes={variant: android_note(b'r28c', b'13676358')})
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(f'{variant}: expected Android API 28 and NDK r29', result.stderr)
 
     def test_tool_requires_the_f16_dot_repair_marker(self):
         result = self.run_tool(shared_runtime(),

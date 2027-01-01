@@ -18,7 +18,7 @@ TOOLCHAIN_IMAGE = (
     "ghcr.io/snapdragon-toolchain/arm64-android@"
     "sha256:89a351c93efff825c0a4fb3c34dc037339eb80e11b63f8fd21f02b419dc65418"
 )
-NDK_VERSION = "28.2.13676358"
+NDK_VERSION = "29.0.14206865"
 SDK_VERSION = "6.7.0.0"
 TOOLS_VERSION = "21.0.04"
 SDK_REPACK_SHA256 = "00725fc449916d7b9af2c2a3c6b54d61f3c872d5dbc1d3ca3fd2f839b1d5dc70"
@@ -78,9 +78,13 @@ def cache_vars(ndk: Path, env: dict[str, str]) -> dict[str, str]:
     properties = ndk / "source.properties"
     if not properties.is_file():
         raise ValueError(f"Missing Android NDK version file: {properties}")
-    properties = properties.read_text().splitlines()
-    if f"Pkg.Revision = {NDK_VERSION}" not in properties:
-        raise ValueError(f"Hexagon requires Android NDK r28c ({NDK_VERSION})")
+    revisions = [
+        value.strip()
+        for key, _, value in (line.partition("=") for line in properties.read_text().splitlines())
+        if key.strip() == "Pkg.Revision"
+    ]
+    if revisions != [NDK_VERSION]:
+        raise ValueError(f"Hexagon requires Android NDK r29 ({NDK_VERSION})")
     if not env.get("HEXAGON_SDK_ROOT") or not env.get("HEXAGON_TOOLS_ROOT"):
         raise ValueError("Hexagon requires HEXAGON_SDK_ROOT and HEXAGON_TOOLS_ROOT from the pinned image")
     sdk = Path(env["HEXAGON_SDK_ROOT"])
@@ -188,9 +192,11 @@ def check_android_note(readelf: Path, path: Path) -> None:
         for words_on_line in re.findall(r"^\s*0x[0-9a-fA-F]+((?: [0-9a-fA-F]{8}){1,4})", output, re.M)
     )
     note = bytes.fromhex(words)
-    if (note[:24] != struct.pack("<III8sI", 8, 132, 1, b"Android", 28)
-            or note[24:28] != b"r28c" or note[88:96] != b"13676358"):
-        raise ValueError(f"{path.name}: expected Android API 28 and NDK r28c in the ELF note")
+    expected = struct.pack(
+        "<III8sI64s64s", 8, 132, 1, b"Android", 28, b"r29", NDK_VERSION.rsplit(".", 1)[1].encode()
+    )
+    if note != expected:
+        raise ValueError(f"{path.name}: expected Android API 28 and NDK r29 in the ELF note")
 
 
 def expected_files(cpu_variants: tuple[str, ...]) -> set[Path]:
@@ -255,6 +261,10 @@ def validate(out_dir: Path, readelf: Path, cpu_variants: tuple[str, ...],
     if json.loads((out_dir / MANIFEST).read_bytes()) != asset_manifest(out_dir):
         raise ValueError("Hexagon bundle manifest identity or SHA-256 values differ")
 
+    candidate = android_identity(out_dir / PRIMARY_LIBRARY, "hexagon")
+    host = android_identity(out_dir / HOST_LIBRARY, "hexagon")
+    compare_android_identities(host, candidate, "host/candidate")
+
     runtime = CORE_LIBRARIES | set(cpu_variants)
     for name in sorted(runtime):
         needed = validate_host_library(out_dir / name, readelf, runtime)
@@ -284,20 +294,32 @@ def android_identity(path: Path, backend: str) -> dict[str, str]:
     return fields
 
 
+def compare_android_identities(left: dict[str, str], right: dict[str, str], pair: str, *,
+                               across_backends: bool = False) -> None:
+    for field in validate_build_identity.KEYS:
+        if across_backends and field in {"backends", "options"}:
+            continue
+        if left[field] != right[field]:
+            raise ValueError(f"Hexagon {pair} build identity mismatch: {field}")
+
+
 def validate_sidecar(sidecar_dir: Path, core_dir: Path, readelf: Path, *,
                      read_symbols, read_load_alignments, min_load_align: int = 0x4000) -> None:
     validate_inventory(sidecar_dir, SIDECAR_FILES)
     validate_core_layout(core_dir)
-    android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
+    core = android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
+    check_android_note(readelf, core_dir / PRIMARY_LIBRARY)
     base = core_dir / GGML_BASE
     if base.is_symlink() or elf_header(base) != (2, 183, 0):
         raise ValueError(f"{GGML_BASE}: expected Android AArch64 ELF64")
+    check_android_note(readelf, base)
 
     validate_notices((sidecar_dir / NOTICES).read_bytes())
     if json.loads((sidecar_dir / MANIFEST).read_bytes()) != sidecar_manifest(sidecar_dir, core_dir):
         raise ValueError("Hexagon sidecar manifest identity or SHA-256 values differ")
 
     host = sidecar_dir / HOST_LIBRARY
+    compare_android_identities(android_identity(host, "hexagon"), core, "host/core", across_backends=True)
     needed = validate_host_library(host, readelf, {GGML_BASE})
     validate_hexagon_host(sidecar_dir, needed, read_symbols(readelf, host), read_symbols(readelf, base)[0])
     alignments = read_load_alignments(readelf, host)
@@ -312,9 +334,10 @@ def package_sidecar(candidate_dir: Path, core_dir: Path, out_dir: Path, archive:
                     *, read_symbols, read_load_alignments) -> None:
     candidate = android_identity(candidate_dir / PRIMARY_LIBRARY, "hexagon")
     core = android_identity(core_dir / PRIMARY_LIBRARY, "vulkan")
-    for field in validate_build_identity.KEYS:
-        if field not in {"backends", "options"} and candidate[field] != core[field]:
-            raise ValueError(f"Hexagon candidate/core build identity mismatch: {field}")
+    compare_android_identities(candidate, core, "candidate/core", across_backends=True)
+    host = android_identity(candidate_dir / HOST_LIBRARY, "hexagon")
+    compare_android_identities(host, candidate, "host/candidate")
+    check_android_note(readelf, candidate_dir / PRIMARY_LIBRARY)
 
     out_dir.mkdir(parents=True)
     (out_dir / ASSET_DIR).mkdir(parents=True)

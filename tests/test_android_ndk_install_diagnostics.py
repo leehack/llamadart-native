@@ -181,6 +181,12 @@ class DiagnosticTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_r29_linux_archive_matches_google_sdk_metadata(self):
+        self.assertEqual("29.0.14206865", diagnostic.NDK_VERSION)
+        self.assertEqual("android-ndk-r29-linux.zip", diagnostic.ARCHIVE_NAME)
+        self.assertEqual(783549481, diagnostic.EXPECTED_SIZE)
+        self.assertEqual("87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b", diagnostic.EXPECTED_SHA1)
+
     def test_both_validation_paths_capture_immediately_after_failed_setup(self):
         workflow = (ROOT / '.github/workflows/validate_wrapper.yml').read_text()
         for name in ('android-arm64-isa', 'android-vulkan-shaders'):
@@ -194,6 +200,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('timeout-minutes: 2', job)
             self.assertNotIn('continue-on-error', job)
             self.assertNotIn('sdkmanager --install', job)
+
+    def test_hexagon_candidate_uses_the_same_ndk_as_core(self):
+        import android_hexagon
+
+        workflow = (ROOT / '.github/workflows/android_hexagon_candidate.yml').read_text()
+        job = workflow_job(workflow, 'candidate')
+        version = diagnostic.NDK_VERSION
+        self.assertEqual(version, android_hexagon.NDK_VERSION)
+        self.assertIn('packages: platform-tools ndk;' + version, job)
+        self.assertEqual(3, job.count('}/ndk/' + version))
 
     def test_release_stages_helper_before_historical_source_checkout(self):
         workflow = (ROOT / '.github/workflows/native_release.yml').read_text()

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ndk_version="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import android_hexagon as h; print(h.NDK_VERSION)')"
 image="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import android_hexagon as h; print(h.TOOLCHAIN_IMAGE)')"
-ndk="${ANDROID_NDK_HOME:?Select the Linux Android NDK r28c directory}"
+ndk="${ANDROID_NDK_HOME:?Select the Linux Android NDK r29 directory}"
 tag="${1:?Pass the version associated with the candidate archive}"
 [[ "$tag" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|b[1-9][0-9]*)(-[1-9][0-9]*)?$ ]]
 grep -Fx "Pkg.Revision = $ndk_version" "$ndk/source.properties"

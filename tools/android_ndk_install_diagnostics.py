@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect a failed sdkmanager r28c download without retrying or changing it."""
+"""Inspect a failed sdkmanager r29 download without retrying or changing it."""
 from __future__ import annotations
 
 import argparse
@@ -14,10 +14,10 @@ import subprocess
 import tempfile
 import time
 
-NDK_VERSION = "28.2.13676358"
-ARCHIVE_NAME = "android-ndk-r28c-linux.zip"
-EXPECTED_SIZE = 722261334
-EXPECTED_SHA1 = "a7b54a5de87fecd125a17d54f73c446199e72a64"
+NDK_VERSION = "29.0.14206865"
+ARCHIVE_NAME = "android-ndk-r29-linux.zip"
+EXPECTED_SIZE = 783549481
+EXPECTED_SHA1 = "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
 EXPECTED_SOURCE = "https://dl.google.com/android/repository/repository2-3.xml"
 METADATA_PARTS = ("ndk", NDK_VERSION, ".installer", ".installData")
 MAX_METADATA_BYTES = 65536

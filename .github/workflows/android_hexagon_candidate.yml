@@ -6,14 +6,18 @@ on:
       - '.github/workflows/android_hexagon_candidate.yml'
       - '.github/workflows/native_release.yml'
       - 'CMakeLists.txt'
+      - 'cmake/build_identity.cmake'
       - 'cmake/llama_cpp_patches.cmake'
       - 'patches/llama.cpp/**'
       - 'scripts/publish_prepared_release.py'
+      - 'src/hexagon_build_identity.cpp'
       - 'third_party/llama.cpp'
       - 'third_party/Vulkan-Headers'
+      - 'tests/android_elf_note.py'
       - 'tests/test_android_hexagon.py'
       - 'tools/android_hexagon.py'
       - 'tools/build.py'
+      - 'tools/build_identity.py'
       - 'tools/build_android_hexagon_candidate.sh'
       - 'tools/llama_cpp_patches.py'
       - 'tools/validate_android_artifacts.py'
@@ -81,7 +85,7 @@ jobs:
       - id: android-sdk
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools ndk;28.2.13676358
+          packages: platform-tools ndk;29.0.14206865
       - name: Capture failed Android NDK installation
         if: ${{ always() && steps.android-sdk.outcome == 'failure' }}
         timeout-minutes: 2
@@ -102,7 +106,7 @@ jobs:
           NATIVE_TAG: ${{ steps.source.outputs.tag }}
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/29.0.14206865"
           tools/build_android_hexagon_candidate.sh "$NATIVE_TAG"
       - name: Upload qualification archive
         uses: actions/upload-artifact@v7
@@ -117,7 +121,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/29.0.14206865"
           python3 tools/build.py android --abi arm64-v8a --backend vulkan --jobs 4
       - name: Verify a real sidecar and Vulkan core pair for this PR
         if: github.event_name == 'pull_request'
@@ -125,7 +129,7 @@ jobs:
           NATIVE_TAG: ${{ steps.source.outputs.tag }}
         run: |
           set -euo pipefail
-          ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/28.2.13676358"
+          ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/ndk/29.0.14206865"
           readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           archive="llamadart-native-android-arm64-hexagon-$NATIVE_TAG.tar.gz"
           python3 tools/validate_android_artifacts.py --readelf "$readelf" bin/android/arm64
