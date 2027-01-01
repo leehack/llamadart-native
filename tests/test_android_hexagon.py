@@ -182,7 +182,8 @@ class AndroidHexagonTests(AndroidHexagonFixture):
     def test_rejects_forged_ndk_note_with_valid_prefixes(self):
         library = self.out / hexagon.HOST_LIBRARY
         expected = android_note()
-        for observed in (expected[:96], android_note(b"r29", b"14206865-extra"), expected * 2):
+        for observed in (expected[:96], android_note(b"r29", b"14206865-extra"),
+                         expected + b"\0", expected * 2):
             with self.subTest(length=len(observed)), mock.patch.object(hexagon.subprocess, "run") as run:
                 run.return_value.stdout = note_dump(observed)
                 with self.assertRaisesRegex(ValueError, "API 28 and NDK r29"):

@@ -187,9 +187,10 @@ def dynamic_tags(readelf: Path, path: Path) -> tuple[set[str], str | None]:
 def check_android_note(readelf: Path, path: Path) -> None:
     output = subprocess.run([str(readelf), "-x", ".note.android.ident", str(path)],
                             check=True, capture_output=True, text=True).stdout
+    # Read a trailing partial word too, so an overlong note cannot pass.
     words = "".join(
         "".join(words_on_line)
-        for words_on_line in re.findall(r"^\s*0x[0-9a-fA-F]+((?: [0-9a-fA-F]{8}){1,4})", output, re.M)
+        for words_on_line in re.findall(r"^[ \t]*0x[0-9a-fA-F]+((?: [0-9a-fA-F]{2,8}){1,4})(?= |$)", output, re.M)
     )
     note = bytes.fromhex(words)
     expected = struct.pack(
