@@ -6,9 +6,13 @@
 #include "llama_dart_wrapper.h"
 #include "tiny_llama_fixture.h"
 
+#include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -17,6 +21,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
