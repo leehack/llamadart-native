@@ -107,6 +107,69 @@ headers still reports it `UNKNOWN`. Long text is split into chunks inside the
 helper, each restarting from the voice; frames of every chunk count towards
 `max_frames`.
 
+### Gradium Phonon
+
+Phonon uses the existing `LLAMA_DART_TTS_MODEL_TYPE_POCKET_TTS` (`5`) bit.
+The first stable native release with Phonon is v1.2.0. It includes the flow
+normalization, input bias and end-of-speech threshold from
+upstream [#34439](https://github.com/ggml-org/llama.cpp/pull/34439).
+Use both files from
+[`ggml-org/phonon-31m-en-GGUF`](https://huggingface.co/ggml-org/phonon-31m-en-GGUF/tree/8e2aca74d1f70b94c857595ef798f9d22b599cdb)
+at `8e2aca74d1f70b94c857595ef798f9d22b599cdb` (Apache-2.0, 93.94 MB):
+
+| File | SHA-256 |
+| --- | --- |
+| `phonon-31m-en-Q8_0.gguf` | `fbfb6cb64e01f835cfffa7a29527a9d9f51012de15e59a75d233355c394b6aad` |
+| `mmproj-phonon-31m-en-F32.gguf` | `3327c52c8e20b3f245159ef19bdc09e65c78fd00f9fa4bd74bc4664e488bcdc2` |
+
+Phonon reports `VOICE | STREAMING_PCM` and emits 24 kHz mono PCM. The
+published projector contains one voice, `default`. The request seed controls
+the flow decoder, which uses its upstream default temperature of 0.3. Send
+text as spoken words, including numbers, dates and symbols. A language hint
+or speaker reference returns `UNSUPPORTED`.
+
+To bundle more voices, put compatible files from
+[`gradium/phonon-voices`](https://huggingface.co/gradium/phonon-voices)
+under `voices/<name>.safetensors` in the
+[`gradium/phonon-31m-en`](https://huggingface.co/gradium/phonon-31m-en)
+checkpoint directory. The filename stem becomes the listed voice name.
+Run the converter from the llama.cpp v1.3.0 checkout:
+
+```bash
+python convert_hf_to_gguf.py /path/to/phonon-31m-en --outtype q8_0 --outfile phonon-31m-en-Q8_0.gguf
+python convert_hf_to_gguf.py /path/to/phonon-31m-en --mmproj --outtype f32 --outfile mmproj-phonon-31m-en-F32.gguf
+```
+
+v1.3.0 includes sentence splitting on CJK, Devanagari and Arabic punctuation
+from upstream [#35380](https://github.com/ggml-org/llama.cpp/pull/35380).
+The v1.3.0 wrapper skips the Phonon `tts` template that adds Japanese spacing
+for Japanese checkpoints and Japanese input to multilingual checkpoints.
+
+The v1.3.0 smoke passed on macOS arm64 (M4 Max) with CPU and Metal.
+The two-voice projector was converted with the English source at
+`a924866d` and the Zoey file from the voice pack at `6eb68203`, saved as
+`voices/zoey.safetensors`. For “Hello from Llama Dart. How are you today?”
+with seed 1, the smoke produced these 24 kHz mono outputs:
+
+| Pair | Backend | Default samples (seconds) | Default PCM16 SHA-256 prefix | Zoey samples (seconds) | Zoey PCM16 SHA-256 prefix |
+| --- | --- | --- | --- | --- | --- |
+| Published pair | CPU | 76,800 (3.20) | `060c08100bae` | — | — |
+| Published pair | Metal | 76,800 (3.20) | `299a17efd393` | — | — |
+| Converted pair | CPU | 76,800 (3.20) | `3bc1098f7d94` | 74,880 (3.12) | `313a618a5c38` |
+| Converted pair | Metal | 76,800 (3.20) | `a38189fd454f` | 74,880 (3.12) | `23ebccb3883d` |
+
+The smoke verified exact streamed and final float32 PCM equality with plain
+synthesis, and exact reuse after cancelling at frame 3. It refused unknown
+voices and speaker references. Swapping either half of the Phonon pair with
+the corresponding Kyutai Pocket TTS English file was refused at projector
+load because the embedding widths differ (512 and 1024).
+
+For the converted pair, both voices matched `llama-tts` within one PCM16
+unit on Metal using the upstream b13865 binary. On CPU, the same-source
+`llama-tts` linked against the smoke build's llama.cpp libraries also
+matched within one PCM16 unit for both voices. The upstream b13865 CPU
+binary produced the same sample counts with different waveforms.
+
 ## Not exposed
 
 - Chatterbox streaming: its flow decode is one-shot, so
